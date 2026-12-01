@@ -1,0 +1,72 @@
+"""Configuration loaded from environment / .env. Secrets never live in code or git."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, field_validator
+from typing import Annotated
+
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Telegram
+    telegram_bot_token: str = ""
+    owner_telegram_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
+
+    # Storage
+    data_dir: Path = Path("./var")
+    resources_file: Path = Path("./data/resources.yaml")
+
+    # Execution
+    max_parallel_tasks: int = 3
+    task_max_attempts: int = 3
+    retry_base_delay_s: float = 2.0
+
+    # Budget (USD). 0 means: any paid call is blocked until the owner approves.
+    monthly_budget_usd: float = 0.0
+    per_task_budget_usd: float = 0.0
+
+    # Model providers (all optional; only configured ones are used)
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    cerebras_api_key: str = ""
+    openrouter_api_key: str = ""
+    github_models_token: str = ""
+    mistral_api_key: str = ""
+    ollama_base_url: str = ""  # e.g. http://ollama:11434/v1
+
+    # Claude Code CLI (uses the owner's own subscription login on this server)
+    claude_cli_path: str = "claude"
+    claude_enabled: bool = False
+
+    timezone: str = "Asia/Almaty"
+    log_level: str = "INFO"
+
+    @field_validator("owner_telegram_ids", mode="before")
+    @classmethod
+    def _split_ids(cls, v):
+        if isinstance(v, str):
+            return [int(x) for x in v.replace(" ", "").split(",") if x]
+        if isinstance(v, int):
+            return [v]
+        return v
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "studio.db"
+
+    def secret_values(self) -> list[str]:
+        names = [
+            "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
+            "openrouter_api_key", "github_models_token", "mistral_api_key",
+        ]
+        return [getattr(self, n) for n in names if getattr(self, n)]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

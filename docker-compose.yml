@@ -1,0 +1,25 @@
+services:
+  studio:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /srv/var
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+    volumes:
+      - ./var:/srv/var
+      - ./data:/srv/data:ro
+    mem_limit: 1g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  # Optional local model (LOCAL_FIRST / private fallback). Enable with:
+  #   docker compose --profile local up -d   and set OLLAMA_BASE_URL=http://ollama:11434/v1
+  ollama:
+    image: ollama/ollama:0.12.6
+    profiles: ["local"]
+    restart: unless-stopped
+    volumes:
+      - ./var/ollama:/root/.ollama
+    mem_limit: 8g
