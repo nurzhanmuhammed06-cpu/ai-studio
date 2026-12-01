@@ -9,6 +9,7 @@ from .config import Settings
 from .db import Database
 from .executor import Executor
 from .manager import AIManager
+from .memory import Memory
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -25,6 +26,7 @@ class Services:
     claude: ClaudeCodeReserve
     resources: ResourceManager
     manager: AIManager
+    memory: Memory
     executor: Executor
     started_at: float = field(default_factory=time.time)
 
@@ -38,10 +40,11 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
                                    monthly_budget_usd=settings.monthly_budget_usd)
     claude = ClaudeCodeReserve(db, settings.claude_cli_path, settings.claude_enabled)
     resources = ResourceManager(db, settings.resources_file)
-    manager = AIManager(router, claude)
+    memory = Memory(db)
+    manager = AIManager(router, claude, tasks, memory)
     executor = Executor(
-        tasks, security, {"chat": manager.handle_chat},
+        tasks, security, manager.handlers,
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
-    return Services(settings, db, tasks, security, router, claude, resources, manager, executor)
+    return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor)

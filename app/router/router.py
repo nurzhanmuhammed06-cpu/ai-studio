@@ -90,7 +90,7 @@ class ModelRouter:
         *,
         monthly_budget_usd: float = 0.0,
         client: httpx.AsyncClient | None = None,
-        timeout_s: float = 120.0,
+        timeout_s: float = 30.0,  # slow overloaded models (503 after ~100 s) fall back quickly
         max_concurrency_per_provider: int = 2,
     ):
         self.db = db

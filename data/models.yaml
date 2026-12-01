@@ -27,14 +27,25 @@ providers:
     local: true
 
 models:
+  # gemini-2.5-* is closed to new users since late 2026; "-latest" aliases follow Google's current model.
   - id: gemini-flash
     provider: gemini
-    model: gemini-2.5-flash
+    model: gemini-flash-latest
     quality: 8
     context: 1000000
     competencies: [writing, reasoning, long_context, research, coding, math]
     rpm: 10
     rpd: 250
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: gemini-flash-lite
+    provider: gemini
+    model: gemini-flash-lite-latest
+    quality: 6
+    context: 1000000
+    competencies: [writing, fast, long_context]
+    rpm: 15
+    rpd: 1000
     trains_on_data: true
     cost_per_mtok_usd: 0
   - id: groq-llama-70b

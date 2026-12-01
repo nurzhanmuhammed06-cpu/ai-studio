@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | **0. Research & Audit** | Исследование, архитектура, инфраструктура, расходы, интеграции, безопасность, ресурсы, план | 1 день | ✅ готово (01.12.2026) | — |
 | **1. Core Infrastructure** | Telegram-бот (owner whitelist), Task Engine на SQLite с восстановлением, параллельный исполнитель, журнал аудита, режимы системы, health, логирование, бэкап, Docker Compose, CI | 1 неделя | ✅ код готов и протестирован; ⏳ развёртывание | Oracle VM и токен бота от пользователя |
-| **2. AI Core** | Model/Account Registry, Model Router с fallback и лимитами, адаптеры (Gemini, Groq, Cerebras, OpenRouter, GitHub Models, Ollama), Claude Code Reserve, разбор естественного языка в задачи, память | 1–2 недели | 🟡 базовый роутер и Claude Reserve уже есть | API-ключи |
+| **2. AI Core** | Model/Account Registry, Model Router с fallback и лимитами, адаптеры (Gemini, Groq, Cerebras, OpenRouter, GitHub Models, Ollama), Claude Code Reserve, разбор естественного языка в задачи, память | 1–2 недели | ✅ код готов (память, планировщик Task Graph, /accounts, Claude Code в Docker); ⏳ бенчмарки моделей | API-ключи |
 | **3. Basic Departments** | Education (файлы → решение → отчёт), GameDev (GDD, C#-код, ревью), Freelance (анализ заказа, оценка, отклик-черновик), YouTube (идеи, сценарии), Resource Manager (поиск и проверка ресурсов), QA | 2–3 недели | ⏳ | — |
 | **4. Communications** | Unified Inbox, Gmail, Discord-бот, Android Companion (Kotlin, уведомления + share sheet), уровни автоответов 0–4 | 3–4 недели | ⏳ | OAuth Google, Discord-бот, сборка APK |
 | **5. Social Media Intelligence** | Поиск сообществ (Reddit, Discord, YouTube), лиды, CRM, черновики outreach | 2 недели | ⏳ | — |

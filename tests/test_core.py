@@ -245,6 +245,6 @@ async def test_shipped_registries_parse(settings):
     from app.router import load_registry
     settings.gemini_api_key = "x"
     models = load_registry("data/models.yaml", settings)
-    assert [m.provider for m in models] == ["gemini"]
+    assert {m.provider for m in models} == {"gemini"} and len(models) == 2
     res = ResourceManager(None, "data/resources.yaml").load()
     assert all(r["status"] == "unverified" for r in res)  # nothing is assumed active

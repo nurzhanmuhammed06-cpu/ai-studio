@@ -1,6 +1,9 @@
 services:
   studio:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_CLAUDE: ${INSTALL_CLAUDE:-0}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -9,6 +12,7 @@ services:
     volumes:
       - ./var:/srv/var
       - ./data:/srv/data:ro
+      - ./var/claude:/home/studio/.claude
     mem_limit: 1g
     logging:
       driver: json-file

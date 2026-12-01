@@ -27,7 +27,7 @@ def snapshot(s: Services) -> dict[str, Any]:
     mem = _meminfo()
     try:
         load = os.getloadavg()[0]
-    except OSError:
+    except (OSError, AttributeError):  # not available on Windows
         load = -1.0
     return {
         "uptime_s": int(time.time() - s.started_at),
