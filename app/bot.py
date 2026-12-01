@@ -1,0 +1,285 @@
+"""Telegram Control Center (§20). Only the owner(s) listed in OWNER_TELEGRAM_IDS can use it."""
+from __future__ import annotations
+
+import html
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
+from aiogram.filters import Command, CommandObject
+from aiogram.types import BotCommand, Message, TelegramObject
+
+from .claude_reserve import ClaudeMode
+from .health import problems, snapshot
+from .router import RouterMode
+from .security import Permission, SystemMode
+from .services import Services
+from .tasks import PRIORITY_NAMES
+
+log = logging.getLogger(__name__)
+TG_LIMIT = 4000
+
+STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting": "⏳",
+               "failed": "❌", "completed": "✅", "cancelled": "🚫"}
+
+HELP = """<b>Autonomous AI Studio</b>
+Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
+
+<b>Система</b>: /status /health /stop /resume /emergency_stop
+<b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
+<b>Модели</b>: /models /model_mode [режим] /usage
+<b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
+<b>Ресурсы</b>: /resources /trials /budget
+
+Приоритет можно указать в начале: <code>!p0 срочно ...</code> или <code>!p3 ...</code>"""
+
+BOT_COMMANDS = [
+    ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
+    ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("usage", "Использование моделей"),
+    ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+]
+
+
+class OwnerOnly(BaseMiddleware):
+    def __init__(self, s: Services):
+        self.s = s
+
+    async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+                       event: TelegramObject, data: dict[str, Any]) -> Any:
+        user = getattr(event, "from_user", None)
+        uid = user.id if user else None
+        if not self.s.security.is_owner(uid):
+            self.s.db.audit(f"tg:{uid}", "message", Permission.READ, None, "denied: not owner")
+            return None  # silence for strangers
+        return await handler(event, data)
+
+
+def chunks(text: str, n: int = TG_LIMIT) -> list[str]:
+    return [text[i:i + n] for i in range(0, len(text), n)] or [""]
+
+
+def parse_priority(text: str) -> tuple[int, str]:
+    t = text.strip()
+    low = t.lower()
+    for p in range(4):
+        tag = f"!p{p}"
+        if low.startswith(tag):
+            return p, t[len(tag):].strip()
+    return 2, t
+
+
+def _id(cmd: CommandObject) -> int | None:
+    try:
+        return int((cmd.args or "").strip())
+    except ValueError:
+        return None
+
+
+def build_router(s: Services) -> Router:
+    r = Router()
+    r.message.middleware(OwnerOnly(s))
+
+    @r.message(Command("start", "help"))
+    async def help_(m: Message):
+        await m.answer(HELP)
+
+    @r.message(Command("status"))
+    async def status(m: Message):
+        h = snapshot(s)
+        c = h["tasks"]
+        await m.answer(
+            f"<b>Режим</b>: {h['mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
+            f"<b>Claude Code</b>: {h['claude_mode']} · {'доступен' if h['claude_available'] else 'не подключён'}\n"
+            f"<b>Задачи</b>: в очереди {c.get('pending', 0)}, выполняются {c.get('running', 0)}, "
+            f"ждут {c.get('waiting', 0)}, готово {c.get('completed', 0)}, ошибки {c.get('failed', 0)}\n"
+            f"<b>Аптайм</b>: {h['uptime_s'] // 3600} ч {h['uptime_s'] % 3600 // 60} мин"
+        )
+
+    @r.message(Command("health"))
+    async def health(m: Message):
+        h = snapshot(s)
+        p = problems(h)
+        await m.answer(
+            f"Диск: свободно {h['disk_free_gb']} ГБ ({h['disk_used_pct']}% занято)\n"
+            f"RAM: доступно {h['mem_available_gb']} / {h['mem_total_gb']} ГБ\nLoad 1m: {h['load_1m']}\n"
+            + ("⚠️ " + "; ".join(p) if p else "✅ Проблем не обнаружено")
+        )
+
+    @r.message(Command("stop"))
+    async def stop(m: Message):
+        s.security.set_mode(SystemMode.MAINTENANCE, f"tg:{m.from_user.id}")
+        await m.answer("⏸ Новые задачи не берутся (MAINTENANCE). Текущие доработают. /resume — продолжить.")
+
+    @r.message(Command("resume"))
+    async def resume(m: Message):
+        s.security.set_mode(SystemMode.FULL_AUTONOMY, f"tg:{m.from_user.id}")
+        s.executor.wake()
+        await m.answer("▶️ Система работает (FULL_AUTONOMY).")
+
+    @r.message(Command("emergency_stop"))
+    async def emergency(m: Message):
+        s.security.set_mode(SystemMode.EMERGENCY_STOP, f"tg:{m.from_user.id}")
+        s.executor.cancel_all_running()
+        await m.answer("🛑 EMERGENCY STOP: все выполняющиеся задачи прерваны, новые не берутся. /resume — снять.")
+
+    @r.message(Command("tasks", "queue"))
+    async def tasks(m: Message, command: CommandObject):
+        statuses = ["pending", "running", "waiting", "paused"] if command.command == "queue" else None
+        rows = s.tasks.list(statuses, limit=15)
+        if not rows:
+            await m.answer("Задач нет.")
+            return
+        lines = [f"{STATUS_ICON.get(t['status'], '•')} <b>#{t['id']}</b> {PRIORITY_NAMES[t['priority']]} "
+                 f"{html.escape(t['goal'][:60])}" for t in rows]
+        await m.answer("\n".join(lines))
+
+    @r.message(Command("task"))
+    async def task(m: Message, command: CommandObject):
+        tid = _id(command)
+        t = s.tasks.get(tid) if tid else None
+        if not t:
+            await m.answer("Использование: /task ID")
+            return
+        body = t["result"] or t["error"] or ""
+        text = (f"{STATUS_ICON.get(t['status'], '')} <b>#{t['id']}</b> · {t['status']} · "
+                f"{PRIORITY_NAMES[t['priority']]} · попыток {t['attempts']}\n"
+                f"<i>{html.escape(t['request'][:300])}</i>\n\n{html.escape(body)}")
+        for part in chunks(text):
+            await m.answer(part)
+
+    @r.message(Command("cancel"))
+    async def cancel(m: Message, command: CommandObject):
+        tid = _id(command)
+        if tid and s.tasks.cancel(tid):
+            s.executor.cancel_running(tid)
+            await m.answer(f"🚫 Задача #{tid} отменена.")
+        else:
+            await m.answer("Не получилось: проверьте ID и статус задачи.")
+
+    @r.message(Command("pause"))
+    async def pause(m: Message, command: CommandObject):
+        tid = _id(command)
+        ok = bool(tid) and s.tasks.pause(tid)
+        await m.answer(f"⏸ Задача #{tid} на паузе." if ok else "На паузу можно поставить только ожидающую задачу.")
+
+    @r.message(Command("resume_task"))
+    async def resume_task(m: Message, command: CommandObject):
+        tid = _id(command)
+        ok = bool(tid) and s.tasks.resume(tid)
+        if ok:
+            s.executor.wake()
+        await m.answer(f"▶️ Задача #{tid} снова в очереди." if ok else "Не получилось возобновить.")
+
+    @r.message(Command("models"))
+    async def models(m: Message):
+        if not s.router.models:
+            await m.answer("Ни один провайдер не настроен. Добавьте ключи в .env (см. README).")
+            return
+        lines = [f"• <b>{x.id}</b> ({x.provider}) q{x.quality} · {x.rpm} RPM / {x.rpd} RPD"
+                 + (" · 🏠" if x.local else "") + (" · обучается на данных" if x.trains_on_data else "")
+                 for x in s.router.models]
+        await m.answer(f"Режим: <b>{s.router.mode.value}</b>\n" + "\n".join(lines))
+
+    @r.message(Command("model_mode"))
+    async def model_mode(m: Message, command: CommandObject):
+        arg = (command.args or "").strip().upper()
+        if arg in RouterMode.__members__:
+            s.router.set_mode(RouterMode[arg])
+            await m.answer(f"Режим роутера: <b>{arg}</b>")
+        else:
+            await m.answer(f"Текущий: <b>{s.router.mode.value}</b>\nДоступно: " + ", ".join(RouterMode.__members__))
+
+    @r.message(Command("usage"))
+    async def usage(m: Message):
+        rows = s.router.usage_summary(24)
+        if not rows:
+            await m.answer("За сутки вызовов моделей не было.")
+            return
+        await m.answer("За 24 ч:\n" + "\n".join(
+            f"• {u['provider']}/{u['model']}: {u['calls']} вызовов, ok {u['ok']}, {u['tokens'] or 0} ток., ${u['cost']}"
+            for u in rows))
+
+    @r.message(Command("claude_status"))
+    async def claude_status(m: Message):
+        await m.answer(f"Claude Code: <b>{s.claude.mode.value}</b> · "
+                       f"{'доступен' if s.claude.available() else 'не подключён (CLAUDE_ENABLED / вход в claude)'}"
+                       f"\nВызовов за сутки: {s.claude.usage_today()}")
+
+    for name, mode in (("claude_reserve", ClaudeMode.RESERVE), ("claude_balanced", ClaudeMode.BALANCED),
+                       ("claude_unrestricted", ClaudeMode.UNRESTRICTED)):
+        def make(mode=mode):
+            async def h(m: Message):
+                s.claude.set_mode(mode)
+                await m.answer(f"Claude Code: <b>{mode.value}</b>")
+            return h
+        r.message(Command(name))(make())
+
+    @r.message(Command("claude_approve"))
+    async def claude_approve(m: Message, command: CommandObject):
+        tid = _id(command)
+        if not tid or not s.tasks.get(tid):
+            await m.answer("Использование: /claude_approve ID")
+            return
+        s.claude.approve(tid)
+        s.db.audit(f"tg:{m.from_user.id}", "claude_approve", Permission.EXECUTE, str(tid), "ok")
+        resumed = s.tasks.resume(tid)
+        s.executor.wake()
+        await m.answer(f"Claude Code разрешён для #{tid}." + (" Задача снова в очереди." if resumed else ""))
+
+    @r.message(Command("resources"))
+    async def resources(m: Message):
+        rows = s.resources.load()
+        icon = {"active": "🟢", "unverified": "⚪", "expired": "🔴", "declined": "⚫"}
+        await m.answer("\n".join(f"{icon.get(x.get('status'), '•')} {html.escape(x['name'])}" for x in rows)
+                       + "\n\n⚪ — не подтверждено. Статусы меняются в data/resources.yaml.")
+
+    @r.message(Command("trials"))
+    async def trials(m: Message):
+        rows = s.resources.trials()
+        await m.answer("\n".join(f"• {html.escape(t['name'])}: осталось {t['days_left']} дн. ({t['expires']})"
+                                 for t in rows) or "Активных ресурсов со сроком действия нет.")
+
+    @r.message(Command("budget", "credits"))
+    async def budget(m: Message):
+        await m.answer(f"Бюджет на месяц: ${s.settings.monthly_budget_usd:.2f}\n"
+                       f"Потрачено за 30 дней: ${s.router.month_cost():.4f}\n"
+                       "Платные вызовы заблокированы, пока бюджет не увеличен владельцем.")
+
+    @r.message(F.text & ~F.text.startswith("/"))
+    async def any_text(m: Message):
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        prio, text = parse_priority(m.text)
+        tid = s.tasks.create(text, priority=prio, chat_id=m.chat.id, dedupe=True)
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята.")
+
+    @r.message(F.document | F.photo)
+    async def files(m: Message):
+        await m.answer("Файлы начнут обрабатываться в Phase 3 (Education/File Management). Пока опишите задачу текстом.")
+
+    return r
+
+
+async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
+    chat_id = task.get("chat_id") or (s.settings.owner_telegram_ids or [None])[0]
+    if not chat_id:
+        return
+    icon = STATUS_ICON.get(task["status"], "")
+    body = task["result"] if task["status"] == "completed" else (task["error"] or "")
+    for part in chunks(f"{icon} #{task['id']}\n\n{body}"):
+        await bot.send_message(chat_id, part, parse_mode=None)
+
+
+def build_dispatcher(s: Services) -> Dispatcher:
+    dp = Dispatcher()
+    dp.include_router(build_router(s))
+    return dp
+
+
+async def set_commands(bot: Bot) -> None:
+    await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])

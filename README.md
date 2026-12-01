@@ -15,3 +15,37 @@
 | [07 · Ограничения и риски](docs/07-constraints-and-risks.md) | Ограничения платформ, риски и меры |
 
 Ключевые решения: собственное ядро на Python (не OpenClaw — из-за проблем безопасности), основной сервер Oracle Cloud Always Free A1, Telegram через long polling, Model Router по бесплатным OpenAI-совместимым API с fallback, Claude Code в резерве.
+
+## Phase 1 — ядро (Telegram, задачи, модели)
+
+Что уже работает:
+- **Telegram Control Center** только для владельца: любое сообщение становится задачей, результат приходит в чат. Команды: `/status /health /tasks /queue /task /cancel /pause /resume_task /stop /resume /emergency_stop /models /model_mode /usage /claude_* /resources /trials /budget`.
+- **Task Engine** на SQLite: приоритеты P0–P3, зависимости, дедупликация, история, checkpoints, восстановление после перезапуска (необратимые шаги повторно не выполняются).
+- **Parallel Execution Manager**: несколько задач одновременно, повторы с экспоненциальной задержкой, отмена.
+- **Model Router**: режимы QUALITY_FIRST / BALANCED / COST_OPTIMIZED / LOCAL_FIRST / CLOUD_FIRST, лимиты RPM/RPD, автоматический fallback, учёт использования, бюджет $0 блокирует платные модели, чувствительные запросы не уходят провайдерам, обучающимся на данных. Реестр моделей — [`data/models.yaml`](data/models.yaml).
+- **Claude Code Reserve**: RESERVE / BALANCED / UNRESTRICTED, `/claude_approve ID`.
+- **Security**: whitelist владельца, режимы FULL_AUTONOMY / SAFE_MODE / MAINTENANCE / EMERGENCY_STOP, журнал аудита, маскирование секретов в логах.
+- **Resource & Trial Manager**: реестр [`data/resources.yaml`](data/resources.yaml), напоминания за 7 / 3 / 1 день.
+- **Monitoring**: диск, RAM, нагрузка, ежедневный бэкап базы, предупреждения в Telegram.
+
+### Запуск
+
+Сервер: [deploy/ORACLE.md](deploy/ORACLE.md). Локально для проверки:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest -q          # 24 теста
+cp .env.example .env         # токен бота, ваш Telegram ID, хотя бы один ключ модели
+python -m app.main
+```
+
+### Структура
+
+```
+app/        ядро: bot, manager, executor, tasks, router/, claude_reserve, security, resources, health
+data/       реестры моделей и ресурсов (YAML, без секретов)
+docs/       документы Phase 0
+deploy/     инструкции по развёртыванию
+tests/      автотесты (acceptance-тесты 1, 3, 4, 5, 7, 13, 14 на уровне кода)
+```

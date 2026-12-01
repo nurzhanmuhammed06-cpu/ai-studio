@@ -1,0 +1,85 @@
+"""Entry point: python -m app.main"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import sys
+
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+
+from .bot import build_dispatcher, notify_owner, set_commands
+from .config import get_settings
+from .health import make_backup, problems, snapshot
+from .security import SecretMaskingFilter
+from .services import build_services
+
+log = logging.getLogger("ai_studio")
+
+
+def setup_logging(level: str, secrets: list[str]) -> None:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.addFilter(SecretMaskingFilter(secrets))
+    logging.basicConfig(level=level, handlers=[handler], force=True)
+
+
+async def periodic(s, bot: Bot) -> None:
+    """Hourly: trial reminders, health problems; daily: backup."""
+    owner = s.settings.owner_telegram_ids[0]
+    last_backup = 0.0
+    while True:
+        try:
+            for msg in s.resources.due_reminders():
+                await bot.send_message(owner, msg, parse_mode=None)
+            p = problems(snapshot(s))
+            if p:
+                await bot.send_message(owner, "⚠️ " + "; ".join(p), parse_mode=None)
+            loop_time = asyncio.get_running_loop().time()
+            if loop_time - last_backup > 86400 or last_backup == 0.0:
+                path = make_backup(s)
+                last_backup = loop_time
+                log.info("backup written: %s", path)
+        except Exception:  # noqa: BLE001
+            log.exception("periodic job failed")
+        await asyncio.sleep(3600)
+
+
+async def run() -> None:
+    settings = get_settings()
+    setup_logging(settings.log_level, settings.secret_values())
+    if not settings.telegram_bot_token or not settings.owner_telegram_ids:
+        log.error("TELEGRAM_BOT_TOKEN и OWNER_TELEGRAM_IDS обязательны (см. .env.example)")
+        sys.exit(2)
+
+    s = build_services(settings)
+    requeued = s.tasks.recover()
+    if requeued:
+        log.info("recovered %d interrupted tasks: %s", len(requeued), requeued)
+
+    bot = Bot(settings.telegram_bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    s.executor.notify = lambda task: notify_owner(bot, s, task)
+    dp = build_dispatcher(s)
+
+    s.executor.start()
+    bg = asyncio.create_task(periodic(s, bot))
+    try:
+        await set_commands(bot)
+        await bot.send_message(settings.owner_telegram_ids[0],
+                               f"🟢 AI Studio запущена. Моделей: {len(s.router.models)}. "
+                               f"Восстановлено задач: {len(requeued)}.", parse_mode=None)
+        await dp.start_polling(bot, allowed_updates=["message"])
+    finally:
+        bg.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await bg
+        await s.executor.stop()
+        await s.router.aclose()
+        await bot.session.close()
+        s.db.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

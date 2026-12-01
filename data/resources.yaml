@@ -1,0 +1,174 @@
+# Resource Registry (§7). status: unverified | active | expired | declined
+# Nothing is "active" until the owner confirms it. Dates: YYYY-MM-DD.
+# expires: set only after the owner confirms activation; Trial Manager reminds at 7d / 3d / 24h.
+resources:
+  - name: Oracle Cloud Always Free (A1 2 OCPU / 12 GB)
+    provider: Oracle
+    category: vm
+    url: https://www.oracle.com/cloud/free/
+    offer: always_free
+    limits: "A1: 2 OCPU + 12 GB RAM total; 200 GB block; 20 GB object; idle reclaim after 7 days <20% use"
+    card_required: unknown
+    auto_renew_to_paid: false
+    paid_consequences: "only if upgraded to Pay-As-You-Go"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Google Cloud Free Trial
+    provider: Google
+    category: credit
+    url: https://cloud.google.com/free
+    offer: trial
+    limits: "$300 for 90 days; no GPUs; does not cover Gemini/Vertex since 2026-11-16"
+    credit_usd: 300
+    card_required: true
+    auto_renew_to_paid: false
+    paid_consequences: "none unless manually upgraded; resources deleted 30 days after trial end"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Google Cloud Free Tier (e2-micro)
+    provider: Google
+    category: vm
+    url: https://docs.cloud.google.com/free
+    offer: always_free
+    limits: "1 e2-micro in us-west1/us-central1/us-east1, 30 GB disk"
+    card_required: true
+    auto_renew_to_paid: false
+    paid_consequences: "usage above free limits is billed"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Azure for Students
+    provider: Microsoft
+    category: credit
+    url: https://azure.microsoft.com/free/students/
+    offer: student
+    limits: "$100 for 12 months"
+    credit_usd: 100
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: "none; subscription disabled when credit ends; 90 days inactivity may remove resources"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: GitHub Student Developer Pack
+    provider: GitHub
+    category: license
+    url: https://education.github.com/pack
+    offer: student
+    limits: "GitHub Pro, Copilot Pro, partner offers (vary)"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: "depends on partner offer"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Claude Pro + Claude Code
+    provider: Anthropic
+    category: ai_subscription
+    url: https://claude.ai
+    offer: subscription
+    limits: "subscription usage limits; claude -p / Agent SDK draw from them"
+    card_required: true
+    auto_renew_to_paid: true
+    paid_consequences: "owner's existing paid subscription"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Google AI Studio (Gemini API free tier)
+    provider: Google
+    category: ai_api
+    url: https://aistudio.google.com
+    offer: free_tier
+    limits: "5-15 RPM, 20-1500 RPD by model; prompts may be used for training outside EU"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Groq free tier
+    provider: Groq
+    category: ai_api
+    url: https://console.groq.com
+    offer: free_tier
+    limits: "~30 RPM, ~1000 RPD"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Cerebras free tier
+    provider: Cerebras
+    category: ai_api
+    url: https://cloud.cerebras.ai
+    offer: free_tier
+    limits: "~30 RPM, ~1M tokens/day"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: OpenRouter free models
+    provider: OpenRouter
+    category: ai_api
+    url: https://openrouter.ai
+    offer: free_tier
+    limits: "20 RPM, 50 RPD (1000 RPD after one-time $10 top-up — needs owner approval)"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: GitHub Models
+    provider: GitHub
+    category: ai_api
+    url: https://github.com/marketplace/models
+    offer: free_tier
+    limits: "15 RPM, 150-1000 RPD"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: GitHub Actions
+    provider: GitHub
+    category: ci
+    url: https://github.com/features/actions
+    offer: always_free
+    limits: "2000-3000 min/month for private repos"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: "blocked above limit without a card"
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Cloudflare Tunnel + DNS
+    provider: Cloudflare
+    category: network
+    url: https://www.cloudflare.com
+    offer: always_free
+    limits: "free tunnels and DNS"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
+  - name: Tailscale Personal
+    provider: Tailscale
+    category: network
+    url: https://tailscale.com
+    offer: always_free
+    limits: "personal plan"
+    card_required: false
+    auto_renew_to_paid: false
+    paid_consequences: none
+    status: unverified
+    expires: null
+    next_check: 2027-01-01
