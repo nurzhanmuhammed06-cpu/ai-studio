@@ -18,8 +18,10 @@ def spec(id_, provider, *, quality=5, local=False, trains=False, cost=0.0, comps
 class FakeLLM:
     """httpx transport: per-host behaviour ('ok' | 'fail' | '429')."""
 
-    def __init__(self, behaviour: dict[str, str] | None = None, delay: float = 0.0):
+    def __init__(self, behaviour: dict[str, str] | None = None, delay: float = 0.0, responder=None):
         self.behaviour = behaviour or {}
+        self.responder = responder  # fn(messages) -> str
+        self.requests: list[dict] = []
         self.calls: list[str] = []
         self.delay = delay
 
@@ -27,6 +29,9 @@ class FakeLLM:
         import asyncio
         host = request.url.host.split(".")[0]
         self.calls.append(host)
+        import json as _json
+        body = _json.loads(request.content)
+        self.requests.append(body)
         if self.delay:
             await asyncio.sleep(self.delay)
         b = self.behaviour.get(host, "ok")
@@ -35,7 +40,8 @@ class FakeLLM:
         if b == "429":
             return httpx.Response(429, json={"error": "rate"})
         return httpx.Response(200, json={
-            "choices": [{"message": {"content": f"answer from {host}"}}],
+            "choices": [{"message": {"content": self.responder(body["messages"]) if self.responder
+                                     else f"answer from {host}"}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
         })
 

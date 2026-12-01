@@ -12,6 +12,8 @@ from aiogram.types import BotCommand, Message, TelegramObject
 
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
+from .manager import classify
+from .memory import SECTIONS, SecretRefused
 from .router import RouterMode
 from .security import Permission, SystemMode
 from .services import Services
@@ -30,14 +32,17 @@ HELP = """<b>Autonomous AI Studio</b>
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
 <b>Модели</b>: /models /model_mode [режим] /usage
 <b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
-<b>Ресурсы</b>: /resources /trials /budget
+<b>Ресурсы</b>: /resources /trials /budget /accounts
+<b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
-Приоритет можно указать в начале: <code>!p0 срочно ...</code> или <code>!p3 ...</code>"""
+Приоритет можно указать в начале: <code>!p0 срочно ...</code> или <code>!p3 ...</code>
+Большую задачу разбить на шаги: <code>!plan ...</code> (длинные списки разбиваются сами)"""
 
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("usage", "Использование моделей"),
     ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
@@ -68,6 +73,12 @@ def parse_priority(text: str) -> tuple[int, str]:
         if low.startswith(tag):
             return p, t[len(tag):].strip()
     return 2, t
+
+
+def _mask(key: str) -> str:
+    if key in ("", "ollama"):
+        return "локально" if key == "ollama" else "—"
+    return f"…{key[-4:]}" if len(key) > 12 else "***"
 
 
 def _id(cmd: CommandObject) -> int | None:
@@ -247,16 +258,72 @@ def build_router(s: Services) -> Router:
                        f"Потрачено за 30 дней: ${s.router.month_cost():.4f}\n"
                        "Платные вызовы заблокированы, пока бюджет не увеличен владельцем.")
 
+    @r.message(Command("memory"))
+    async def memory(m: Message, command: CommandObject):
+        section = (command.args or "").strip().lower() or None
+        if section and section not in SECTIONS:
+            await m.answer("Разделы: " + ", ".join(SECTIONS))
+            return
+        rows = s.memory.list(section, limit=30)
+        if not rows:
+            await m.answer("Память пуста. Добавить: /remember prefs: отвечай короче")
+            return
+        await m.answer("\n".join(f"<b>{r['id']}</b> [{r['section']}{' 🔒' if r['sensitive'] else ''}] "
+                                 f"{html.escape(r['content'][:200])}" for r in rows)
+                       + "\n\nУдалить: /forget ID")
+
+    @r.message(Command("remember"))
+    async def remember(m: Message, command: CommandObject):
+        arg = (command.args or "").strip()
+        section = "prefs"
+        head, sep, rest = arg.partition(":")
+        if sep and head.strip().lower() in SECTIONS:
+            section, arg = head.strip().lower(), rest.strip()
+        try:
+            mid = s.memory.remember(arg, section, source="telegram")
+        except SecretRefused as e:
+            await m.answer(f"🔒 {e}")
+            return
+        except ValueError:
+            await m.answer("Использование: /remember [раздел:] текст")
+            return
+        await m.answer(f"Запомнил (#{mid}, {SECTIONS[section]}).")
+
+    @r.message(Command("forget"))
+    async def forget(m: Message, command: CommandObject):
+        mid = _id(command)
+        ok = bool(mid) and s.memory.forget(mid)
+        if ok:
+            s.db.audit(f"tg:{m.from_user.id}", "memory_forget", Permission.DELETE, str(mid), "ok")
+        await m.answer(f"Удалил запись #{mid}." if ok else "Не нашёл такую запись.")
+
+    @r.message(Command("new"))
+    async def new_dialog(m: Message):
+        s.memory.clear_dialog(m.chat.id)
+        await m.answer("Начинаем новый диалог: прошлые сообщения больше не учитываются.")
+
+    @r.message(Command("accounts"))
+    async def accounts(m: Message):
+        seen = {}
+        for x in s.router.models:
+            seen.setdefault(x.provider, x.api_key)
+        lines = [f"🟢 {p}: ключ {_mask(k)}" for p, k in seen.items()] or ["Нет настроенных провайдеров."]
+        lines.append(f"{'🟢' if s.claude.available() else '⚪'} claude-code: "
+                     f"{'CLI доступен' if s.claude.available() else 'не подключён'}")
+        await m.answer("\n".join(lines) + "\n\n🟢 — ключ задан; работоспособность видна в /usage.")
+
     @r.message(F.text & ~F.text.startswith("/"))
     async def any_text(m: Message):
         if not s.security.accepts_new_work():
             await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
             return
         prio, text = parse_priority(m.text)
-        tid = s.tasks.create(text, priority=prio, chat_id=m.chat.id, dedupe=True)
+        kind, text = classify(text)
+        tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)
         s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
         s.executor.wake()
-        await m.answer(f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята.")
+        await m.answer(f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята."
+                       + (" Сначала составлю план." if kind == "plan" else ""))
 
     @r.message(F.document | F.photo)
     async def files(m: Message):
@@ -266,9 +333,12 @@ def build_router(s: Services) -> Router:
 
 
 async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
-    chat_id = task.get("chat_id") or (s.settings.owner_telegram_ids or [None])[0]
+    chat_id = task.get("chat_id")
     if not chat_id:
-        return
+        # internal steps of a plan: stay quiet on success, report failures to the owner
+        if task["status"] == "completed" or not s.settings.owner_telegram_ids:
+            return
+        chat_id = s.settings.owner_telegram_ids[0]
     icon = STATUS_ICON.get(task["status"], "")
     body = task["result"] if task["status"] == "completed" else (task["error"] or "")
     for part in chunks(f"{icon} #{task['id']}\n\n{body}"):

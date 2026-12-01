@@ -1,13 +1,22 @@
-"""AI Manager (§2.1). Phase 1: turns a message into a task and answers it via the Model Router.
-Phase 2 adds planning into a Task Graph, departments and memory."""
+"""AI Manager (§2.1).
+
+Simple requests → one `chat` task answered with memory + recent dialog as context.
+Complex requests (`!plan …` or long multi-part ones) → a `plan` task that asks a model to split the work
+into a Task Graph of `step` tasks with dependencies (independent steps run in parallel), followed by a
+`synthesize` task that assembles the final answer (§5).
+"""
 from __future__ import annotations
 
+import json
 import logging
+import re
 from typing import Any
 
 from .claude_reserve import ClaudeCodeReserve
 from .executor import PermanentError
+from .memory import Memory
 from .router import ModelRouter, NoModelAvailable
+from .tasks import TaskEngine
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +28,14 @@ SYSTEM_PROMPT = (
     "Не совершай и не обещай платных действий без подтверждения пользователя."
 )
 
-# Words that suggest a sensitive topic: such requests avoid providers that train on prompts.
+PLANNER_PROMPT = (
+    "Разбей задачу пользователя на 2–6 конкретных шагов, которые выполнит языковая модель. "
+    "Независимые шаги не должны зависеть друг от друга, чтобы выполняться параллельно. "
+    "Ответь ТОЛЬКО JSON без пояснений в формате: "
+    '{"steps":[{"title":"...","instruction":"...","competency":"coding|math|writing|research|reasoning",'
+    '"depends_on":[номера предыдущих шагов, начиная с 1]}]}'
+)
+
 SENSITIVE_HINTS = ("деньг", "финанс", "долг", "зарплат", "пароль", "здоров", "депресс", "тревог",
                    "психолог", "одиноч", "kaspi", "карта", "счёт", "счет")
 
@@ -28,6 +44,9 @@ COMPETENCY_HINTS = {
     "math": ("реши", "уравнен", "интеграл", "производн", "матриц", "вероятност"),
     "writing": ("напиши текст", "эссе", "письмо", "пост", "сценарий", "описание"),
 }
+
+MAX_STEPS = 6
+PLAN_THRESHOLD_CHARS = 350
 
 
 def guess_competency(text: str) -> str | None:
@@ -43,24 +62,146 @@ def is_sensitive(text: str) -> bool:
     return any(h in t for h in SENSITIVE_HINTS)
 
 
+def classify(text: str) -> tuple[str, str]:
+    """Returns (kind, cleaned_text)."""
+    t = text.strip()
+    if t.lower().startswith("!plan"):
+        return "plan", t[5:].strip()
+    if len(t) > PLAN_THRESHOLD_CHARS and len(re.findall(r"(?m)^\s*(\d+[.)]|[-•])\s+", t)) >= 2:
+        return "plan", t
+    return "chat", t
+
+
+def parse_plan(raw: str) -> list[dict[str, Any]]:
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        raise ValueError("planner returned no JSON")
+    data = json.loads(m.group(0))
+    steps = data.get("steps") or []
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("planner returned no steps")
+    out = []
+    for i, s in enumerate(steps[:MAX_STEPS], 1):
+        deps = [int(d) for d in (s.get("depends_on") or []) if str(d).isdigit() and 0 < int(d) < i]
+        out.append({"title": str(s.get("title") or f"Шаг {i}")[:120],
+                    "instruction": str(s.get("instruction") or s.get("title") or "")[:2000],
+                    "competency": s.get("competency") if isinstance(s.get("competency"), str) else None,
+                    "depends_on": deps})
+    return out
+
+
 class AIManager:
-    def __init__(self, router: ModelRouter, claude: ClaudeCodeReserve):
+    def __init__(self, router: ModelRouter, claude: ClaudeCodeReserve, tasks: TaskEngine | None = None,
+                 memory: Memory | None = None):
         self.router = router
         self.claude = claude
+        self.tasks = tasks
+        self.memory = memory
 
-    async def handle_chat(self, task: dict[str, Any]) -> str:
-        text = task["request"]
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}]
+    @property
+    def handlers(self):
+        return {"chat": self.handle_chat, "plan": self.handle_plan, "step": self.handle_step,
+                "synthesize": self.handle_synthesize}
+
+    # ---- helpers ----------------------------------------------------------
+    def _system(self, query: str, sensitive: bool) -> str:
+        if not self.memory:
+            return SYSTEM_PROMPT
+        mems = self.memory.context_for(query, include_sensitive=sensitive)
+        if not mems:
+            return SYSTEM_PROMPT
+        return SYSTEM_PROMPT + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
+
+    async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
+                   sensitive: bool, max_tokens: int = 2048) -> tuple[str, str]:
         try:
-            res = await self.router.chat(
-                messages, competency=guess_competency(text), sensitive=is_sensitive(text), task_id=task["id"]
-            )
-            return f"{res.text}\n\n— {res.model_id}"
+            res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
+                                         task_id=task["id"], max_tokens=max_tokens)
+            return res.text, res.model_id
         except NoModelAvailable as e:
             if self.claude.may_use(task["id"], task["priority"]):
-                out = await self.claude.run(f"{SYSTEM_PROMPT}\n\nЗадача: {text}", task["id"])
-                return f"{out}\n\n— claude-code"
+                prompt = "\n\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
+                return await self.claude.run(prompt, task["id"]), "claude-code"
             raise PermanentError(
                 f"{e}. Добавьте API-ключ бесплатного провайдера в .env или разрешите Claude Code: "
                 f"/claude_approve {task['id']}"
             ) from e
+
+    # ---- handlers ---------------------------------------------------------
+    async def handle_chat(self, task: dict[str, Any]) -> str:
+        text = task["request"]
+        sensitive = is_sensitive(text)
+        history = self.memory.recent_dialog(task["chat_id"]) if (self.memory and task.get("chat_id")) else []
+        messages = [{"role": "system", "content": self._system(text, sensitive)}, *history,
+                    {"role": "user", "content": text}]
+        answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=sensitive)
+        if self.memory and task.get("chat_id"):
+            self.memory.add_turn(task["chat_id"], "user", text)
+            self.memory.add_turn(task["chat_id"], "assistant", answer)
+        return f"{answer}\n\n— {model}"
+
+    async def handle_plan(self, task: dict[str, Any]) -> str:
+        if self.tasks is None:
+            raise PermanentError("planner needs the task engine")
+        text = task["request"]
+        sensitive = is_sensitive(text)
+        raw, _ = await self._ask(task, [{"role": "system", "content": PLANNER_PROMPT},
+                                        {"role": "user", "content": text}],
+                                 competency="reasoning", sensitive=sensitive, max_tokens=1200)
+        try:
+            steps = parse_plan(raw)
+        except (ValueError, json.JSONDecodeError) as e:
+            raise RuntimeError(f"не удалось разобрать план: {e}") from e  # retried
+
+        ids: list[int] = []
+        for s in steps:
+            ids.append(self.tasks.create(
+                f"{s['title']}\n\n{s['instruction']}", kind="step", goal=s["title"], priority=task["priority"],
+                parent_id=task["id"], depends_on=[ids[d - 1] for d in s["depends_on"]],
+            ))
+            if s["competency"]:
+                self.tasks.checkpoint(ids[-1], {"competency": s["competency"], "sensitive": sensitive})
+            elif sensitive:
+                self.tasks.checkpoint(ids[-1], {"sensitive": True})
+        synth = self.tasks.create(text, kind="synthesize", goal="Итог: " + text[:150], priority=task["priority"],
+                                  parent_id=task["id"], depends_on=ids, chat_id=task["chat_id"])
+        lines = "\n".join(
+            f"{i}. {s['title']}" + (f" (после {', '.join(map(str, s['depends_on']))})" if s["depends_on"] else "")
+            for i, s in enumerate(steps, 1))
+        return f"План из {len(steps)} шагов, итог придёт задачей #{synth}:\n{lines}"
+
+    async def handle_step(self, task: dict[str, Any]) -> str:
+        cp = task.get("checkpoint") or {}
+        sensitive = bool(cp.get("sensitive"))
+        context = self._dependency_results(task)
+        root = self.tasks.get(task["parent_id"]) if (self.tasks and task.get("parent_id")) else None
+        user = (f"Общая цель: {root['request']}\n\n" if root else "") + \
+               (f"Результаты предыдущих шагов:\n{context}\n\n" if context else "") + \
+               f"Твой шаг:\n{task['request']}"
+        answer, model = await self._ask(task, [{"role": "system", "content": self._system(task["request"], sensitive)},
+                                               {"role": "user", "content": user}],
+                                        competency=cp.get("competency"), sensitive=sensitive)
+        return answer
+
+    async def handle_synthesize(self, task: dict[str, Any]) -> str:
+        text = task["request"]
+        sensitive = is_sensitive(text)
+        context = self._dependency_results(task)
+        answer, model = await self._ask(
+            task,
+            [{"role": "system", "content": self._system(text, sensitive)},
+             {"role": "user", "content": f"Задача: {text}\n\nРезультаты шагов:\n{context}\n\n"
+                                         "Собери из них один цельный, проверенный итоговый ответ. "
+                                         "Убери повторы, отметь противоречия и то, что не удалось проверить."}],
+            competency="writing", sensitive=sensitive, max_tokens=3000)
+        return f"{answer}\n\n— {model}"
+
+    def _dependency_results(self, task: dict[str, Any]) -> str:
+        if not self.tasks:
+            return ""
+        parts = []
+        for dep in task.get("depends_on") or []:
+            d = self.tasks.get(dep)
+            if d and d["result"]:
+                parts.append(f"### {d['goal']}\n{d['result'][:6000]}")
+        return "\n\n".join(parts)

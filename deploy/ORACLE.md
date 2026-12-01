@@ -59,7 +59,17 @@ docker compose exec ollama ollama pull qwen2.5:7b-instruct-q4_K_M
 
 ## 7. Claude Code (по желанию)
 
-Claude Code использует вашу подписку Pro. Установите CLI на сервер по официальной инструкции, один раз войдите (`claude`), затем в `.env` поставьте `CLAUDE_ENABLED=true`. В Phase 1 контейнер не содержит CLI — запуск ядра вне Docker (`python -m app.main` в venv) или образ с CLI появятся в Phase 2. По умолчанию режим RESERVE: Claude Code используется только для P0-задач или после `/claude_approve ID`.
+Claude Code использует вашу подписку Pro и по умолчанию работает в режиме RESERVE (только P0-задачи или после `/claude_approve ID`).
+
+```bash
+mkdir -p var/claude && sudo chown -R 10001:10001 var/claude
+INSTALL_CLAUDE=1 docker compose build
+docker compose run --rm -it studio claude        # один раз войти своим аккаунтом, затем /exit
+# в .env: CLAUDE_ENABLED=true и INSTALL_CLAUDE=1
+docker compose up -d
+```
+
+Вход хранится в `var/claude` на сервере и в git не попадает.
 
 ## 8. Мониторинг снаружи
 

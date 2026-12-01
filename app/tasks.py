@@ -115,6 +115,14 @@ class TaskEngine:
             deps = json.loads(c["depends_on"])
             if deps:
                 marks = ",".join("?" * len(deps))
+                broken = self.db.one(
+                    f"SELECT id FROM tasks WHERE id IN ({marks}) AND status IN ('failed','cancelled') LIMIT 1",
+                    tuple(deps),
+                )
+                if broken:
+                    self.set_status(c["id"], Status.FAILED, detail="dependency failed",
+                                    error=f"зависимая задача #{broken['id']} не выполнена")
+                    continue
                 done = self.db.one(
                     f"SELECT COUNT(*) AS n FROM tasks WHERE id IN ({marks}) AND status='completed'", tuple(deps)
                 )["n"]
