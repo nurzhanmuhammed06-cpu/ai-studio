@@ -25,7 +25,7 @@ TG_LIMIT = 4000
 STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting": "⏳",
                "failed": "❌", "completed": "✅", "cancelled": "🚫"}
 
-HELP = """<b>Autonomous AI Studio</b>
+HELP = """<b>Steinway</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop

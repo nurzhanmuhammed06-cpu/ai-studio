@@ -69,7 +69,7 @@ async def run() -> None:
         try:
             await set_commands(bot)
             await bot.send_message(settings.owner_telegram_ids[0],
-                                   f"🟢 AI Studio запущена. Моделей: {len(s.router.models)}. "
+                                   f"🟢 Steinway запущен. Моделей: {len(s.router.models)}. "
                                    f"Восстановлено задач: {len(requeued)}.", parse_mode=None)
         except Exception as e:  # noqa: BLE001 — e.g. owner has not pressed /start yet
             log.warning("startup message not delivered (%s). Откройте бота и нажмите /start.", e)
