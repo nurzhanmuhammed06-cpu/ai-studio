@@ -61,3 +61,25 @@ async def test_video_pipeline_end_to_end(make_services, monkeypatch):
     dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                                 str(video)], capture_output=True, text=True).stdout)
     assert 2.5 < dur < 5
+
+
+async def test_tts_falls_back_to_next_voice(tmp_path, monkeypatch):
+    import edge_tts
+
+    from app import video
+
+    class Fake:
+        def __init__(self, text, voice):
+            self.voice = voice
+
+        async def save(self, path):
+            if self.voice == "bad":
+                raise edge_tts.exceptions.NoAudioReceived("no audio")
+            Path(path).write_bytes(b"ID3data")
+
+    monkeypatch.setattr(edge_tts, "Communicate", Fake)
+    out = tmp_path / "a.mp3"
+    await video.edge_tts("текст", out, voices=("bad", "good"))
+    assert out.read_bytes() == b"ID3data"
+    with pytest.raises(RuntimeError, match="bad: NoAudioReceived"):
+        await video.edge_tts("текст", tmp_path / "b.mp3", voices=("bad",))

@@ -23,7 +23,7 @@ from .executor import PermanentError
 from .screenshot import render_html
 
 MIN_QUALITY = 6
-VOICE = "ru-RU-DmitryNeural"
+VOICES = ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural", "en-US-GuyNeural")
 MAX_SCENES = 12
 TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024
 
@@ -110,15 +110,23 @@ async def duration_s(path: Path) -> float:
     return float(out.strip() or 0)
 
 
-async def edge_tts(text: str, out: Path, voice: str = VOICE) -> None:
+async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES) -> None:
+    """Speak `text` with the first Edge voice that works (some voices intermittently return no audio)."""
     try:
         import edge_tts as et
     except ImportError as e:
         raise PermanentError("Не установлен edge-tts (озвучка). Обновите контейнер.") from e
     out.parent.mkdir(parents=True, exist_ok=True)
-    await et.Communicate(text, voice).save(str(out))
-    if not out.exists() or out.stat().st_size == 0:
-        raise RuntimeError("озвучка вернула пустой файл")
+    errors = []
+    for voice in voices:
+        try:
+            await et.Communicate(text, voice).save(str(out))
+            if out.exists() and out.stat().st_size > 0:
+                return
+            errors.append(f"{voice}: пустой файл")
+        except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived: try the next voice
+            errors.append(f"{voice}: {type(e).__name__}")
+    raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
 
 
 class VideoBuilder:
