@@ -14,8 +14,11 @@ from pathlib import Path
 from typing import Any
 
 CREATE = r"(созда|сдела|напиш|разработ|собер|запили|сгенер|построй|сверста|make|create|build|write|develop)"
-THING = (r"(игр|game|сайт|site|лендинг|landing|приложени|app\b|веб-?прил|web ?app|бот[а-я]*\b|программ|"
-         r"скрипт|script|калькулятор|трекер|portfolio|портфолио|магазин|страниц)")
+THING = (r"(игр|game|сайт|site|лендинг|landing|приложени|app\b|веб-?прил|web ?app|"
+         r"калькулятор|трекер|portfolio|портфолио|магазин|страниц)")
+CODE_THING = r"(программ|скрипт|script|бот[а-яa-z]*\b|парсер|parser|api\b|сервер|утилит|cli\b|библиотек|модул)"
+CODE_DO = (r"(запусти|протестируй|оттестируй|отладь|исправь ошибк|почини код|почини скрипт|напиши тест|"
+           r"run the|debug|write tests)")
 VIDEO = r"(ролик|видео|video|клип|шортс|shorts|reels)"
 WEB = (r"(найди|поищи|загугли|узнай в интернете|посмотри в интернете|открой сайт|зайди на|проверь сайт|"
        r"search|browse|google)")
@@ -29,8 +32,9 @@ ROUTER_PROMPT = (
     "project — создать новую игру, сайт, приложение или программу из нескольких файлов; "
     "project_edit — изменить/улучшить уже существующий проект пользователя; "
     "video — сделать ролик/видео; "
+    "code — написать, запустить, протестировать или отладить программу, скрипт, бота, API (код надо запускать); "
     "web — найти что-то в интернете или выполнить действия на сайте. "
-    'Ответь ТОЛЬКО JSON: {"kind":"chat|project|project_edit|video|web","project":"название проекта или null"}'
+    'Ответь ТОЛЬКО JSON: {"kind":"chat|project|project_edit|video|web|code","project":"название проекта или null"}'
 )
 
 
@@ -40,6 +44,8 @@ def quick_intent(text: str) -> str | None:
         return "project_edit"
     if re.search(CREATE, t) and re.search(VIDEO, t):
         return "video"
+    if re.search(CODE_DO, t) or (re.search(CREATE, t) and re.search(CODE_THING, t)):
+        return "code"
     if re.search(CREATE, t) and re.search(THING, t):
         return "project"
     if re.search(WEB, t):
@@ -61,7 +67,7 @@ def parse_route(raw: str) -> dict[str, Any]:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
         return {"kind": "chat", "project": None}
-    kind = data.get("kind") if data.get("kind") in {"chat", "project", "project_edit", "video", "web"} else "chat"
+    kind = data.get("kind") if data.get("kind") in {"chat", "project", "project_edit", "video", "web", "code"} else "chat"
     project = data.get("project")
     return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None}
 

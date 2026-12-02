@@ -15,6 +15,7 @@ from .modes import ModeMonitor
 from .projects import ProjectBuilder
 from .video import VideoBuilder
 from .web_agent import WebAgent
+from .coder import CodeAgent, Sandbox
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -54,8 +55,10 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     projects = ProjectBuilder(manager, tasks, settings.data_dir / "projects")
     videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
     web = WebAgent(manager, tasks, settings.data_dir / "web")
+    coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
+                      Sandbox(settings.sandbox_url, settings.sandbox_token), projects)
     executor = Executor(
-        tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers},
+        tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )

@@ -49,6 +49,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
+<b>Программист</b>: /code задача (пишет, запускает, тестирует, исправляет)
 <b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет»)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
@@ -61,7 +62,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -298,6 +299,17 @@ def build_router(s: Services) -> Router:
         s.executor.wake()
         await m.answer(f"🕓 Проект #{tid} принят.{PROJECT_ACCEPTED}")
 
+    @r.message(Command("code"))
+    async def code(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /code задача\nНапример: /code напиши Telegram-бота-напоминалку на Python и проверь, что он запускается")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        await m.answer(start_work(s, m.chat.id, "code", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+
     @r.message(Command("web"))
     async def web(m: Message, command: CommandObject):
         text = (command.args or "").strip()
@@ -485,7 +497,7 @@ def build_router(s: Services) -> Router:
         kind, text = classify(text)
         if kind == "chat":
             kind = quick_intent(text) or "chat"
-        if kind in ("project", "project_edit", "video", "web"):
+        if kind in ("project", "project_edit", "video", "web", "code"):
             await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
             return
         tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)

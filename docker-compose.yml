@@ -9,6 +9,7 @@ services:
     environment:
       DATA_DIR: /srv/var
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      SANDBOX_URL: http://sandbox:8800
     volumes:
       - ./var:/srv/var
       - ./data:/srv/data:ro
@@ -17,6 +18,20 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
+
+  # Isolated command runner for the coding agent: no secrets, only the project workspaces.
+  sandbox:
+    build: ./sandbox
+    restart: unless-stopped
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
+    volumes:
+      - ./var/projects:/work
+    mem_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
 
   # Optional local model (LOCAL_FIRST / private fallback). Enable with:
   #   docker compose --profile local up -d   and set OLLAMA_BASE_URL=http://ollama:11434/v1
