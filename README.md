@@ -131,3 +131,12 @@ Wayne может отдавать задачи `/code` сильным агент
   `docker compose exec studio codex login --device-auth` (код вводится в вашем браузере) и
   `docker compose exec studio claude` → `/login` (или `claude setup-token` и `CLAUDE_CODE_OAUTH_TOKEN` в `.env`).
   Входы хранятся в `var/codex` и `var/claude`.
+
+## Выбор модели (/model) и ВМ через Telegram без ключа Azure
+
+- `/model` — кнопки со всеми моделями и «Авто». Выбранная модель пробуется первой; если у неё лимит или
+  ошибка, Wayne переходит к следующей.
+- Если аккаунт Azure (как у ENU) запрещает создавать ключи, `/vm` работает через маленькую Azure Function с
+  управляемым удостоверением, у которого есть права только на эту ВМ. Один раз: открыть Cloud Shell (Bash) в
+  portal.azure.com, вставить `azure/vm_relay/setup.sh`, выполнить `wayne_relay`, строку `AZURE_VM_RELAY_URL=…`
+  положить в `.env` сервера и перезапустить studio. Расходы — в пределах бесплатной квоты Functions (Flex).

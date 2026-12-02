@@ -44,7 +44,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
-<b>Модели</b>: /models /providers /model_mode [режим] /usage
+<b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
 <b>Сильные агенты</b> (ваши подписки): /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
@@ -62,7 +62,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
-    ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
+    ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -219,6 +219,43 @@ def build_router(s: Services) -> Router:
                  + (" · 🏠" if x.local else "") + (" · обучается на данных" if x.trains_on_data else "")
                  for x in s.router.models]
         await m.answer(f"Режим: <b>{s.router.mode.value}</b>\n" + "\n".join(lines))
+
+    def model_keyboard() -> InlineKeyboardMarkup:
+        pref = s.router.preferred
+        rows = [[InlineKeyboardButton(text=("✅ " if pref is None else "") + "Авто (лучшая доступная)",
+                                      callback_data="md:auto")]]
+        for i, x in enumerate(s.router.models):
+            rows.append([InlineKeyboardButton(text=("✅ " if x.id == pref else "") + f"{x.id} · q{x.quality}",
+                                              callback_data=f"md:{i}")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    @r.message(Command("model"))
+    async def model_pick(m: Message):
+        if not s.router.models:
+            await m.answer("Ни один провайдер не настроен.")
+            return
+        await m.answer("Какой моделью работать? Выбранная пробуется первой; если у неё кончился лимит, "
+                       "Wayne сам переходит на следующую.", reply_markup=model_keyboard())
+
+    @r.callback_query(F.data.startswith("md:"))
+    async def model_chosen(c: CallbackQuery):
+        if not s.security.is_owner(c.from_user.id):
+            await c.answer("Нет доступа")
+            return
+        arg = c.data[3:]
+        if arg == "auto":
+            s.router.set_preferred(None)
+            text = "Модель: авто"
+        elif arg.isdigit() and int(arg) < len(s.router.models):
+            mid = s.router.models[int(arg)].id
+            s.router.set_preferred(mid)
+            text = f"Модель: {mid}"
+        else:
+            await c.answer("Список изменился, откройте /model снова")
+            return
+        s.db.audit(f"tg:{c.from_user.id}", "model_pick", Permission.EXECUTE, arg, "ok")
+        await c.message.edit_reply_markup(reply_markup=model_keyboard())
+        await c.answer(text)
 
     @r.message(Command("providers"))
     async def providers(m: Message):
@@ -424,10 +461,10 @@ def build_router(s: Services) -> Router:
     @r.message(Command("vm"))
     async def vm(m: Message, command: CommandObject):
         if s.vm is None:
-            await m.answer("Я не могу включать Azure-машину: для этого нужен ключ доступа к Azure, а университетский "
-                           "аккаунт (ENU) запрещает его создавать. Включайте и выключайте её в портале "
-                           "portal.azure.com или в приложении Azure на телефоне (Virtual machines → wayne-win → "
-                           "Start / Stop). Не забывайте выключать, иначе тратятся кредиты.")
+            await m.answer("Управление Azure-машиной ещё не настроено. Один раз запустите в Azure Cloud Shell "
+                           "скрипт azure/vm_relay/setup.sh (команда wayne_relay) и добавьте выданную строку "
+                           "AZURE_VM_RELAY_URL в .env сервера. До этого включайте ВМ в portal.azure.com "
+                           "или в приложении Azure.")
             return
         arg = (command.args or "status").strip().lower()
         try:

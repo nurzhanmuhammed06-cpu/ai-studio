@@ -176,15 +176,25 @@ class ModelRouter:
     def set_mode(self, mode: RouterMode) -> None:
         self.db.set_setting("model_mode", mode.value)
 
+    @property
+    def preferred(self) -> str | None:
+        """Model the owner picked with /model (tried first; the others remain the fallback)."""
+        pid = self.db.get_setting("preferred_model", None)
+        return pid if any(m.id == pid for m in self.models) else None
+
+    def set_preferred(self, model_id: str | None) -> None:
+        self.db.set_setting("preferred_model", model_id)
+
     # ---- selection ------------------------------------------------------
     def candidates(self, competency: str | None = None, *, sensitive: bool = False,
                    min_quality: int = 0, minute_window: bool = True) -> list[ModelSpec]:
         now = time.time()
         out = []
+        pref = self.preferred
         for m in self.models:
             if sensitive and m.trains_on_data:
                 continue
-            if m.quality < min_quality:
+            if m.quality < min_quality and m.id != pref:
                 continue
             if m.cost_per_mtok_usd > 0 and self.month_cost() >= self.monthly_budget_usd:
                 continue
@@ -208,7 +218,8 @@ class ModelRouter:
             key = lambda m: (not m.local, -has(m), -m.quality)
         else:  # CLOUD_FIRST
             key = lambda m: (m.local, -has(m), -m.quality)
-        return sorted(out, key=key)
+        ordered = sorted(out, key=key)
+        return sorted(ordered, key=lambda m: m.id != pref)  # stable: the owner's pick first
 
     def _within_limits(self, m: ModelSpec, now: float, *, minute_window: bool = True) -> bool:
         q = self._minute[m.id]

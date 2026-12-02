@@ -112,7 +112,7 @@ async def duration_s(path: Path) -> float:
 
 
 async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tries: int = 4,
-                   backoff_s: float = 5.0, sleep=asyncio.sleep) -> None:
+                   backoff_s: float = 5.0, sleep=None) -> None:
     """Speak `text` with Edge TTS. Microsoft rate-limits bursts and answers NoAudioReceived, so each voice is
     retried with a growing pause (5, 10, 15 s) before the next voice is tried."""
     try:
@@ -131,7 +131,7 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tr
             except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived (rate limit): wait and retry
                 errors.append(f"{voice}: {type(e).__name__}")
             if n < tries - 1:
-                await sleep(backoff_s * (n + 1))
+                await (sleep or asyncio.sleep)(backoff_s * (n + 1))
     raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
 
 

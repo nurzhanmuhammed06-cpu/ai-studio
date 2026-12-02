@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     azure_vm_resource_group: str = ""
     azure_vm_name: str = ""
     azure_vm_ip: str = ""
+    azure_vm_relay_url: str = ""  # Azure Function relay (managed identity), see azure/vm_relay
     azure_vm_reminder_h: float = 3
 
     # Coding agent sandbox (docker-compose service "sandbox"); empty URL = commands disabled
@@ -79,7 +80,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "sandbox_token",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

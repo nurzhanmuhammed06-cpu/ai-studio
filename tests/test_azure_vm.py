@@ -58,3 +58,21 @@ def test_running_reminder(tmp_path):
     assert running_too_long(db, 4 * 3600, "running", 3) is None  # not again within the window
     assert running_too_long(db, 5 * 3600, "deallocated", 3) is None
     assert running_too_long(db, 6 * 3600, "running", 3) is None  # timer restarted
+
+
+async def test_relay_vm_uses_function_url():
+    import httpx
+    from app.azure_vm import RelayVM
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(str(req.url))
+        if "action=status" in str(req.url):
+            return httpx.Response(200, json={"statuses": [{"code": "PowerState/deallocated"}]})
+        return httpx.Response(202)
+    vm = RelayVM("https://f.example/api/vm?code=K", "wayne-win",
+                 http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert (await vm.status()).power == "deallocated"
+    await vm.start()
+    await vm.stop()
+    assert seen[1].endswith("code=K&action=start") and seen[2].endswith("action=stop")

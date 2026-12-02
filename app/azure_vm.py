@@ -1,5 +1,11 @@
 """Start/stop the owner's Azure Windows VM (Unity/Blender) from Telegram.
 
+Two ways in:
+- AZURE_VM_RELAY_URL (works for university tenants that forbid app registrations): a tiny Azure Function
+  (azure/vm_relay) runs with its own managed identity that may only start/stop/read this VM; Wayne calls its
+  URL (with the function key). See azure/vm_relay/setup.sh.
+- A service principal, as below.
+
 Uses a service principal that has rights on this one VM only (role "Virtual Machine Contributor" scoped
 to the VM). Credentials come from .env: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
 AZURE_SUBSCRIPTION_ID, AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. "stop" always deallocates, because a VM
@@ -42,6 +48,8 @@ class AzureVM:
 
     @classmethod
     def from_settings(cls, st) -> AzureVM | None:
+        if getattr(st, "azure_vm_relay_url", ""):
+            return RelayVM(st.azure_vm_relay_url, st.azure_vm_name, ip=st.azure_vm_ip)
         vals = (st.azure_tenant_id, st.azure_client_id, st.azure_client_secret, st.azure_subscription_id,
                 st.azure_vm_resource_group, st.azure_vm_name)
         return cls(*vals, ip=st.azure_vm_ip) if all(vals) else None
@@ -85,6 +93,23 @@ class AzureVM:
 
     async def aclose(self) -> None:
         await self.http.aclose()
+
+
+class RelayVM(AzureVM):
+    """Same commands through the Azure Function relay: no Azure keys on the server, only the function URL."""
+
+    ACTIONS = {("GET", "/instanceView"): "status", ("POST", "/start"): "start", ("POST", "/deallocate"): "stop"}
+
+    def __init__(self, url: str, name: str, *, ip: str = "", http: httpx.AsyncClient | None = None):
+        self.url, self.name, self.ip = url, name or "wayne-win", ip
+        self.http = http or httpx.AsyncClient(timeout=60)
+
+    async def _call(self, method: str, path: str) -> httpx.Response:
+        sep = "&" if "?" in self.url else "?"
+        r = await self.http.post(f"{self.url}{sep}action={self.ACTIONS[(method, path)]}")
+        if r.status_code >= 400:
+            raise AzureVMError(f"функция управления ВМ ответила {r.status_code}: {r.text[:200]}")
+        return r
 
 
 POWER_RU = {"running": "🟢 работает", "deallocated": "⚪ остановлена (не тратит кредит)",
