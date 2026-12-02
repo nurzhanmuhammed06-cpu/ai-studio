@@ -78,8 +78,41 @@ async def test_tts_falls_back_to_next_voice(tmp_path, monkeypatch):
             Path(path).write_bytes(b"ID3data")
 
     monkeypatch.setattr(edge_tts, "Communicate", Fake)
+
+    async def nosleep(s):
+        pass
+    monkeypatch.setattr(video.asyncio, "sleep", nosleep)
     out = tmp_path / "a.mp3"
     await video.edge_tts("текст", out, voices=("bad", "good"))
     assert out.read_bytes() == b"ID3data"
     with pytest.raises(RuntimeError, match="bad: NoAudioReceived"):
         await video.edge_tts("текст", tmp_path / "b.mp3", voices=("bad",))
+
+
+async def test_edge_tts_retries_after_rate_limit(tmp_path, monkeypatch):
+    import sys
+    import types
+    from app.video import edge_tts
+    calls = []
+
+    class Communicate:
+        def __init__(self, text, voice):
+            self.voice = voice
+
+        async def save(self, path):
+            calls.append(self.voice)
+            if len(calls) < 3:
+                raise RuntimeError("NoAudioReceived")
+            open(path, "wb").write(b"mp3")
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=Communicate))
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+    await edge_tts("привет", tmp_path / "a.mp3", sleep=sleep)
+    assert calls == ["ru-RU-SvetlanaNeural"] * 3 and waits == [5.0, 10.0]
+
+
+def test_voice_requests_route_to_video():
+    from app.intent import quick_intent
+    assert quick_intent("напиши и озвучь поздравление") == "video"

@@ -23,6 +23,7 @@ from .executor import PermanentError
 from .screenshot import render_html
 
 MIN_QUALITY = 6
+SCENE_PAUSE_S = 3.0
 VOICES = ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural", "en-US-GuyNeural")
 MAX_SCENES = 12
 TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024
@@ -110,8 +111,10 @@ async def duration_s(path: Path) -> float:
     return float(out.strip() or 0)
 
 
-async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES) -> None:
-    """Speak `text` with the first Edge voice that works (some voices intermittently return no audio)."""
+async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tries: int = 4,
+                   backoff_s: float = 5.0, sleep=asyncio.sleep) -> None:
+    """Speak `text` with Edge TTS. Microsoft rate-limits bursts and answers NoAudioReceived, so each voice is
+    retried with a growing pause (5, 10, 15 s) before the next voice is tried."""
     try:
         import edge_tts as et
     except ImportError as e:
@@ -119,13 +122,16 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES) -> No
     out.parent.mkdir(parents=True, exist_ok=True)
     errors = []
     for voice in voices:
-        try:
-            await et.Communicate(text, voice).save(str(out))
-            if out.exists() and out.stat().st_size > 0:
-                return
-            errors.append(f"{voice}: пустой файл")
-        except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived: try the next voice
-            errors.append(f"{voice}: {type(e).__name__}")
+        for n in range(tries):
+            try:
+                await et.Communicate(text, voice).save(str(out))
+                if out.exists() and out.stat().st_size > 0:
+                    return
+                errors.append(f"{voice}: пустой файл")
+            except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived (rate limit): wait and retry
+                errors.append(f"{voice}: {type(e).__name__}")
+            if n < tries - 1:
+                await sleep(backoff_s * (n + 1))
     raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
 
 
@@ -171,6 +177,8 @@ class VideoBuilder:
         palette = tid % len(PALETTES)
         for i, sc in enumerate(scenes, 1):
             if i not in voiced:
+                if voiced and self.tts is edge_tts:
+                    await asyncio.sleep(SCENE_PAUSE_S)  # Edge TTS throttles back-to-back requests
                 await self.tts(sc["narration"], root / f"s{i:02}.mp3")
                 voiced.append(i)
                 self.tasks.update_checkpoint(tid, voiced=voiced)

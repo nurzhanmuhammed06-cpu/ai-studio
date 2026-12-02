@@ -42,7 +42,7 @@ def quick_intent(text: str) -> str | None:
     t = text.lower()
     if re.search(EDIT, t) and re.search(MY_THING, t):
         return "project_edit"
-    if re.search(CREATE, t) and re.search(VIDEO, t):
+    if re.search(CREATE, t) and re.search(VIDEO, t) or re.search(r"озвуч", t):
         return "video"
     if re.search(CODE_DO, t) or (re.search(CREATE, t) and re.search(CODE_THING, t)):
         return "code"

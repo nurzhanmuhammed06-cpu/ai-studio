@@ -86,7 +86,7 @@ def is_risky(action: dict[str, Any], el: dict[str, Any] | None) -> bool:
     if action["action"] == "press" and str(action.get("key", "")).lower() == "enter":
         return True
     if action["action"] == "type" and action.get("enter") and el:
-        return not (el.get("type") == "search" or re.search(r"поиск|search|найти|q$", el.get("text", ""), re.I))
+        return not (el.get("type") == "search" or re.search(r"поиск|search|найти|запрос|query|q$", el.get("text", ""), re.I))
     return False
 
 
