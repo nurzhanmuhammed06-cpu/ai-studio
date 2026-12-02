@@ -68,6 +68,9 @@ def is_sensitive(text: str) -> bool:
 def classify(text: str) -> tuple[str, str]:
     """Returns (kind, cleaned_text)."""
     t = text.strip()
+    for prefix in ("!web", "!браузер", "!сайт"):
+        if t.lower().startswith(prefix):
+            return "web", t[len(prefix):].strip()
     for prefix in ("!video", "!ролик", "!видео"):
         if t.lower().startswith(prefix):
             return "video", t[len(prefix):].strip()

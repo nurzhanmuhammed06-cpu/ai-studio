@@ -47,6 +47,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
+<b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет»)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
@@ -58,7 +59,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -294,6 +295,21 @@ def build_router(s: Services) -> Router:
         s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
         s.executor.wake()
         await m.answer(f"🕓 Проект #{tid} принят.{PROJECT_ACCEPTED}")
+
+    @r.message(Command("web"))
+    async def web(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /web задача\nНапример: /web найди 3 бесплатных курса по Unity и дай ссылки")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        tid = s.tasks.create(text, kind="web", goal="Браузер: " + text[:150], chat_id=m.chat.id)
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Задача в браузере #{tid} принята. Перед важными нажатиями спрошу «Да» кнопками. "
+                       "Пароли не ввожу. Итог пришлю со скриншотом.")
 
     @r.message(Command("video"))
     async def video(m: Message, command: CommandObject):
