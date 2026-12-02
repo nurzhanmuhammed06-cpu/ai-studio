@@ -98,5 +98,26 @@ async def run() -> None:
         s.db.close()
 
 
+async def supervise(main=run, *, base_delay_s: float = 5, max_delay_s: float = 300,
+                    sleep=asyncio.sleep) -> None:
+    """Keep the bot alive: if run() crashes (e.g. the network vanished during startup or a polling
+    error escaped aiogram), wait with exponential backoff and start it again. A clean exit or
+    SystemExit (bad config) stops the loop."""
+    delay = base_delay_s
+    while True:
+        started = asyncio.get_running_loop().time()
+        try:
+            await main()
+            return
+        except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("Wayne crashed; restarting in %.0f s", delay)
+        if asyncio.get_running_loop().time() - started > 600:
+            delay = base_delay_s  # it ran fine for a while: start the backoff over
+        await sleep(delay)
+        delay = min(delay * 2, max_delay_s)
+
+
 if __name__ == "__main__":
-    asyncio.run(run())
+    asyncio.run(supervise())
