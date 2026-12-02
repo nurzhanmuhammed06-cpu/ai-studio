@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from .azure_vm import AzureVM
 from .claude_reserve import ClaudeCodeReserve
 from .config import Settings
 from .db import Database
@@ -11,10 +12,10 @@ from .executor import Executor
 from .manager import AIManager
 from .memory import Memory
 from .modes import ModeMonitor
+from .projects import ProjectBuilder
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
-from .azure_vm import AzureVM
 from .tasks import TaskEngine
 
 
@@ -33,6 +34,7 @@ class Services:
     modes: ModeMonitor
     started_at: float = field(default_factory=time.time)
     vm: AzureVM | None = None
+    projects: ProjectBuilder | None = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -46,11 +48,12 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     resources = ResourceManager(db, settings.resources_file)
     memory = Memory(db)
     manager = AIManager(router, claude, tasks, memory)
+    projects = ProjectBuilder(manager, tasks, settings.data_dir / "projects")
     executor = Executor(
-        tasks, security, manager.handlers,
+        tasks, security, {**manager.handlers, **projects.handlers},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
-                    vm=AzureVM.from_settings(settings))
+                    vm=AzureVM.from_settings(settings), projects=projects)

@@ -68,6 +68,9 @@ def is_sensitive(text: str) -> bool:
 def classify(text: str) -> tuple[str, str]:
     """Returns (kind, cleaned_text)."""
     t = text.strip()
+    for prefix in ("!project", "!проект", "!игра"):
+        if t.lower().startswith(prefix):
+            return "project", t[len(prefix):].strip() if prefix != "!игра" else t[1:].strip()
     if t.lower().startswith("!plan"):
         return "plan", t[5:].strip()
     if len(t) > PLAN_THRESHOLD_CHARS and len(re.findall(r"(?m)^\s*(\d+[.)]|[-•])\s+", t)) >= 2:
@@ -116,17 +119,19 @@ class AIManager:
         return SYSTEM_PROMPT + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
 
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
-                   sensitive: bool, max_tokens: int = 2048, min_quality: int = 0) -> tuple[str, str]:
+                   sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
+                   timeout_s: float | None = None, allow_claude: bool = True) -> tuple[str, str]:
         """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
         switching to another model or retrying after a restart needs no conversation replay."""
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
-                                         task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality)
+                                         task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality,
+                                         timeout_s=timeout_s)
             if self.tasks and len(res.attempts) > 1:
                 self.tasks.note(task["id"], "handoff", " → ".join(res.attempts))
             return res.text, res.model_id
         except NoModelAvailable as e:
-            if self.claude.may_use(task["id"], task["priority"]):
+            if allow_claude and self.claude.may_use(task["id"], task["priority"]):
                 prompt = "\n\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
                 if self.tasks:
                     self.tasks.note(task["id"], "handoff", "→ claude-code")

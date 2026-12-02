@@ -236,13 +236,14 @@ class ModelRouter:
         task_id: int | None = None,
         max_tokens: int = 2048,
         min_quality: int = 0,
+        timeout_s: float | None = None,
     ) -> ChatResult:
         tried: list[str] = []
         failures: list[str] = []
         for m in self.candidates(competency, sensitive=sensitive, min_quality=min_quality):
             tried.append(m.id)
             try:
-                res = await self._call(m, messages, max_tokens, task_id)
+                res = await self._call(m, messages, max_tokens, task_id, timeout_s)
                 res.attempts = tried
                 self._mark_ok(m)
                 return res
@@ -327,7 +328,8 @@ class ModelRouter:
             return IntelligenceMode.LOCAL_INTELLIGENCE
         return IntelligenceMode.LOW_INTELLIGENCE
 
-    async def _call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int, task_id: int | None) -> ChatResult:
+    async def _call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int, task_id: int | None,
+                    timeout_s: float | None = None) -> ChatResult:
         self._minute[m.id].append(time.time())
         started = time.perf_counter()
         async with self._sems[m.provider]:
@@ -336,6 +338,7 @@ class ModelRouter:
                     f"{m.base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {m.api_key}"},
                     json={"model": m.model, "messages": messages, "max_tokens": max_tokens},
+                    **({"timeout": timeout_s} if timeout_s else {}),
                 )
                 r.raise_for_status()
                 data: dict[str, Any] = r.json()
