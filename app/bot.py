@@ -30,7 +30,7 @@ HELP = """<b>Steinway</b> · Autonomous AI Studio
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
-<b>Модели</b>: /models /model_mode [режим] /usage
+<b>Модели</b>: /models /providers /model_mode [режим] /usage
 <b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
@@ -40,7 +40,7 @@ HELP = """<b>Steinway</b> · Autonomous AI Studio
 
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
-    ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("usage", "Использование моделей"),
+    ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -101,7 +101,7 @@ def build_router(s: Services) -> Router:
         h = snapshot(s)
         c = h["tasks"]
         await m.answer(
-            f"<b>Режим</b>: {h['mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
+            f"<b>Режим</b>: {h['mode']} · {h['operating_mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
             f"<b>Claude Code</b>: {h['claude_mode']} · {'доступен' if h['claude_available'] else 'не подключён'}\n"
             f"<b>Задачи</b>: в очереди {c.get('pending', 0)}, выполняются {c.get('running', 0)}, "
             f"ждут {c.get('waiting', 0)}, готово {c.get('completed', 0)}, ошибки {c.get('failed', 0)}\n"
@@ -192,6 +192,25 @@ def build_router(s: Services) -> Router:
                  + (" · 🏠" if x.local else "") + (" · обучается на данных" if x.trains_on_data else "")
                  for x in s.router.models]
         await m.answer(f"Режим: <b>{s.router.mode.value}</b>\n" + "\n".join(lines))
+
+    @r.message(Command("providers"))
+    async def providers(m: Message):
+        rows = s.router.health()
+        if not rows:
+            await m.answer("Ни один провайдер не настроен.")
+            return
+        icon = {"ok": "🟢", "untested": "⚪", "paused": "⏸"}
+        lines = []
+        for x in rows:
+            line = f"{icon.get(x['state'], '🟠')} <b>{x['id']}</b>"
+            if x["state"] == "paused":
+                line += f" · {x['kind']} · ещё {x['resume_in_s'] // 60 + 1} мин"
+            if x["last_error"] and x["state"] != "ok":
+                line += f" · {html.escape(x['last_error'][:80])}"
+            lines.append(line)
+        deferred = s.tasks.deferred()
+        await m.answer(f"Режим: <b>{s.modes.mode.value}</b>\n" + "\n".join(lines)
+                       + (f"\nОтложено задач: {len(deferred)}" if deferred else ""))
 
     @r.message(Command("model_mode"))
     async def model_mode(m: Message, command: CommandObject):
@@ -340,7 +359,11 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
             return
         chat_id = s.settings.owner_telegram_ids[0]
     icon = STATUS_ICON.get(task["status"], "")
-    body = task["result"] if task["status"] == "completed" else (task["error"] or "")
+    if task.get("deferred"):
+        reason = (task.get("checkpoint") or {}).get("deferred_reason", "")
+        icon, body = "⏳", f"Отложено: {reason}\nЗадача сохранена и продолжится автоматически, когда появится подходящая модель."
+    else:
+        body = task["result"] if task["status"] == "completed" else (task["error"] or "")
     for part in chunks(f"{icon} #{task['id']}\n\n{body}"):
         await bot.send_message(chat_id, part, parse_mode=None)
 

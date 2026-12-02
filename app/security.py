@@ -68,13 +68,21 @@ class SecretMaskingFilter(logging.Filter):
         super().__init__()
         self.secrets = [s for s in secrets if s and len(s) >= 6]
 
+    def _mask(self, text: str) -> str:
+        for s in self.secrets:
+            text = text.replace(s, "***")
+        return text
+
     def filter(self, record: logging.LogRecord) -> bool:
         if self.secrets:
             msg = record.getMessage()
-            masked = msg
-            for s in self.secrets:
-                masked = masked.replace(s, "***")
+            masked = self._mask(msg)
             if masked != msg:
                 record.msg = masked
                 record.args = ()
+            # tracebacks too: e.g. an HTTP error that quotes a URL with the bot token in it
+            if record.exc_info and not record.exc_text:
+                record.exc_text = logging.Formatter().formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = self._mask(record.exc_text)
         return True

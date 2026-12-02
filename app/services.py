@@ -10,6 +10,7 @@ from .db import Database
 from .executor import Executor
 from .manager import AIManager
 from .memory import Memory
+from .modes import ModeMonitor
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -28,6 +29,7 @@ class Services:
     manager: AIManager
     memory: Memory
     executor: Executor
+    modes: ModeMonitor
     started_at: float = field(default_factory=time.time)
 
 
@@ -47,4 +49,5 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
-    return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor)
+    modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
+    return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes)

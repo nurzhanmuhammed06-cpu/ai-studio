@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     irreversible_done INTEGER NOT NULL DEFAULT 0,
     dedup_key TEXT,
     cost_usd REAL NOT NULL DEFAULT 0,
+    not_before REAL NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -72,6 +73,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS provider_health (
+    model_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0,
+    until REAL NOT NULL DEFAULT 0,
+    last_error TEXT,
+    updated_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS reminders_sent (
     key TEXT PRIMARY KEY,
     at REAL NOT NULL
@@ -90,6 +101,13 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Additive migrations for databases created by earlier versions."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "not_before" not in cols:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN not_before REAL NOT NULL DEFAULT 0")
 
     def execute(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
         with self._lock:

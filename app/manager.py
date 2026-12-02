@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 from .claude_reserve import ClaudeCodeReserve
-from .executor import PermanentError
+from .executor import Deferred, PermanentError
 from .memory import Memory
 from .router import ModelRouter, NoModelAvailable
 from .tasks import TaskEngine
@@ -46,6 +46,9 @@ COMPETENCY_HINTS = {
 }
 
 MAX_STEPS = 6
+# Planning a task graph needs a reasonably strong model; a weak local model would produce a bad plan,
+# so in local-only mode planning waits for a cloud model instead (audit §11.3: safe deferral).
+PLAN_MIN_QUALITY = 6
 PLAN_THRESHOLD_CHARS = 350
 
 
@@ -113,19 +116,27 @@ class AIManager:
         return SYSTEM_PROMPT + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
 
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
-                   sensitive: bool, max_tokens: int = 2048) -> tuple[str, str]:
+                   sensitive: bool, max_tokens: int = 2048, min_quality: int = 0) -> tuple[str, str]:
+        """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
+        switching to another model or retrying after a restart needs no conversation replay."""
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
-                                         task_id=task["id"], max_tokens=max_tokens)
+                                         task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality)
+            if self.tasks and len(res.attempts) > 1:
+                self.tasks.note(task["id"], "handoff", " → ".join(res.attempts))
             return res.text, res.model_id
         except NoModelAvailable as e:
             if self.claude.may_use(task["id"], task["priority"]):
                 prompt = "\n\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
+                if self.tasks:
+                    self.tasks.note(task["id"], "handoff", "→ claude-code")
                 return await self.claude.run(prompt, task["id"]), "claude-code"
-            raise PermanentError(
-                f"{e}. Добавьте API-ключ бесплатного провайдера в .env или разрешите Claude Code: "
-                f"/claude_approve {task['id']}"
-            ) from e
+            if e.retry_at is None:  # nothing configured at all: waiting will not help
+                raise PermanentError(
+                    f"{e}. Добавьте API-ключ бесплатного провайдера в .env или разрешите Claude Code: "
+                    f"/claude_approve {task['id']}"
+                ) from e
+            raise Deferred(str(e), e.retry_at) from e
 
     # ---- handlers ---------------------------------------------------------
     async def handle_chat(self, task: dict[str, Any]) -> str:
@@ -147,7 +158,8 @@ class AIManager:
         sensitive = is_sensitive(text)
         raw, _ = await self._ask(task, [{"role": "system", "content": PLANNER_PROMPT},
                                         {"role": "user", "content": text}],
-                                 competency="reasoning", sensitive=sensitive, max_tokens=1200)
+                                 competency="reasoning", sensitive=sensitive, max_tokens=1200,
+                                 min_quality=PLAN_MIN_QUALITY)
         try:
             steps = parse_plan(raw)
         except (ValueError, json.JSONDecodeError) as e:

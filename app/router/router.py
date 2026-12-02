@@ -27,8 +27,74 @@ class RouterMode(StrEnum):
     CLOUD_FIRST = "CLOUD_FIRST"
 
 
+class IntelligenceMode(StrEnum):
+    """What reasoning capacity the system has right now (audit §11)."""
+    FULL_AUTONOMY = "FULL_AUTONOMY"            # at least one cloud model is usable
+    LOCAL_INTELLIGENCE = "LOCAL_INTELLIGENCE"  # only local models (Ollama) are usable
+    LOW_INTELLIGENCE = "LOW_INTELLIGENCE"      # no model: deterministic work only, tasks wait
+
+
+class FailureKind(StrEnum):
+    RATE_LIMIT = "rate_limit"     # 429 per-minute: short pause
+    QUOTA = "quota"               # daily/monthly quota exhausted or payment required
+    AUTH = "auth"                 # bad/revoked key: whole provider is unusable until fixed
+    UNSUPPORTED = "unsupported"   # model not found / not available for this account
+    OUTAGE = "outage"             # 5xx / overloaded: exponential backoff
+    TIMEOUT = "timeout"
+    NETWORK = "network"
+    BAD_REQUEST = "bad_request"   # our request was rejected (too long, bad params): try another model
+    UNKNOWN = "unknown"
+
+
+# seconds; OUTAGE/TIMEOUT/NETWORK grow exponentially with consecutive failures up to OUTAGE_MAX_S
+COOLDOWN_S = {
+    FailureKind.RATE_LIMIT: 60, FailureKind.QUOTA: 3600, FailureKind.AUTH: 6 * 3600,
+    FailureKind.UNSUPPORTED: 6 * 3600, FailureKind.OUTAGE: 30, FailureKind.TIMEOUT: 30,
+    FailureKind.NETWORK: 30, FailureKind.BAD_REQUEST: 0, FailureKind.UNKNOWN: 30,
+}
+OUTAGE_MAX_S = 900
+PROVIDER_WIDE = {FailureKind.AUTH, FailureKind.NETWORK}
+_QUOTA_MARKERS = ("quota", "per day", "perday", "daily", "billing", "insufficient", "credits", "exceeded your")
+
+
+def classify_failure(e: Exception) -> FailureKind:
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        try:
+            body = e.response.text.lower()
+        except Exception:  # noqa: BLE001 — streamed/undecodable body
+            body = ""
+        if code in (401, 403):
+            return FailureKind.AUTH
+        if code == 402:
+            return FailureKind.QUOTA
+        if code == 429:
+            return FailureKind.QUOTA if any(w in body for w in _QUOTA_MARKERS) else FailureKind.RATE_LIMIT
+        if code == 404:
+            return FailureKind.UNSUPPORTED
+        if code in (400, 413, 422):
+            return FailureKind.BAD_REQUEST
+        if code >= 500:
+            return FailureKind.OUTAGE
+        return FailureKind.UNKNOWN
+    if isinstance(e, httpx.TimeoutException):
+        return FailureKind.TIMEOUT
+    if isinstance(e, httpx.TransportError):
+        return FailureKind.NETWORK
+    return FailureKind.UNKNOWN
+
+
 class NoModelAvailable(RuntimeError):
-    pass
+    """No configured model can take the request right now.
+
+    retry_at: when the earliest cooling-down model becomes usable again (None if nothing is configured).
+    too_hard: models exist but none is strong enough (min_quality) — the task should wait for a better one.
+    """
+
+    def __init__(self, msg: str, *, retry_at: float | None = None, too_hard: bool = False):
+        super().__init__(msg)
+        self.retry_at = retry_at
+        self.too_hard = too_hard
 
 
 @dataclass
@@ -100,6 +166,7 @@ class ModelRouter:
         self._minute: dict[str, deque[float]] = defaultdict(deque)
         self._sems: dict[str, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(max_concurrency_per_provider))
         self._cooldown_until: dict[str, float] = {}
+        self._load_health()
 
     # ---- mode -----------------------------------------------------------
     @property
@@ -110,17 +177,20 @@ class ModelRouter:
         self.db.set_setting("model_mode", mode.value)
 
     # ---- selection ------------------------------------------------------
-    def candidates(self, competency: str | None = None, *, sensitive: bool = False) -> list[ModelSpec]:
+    def candidates(self, competency: str | None = None, *, sensitive: bool = False,
+                   min_quality: int = 0, minute_window: bool = True) -> list[ModelSpec]:
         now = time.time()
         out = []
         for m in self.models:
             if sensitive and m.trains_on_data:
                 continue
+            if m.quality < min_quality:
+                continue
             if m.cost_per_mtok_usd > 0 and self.month_cost() >= self.monthly_budget_usd:
                 continue
             if self._cooldown_until.get(m.id, 0) > now:
                 continue
-            if not self._within_limits(m, now):
+            if not self._within_limits(m, now, minute_window=minute_window):
                 continue
             out.append(m)
         mode = self.mode
@@ -140,11 +210,11 @@ class ModelRouter:
             key = lambda m: (m.local, -has(m), -m.quality)
         return sorted(out, key=key)
 
-    def _within_limits(self, m: ModelSpec, now: float) -> bool:
+    def _within_limits(self, m: ModelSpec, now: float, *, minute_window: bool = True) -> bool:
         q = self._minute[m.id]
         while q and now - q[0] > 60:
             q.popleft()
-        if len(q) >= m.rpm:
+        if minute_window and len(q) >= m.rpm:
             return False
         day = self.db.one(
             "SELECT COUNT(*) AS n FROM usage WHERE provider=? AND model=? AND at>?",
@@ -165,22 +235,97 @@ class ModelRouter:
         sensitive: bool = False,
         task_id: int | None = None,
         max_tokens: int = 2048,
+        min_quality: int = 0,
     ) -> ChatResult:
         tried: list[str] = []
-        for m in self.candidates(competency, sensitive=sensitive):
+        failures: list[str] = []
+        for m in self.candidates(competency, sensitive=sensitive, min_quality=min_quality):
             tried.append(m.id)
             try:
                 res = await self._call(m, messages, max_tokens, task_id)
                 res.attempts = tried
+                self._mark_ok(m)
                 return res
             except Exception as e:  # noqa: BLE001 — any provider failure triggers fallback
-                log.warning("model %s failed: %s", m.id, _short(e))
-                cooldown = 60 if _is_rate_limit(e) else 15
-                self._cooldown_until[m.id] = time.time() + cooldown
-        raise NoModelAvailable(
-            "Нет доступной модели" + (f" (пробовали: {', '.join(tried)})" if tried else
-                                      ": не настроен ни один провайдер или исчерпаны лимиты")
+                kind = classify_failure(e)
+                log.warning("model %s failed (%s): %s", m.id, kind.value, _short(e))
+                self._mark_failed(m, kind, _short(e))
+                failures.append(f"{m.id}: {kind.value}")
+        too_hard = bool(min_quality) and not tried and bool(self.candidates(competency, sensitive=sensitive))
+        if not self.models:
+            msg = "Нет доступной модели: не настроен ни один провайдер"
+        elif too_hard:
+            msg = f"Задача требует модель уровня q{min_quality}+, сейчас доступны только более слабые"
+        else:
+            msg = "Нет доступной модели" + (f" (пробовали: {', '.join(failures)})" if failures else
+                                          ": все провайдеры на паузе или исчерпали лимиты")
+        raise NoModelAvailable(msg, retry_at=self.next_available_at(), too_hard=too_hard)
+
+    # ---- provider health (persisted, so a restart does not hammer a dead provider) ------------
+    def _load_health(self) -> None:
+        now = time.time()
+        for row in self.db.all("SELECT model_id, until FROM provider_health WHERE until>?", (now,)):
+            self._cooldown_until[row["model_id"]] = row["until"]
+
+    def _mark_failed(self, m: ModelSpec, kind: FailureKind, err: str) -> None:
+        now = time.time()
+        targets = [x for x in self.models if x.provider == m.provider] if kind in PROVIDER_WIDE else [m]
+        for t in targets:
+            row = self.db.one("SELECT failures FROM provider_health WHERE model_id=?", (t.id,))
+            failures = (row["failures"] if row else 0) + 1
+            base = COOLDOWN_S[kind]
+            if kind in (FailureKind.OUTAGE, FailureKind.TIMEOUT, FailureKind.NETWORK, FailureKind.UNKNOWN):
+                base = min(OUTAGE_MAX_S, base * 2 ** min(failures - 1, 10))
+            until = now + base
+            if base:
+                self._cooldown_until[t.id] = max(self._cooldown_until.get(t.id, 0), until)
+            self.db.execute(
+                "INSERT INTO provider_health(model_id, provider, kind, failures, until, last_error, updated_at)"
+                " VALUES(?,?,?,?,?,?,?) ON CONFLICT(model_id) DO UPDATE SET kind=excluded.kind,"
+                " failures=excluded.failures, until=MAX(provider_health.until, excluded.until),"
+                " last_error=excluded.last_error, updated_at=excluded.updated_at",
+                (t.id, t.provider, kind.value, failures, until if base else 0, err[:300], now),
+            )
+
+    def _mark_ok(self, m: ModelSpec) -> None:
+        self._cooldown_until.pop(m.id, None)
+        self.db.execute(
+            "INSERT INTO provider_health(model_id, provider, kind, failures, until, last_error, updated_at)"
+            " VALUES(?,?,'ok',0,0,NULL,?) ON CONFLICT(model_id) DO UPDATE SET kind='ok', failures=0, until=0,"
+            " last_error=NULL, updated_at=excluded.updated_at",
+            (m.id, m.provider, time.time()),
         )
+
+    def health(self) -> list[dict[str, Any]]:
+        """Per-model state for /providers."""
+        now = time.time()
+        rows = {r["model_id"]: r for r in self.db.all("SELECT * FROM provider_health")}
+        out = []
+        for m in self.models:
+            r = rows.get(m.id) or {}
+            until = self._cooldown_until.get(m.id, 0)
+            out.append({"id": m.id, "provider": m.provider, "local": m.local, "quality": m.quality,
+                        "state": "paused" if until > now else (r.get("kind") or "untested"),
+                        "kind": r.get("kind"), "resume_in_s": max(0, int(until - now)),
+                        "last_error": r.get("last_error")})
+        return out
+
+    def next_available_at(self) -> float | None:
+        """Earliest moment some configured model leaves its cooldown (None: nothing configured)."""
+        if not self.models:
+            return None
+        now = time.time()
+        if any(self._cooldown_until.get(m.id, 0) <= now for m in self.models):
+            return now + 60  # cooling is over but limits (RPD/budget) block: look again in a minute
+        return min(self._cooldown_until[m.id] for m in self.models)
+
+    def intelligence_mode(self) -> IntelligenceMode:
+        usable = self.candidates(minute_window=False)
+        if any(not m.local for m in usable):
+            return IntelligenceMode.FULL_AUTONOMY
+        if usable:
+            return IntelligenceMode.LOCAL_INTELLIGENCE
+        return IntelligenceMode.LOW_INTELLIGENCE
 
     async def _call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int, task_id: int | None) -> ChatResult:
         self._minute[m.id].append(time.time())
@@ -221,10 +366,6 @@ class ModelRouter:
 
     async def aclose(self) -> None:
         await self.client.aclose()
-
-
-def _is_rate_limit(e: Exception) -> bool:
-    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429
 
 
 def _short(e: Exception) -> str:

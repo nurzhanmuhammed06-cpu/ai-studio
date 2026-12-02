@@ -87,7 +87,7 @@ class TaskEngine:
         return {r["status"]: r["n"] for r in rows}
 
     def set_status(self, task_id: int, status: Status, *, detail: str | None = None, **fields: Any) -> None:
-        allowed = {"result", "error", "model", "attempts", "cost_usd", "irreversible_done"}
+        allowed = {"result", "error", "model", "attempts", "cost_usd", "irreversible_done", "not_before"}
         sets = ["status=?", "updated_at=?"]
         params: list[Any] = [status.value, time.time()]
         for k, v in fields.items():
@@ -106,10 +106,47 @@ class TaskEngine:
         )
         self._event(task_id, "checkpoint", None)
 
+    def update_checkpoint(self, task_id: int, **data: Any) -> dict[str, Any]:
+        """Merge keys into the task checkpoint (the model-independent task state)."""
+        row = self.db.one("SELECT checkpoint FROM tasks WHERE id=?", (task_id,))
+        cp = json.loads(row["checkpoint"]) if row else {}
+        cp.update(data)
+        self.db.execute("UPDATE tasks SET checkpoint=?, updated_at=? WHERE id=?",
+                        (json.dumps(cp, ensure_ascii=False), time.time(), task_id))
+        return cp
+
+    def defer(self, task_id: int, until: float, reason: str, *, refund_attempt: bool = True) -> None:
+        """Put a task back in the queue, not to be picked before `until`.
+
+        Stored in the DB (not a timer), so a deferred or retrying task survives a restart. With
+        refund_attempt the claim that led here does not count as a failed attempt (waiting for a model is
+        not the task's fault); a real retry keeps it so retries stay bounded.
+        """
+        self.db.execute(
+            "UPDATE tasks SET status='pending', not_before=?, attempts=MAX(attempts-?, 0), updated_at=? WHERE id=?",
+            (until, 1 if refund_attempt else 0, time.time(), task_id),
+        )
+        self._event(task_id, "deferred", reason[:300])
+
+    def count_ready(self) -> int:
+        return self.db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='pending' AND not_before<=?",
+                           (time.time(),))["n"]
+
+    def deferred(self) -> list[dict[str, Any]]:
+        return self.db.all("SELECT id, goal, not_before FROM tasks WHERE status='pending' AND not_before>?"
+                           " ORDER BY not_before", (time.time(),))
+
+    def release_deferred(self) -> int:
+        """Make deferred tasks eligible now (e.g. a model has just come back)."""
+        cur = self.db.execute("UPDATE tasks SET not_before=0 WHERE status='pending' AND not_before>?",
+                              (time.time(),))
+        return cur.rowcount
+
     def claim_next(self) -> dict[str, Any] | None:
         """Atomically take the highest-priority pending task whose dependencies are completed."""
         candidates = self.db.all(
-            "SELECT id, depends_on FROM tasks WHERE status='pending' ORDER BY priority, id LIMIT 50"
+            "SELECT id, depends_on FROM tasks WHERE status='pending' AND not_before<=? ORDER BY priority, id LIMIT 50",
+            (time.time(),),
         )
         for c in candidates:
             deps = json.loads(c["depends_on"])
@@ -160,7 +197,11 @@ class TaskEngine:
         return self._transition(task_id, Status.PAUSED, frm={"pending", "waiting"})
 
     def resume(self, task_id: int) -> bool:
-        return self._transition(task_id, Status.PENDING, frm={"paused", "waiting", "failed"})
+        ok = self._transition(task_id, Status.PENDING, frm={"paused", "waiting", "failed"})
+        if ok:
+            self.db.execute("UPDATE tasks SET not_before=0 WHERE id=?", (task_id,))
+            self.update_checkpoint(task_id, deferrals=0, deferred_since=None)
+        return ok
 
     def is_cancelled(self, task_id: int) -> bool:
         row = self.db.one("SELECT status FROM tasks WHERE id=?", (task_id,))
@@ -175,6 +216,10 @@ class TaskEngine:
             return False
         self.set_status(task_id, to)
         return True
+
+    def note(self, task_id: int, event: str, detail: str | None = None) -> None:
+        """Record something that happened to a task (e.g. a model handoff) in its history."""
+        self._event(task_id, event, detail)
 
     def _event(self, task_id: int, event: str, detail: str | None) -> None:
         self.db.execute(

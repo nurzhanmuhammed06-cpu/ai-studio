@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,6 +20,17 @@ class PermanentError(Exception):
     """Do not retry (e.g. bad input, approval required)."""
 
 
+class Deferred(Exception):
+    """The task cannot run now but nothing is wrong with it (e.g. no capable model is available).
+
+    The task goes back to the queue with not_before=retry_at, keeps its state and does not use up attempts.
+    """
+
+    def __init__(self, reason: str, retry_at: float | None = None):
+        super().__init__(reason)
+        self.retry_at = retry_at
+
+
 class Executor:
     def __init__(
         self,
@@ -31,6 +43,8 @@ class Executor:
         retry_base_delay_s: float = 2.0,
         notify: Notifier | None = None,
         poll_interval_s: float = 1.0,
+        max_defer_s: float = 48 * 3600,
+        min_defer_s: float = 30.0,
     ):
         self.engine = engine
         self.security = security
@@ -40,6 +54,8 @@ class Executor:
         self.retry_base_delay_s = retry_base_delay_s
         self.notify = notify
         self.poll_interval_s = poll_interval_s
+        self.max_defer_s = max_defer_s
+        self.min_defer_s = min_defer_s
         self._wake = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._running: dict[int, asyncio.Task] = {}
@@ -78,7 +94,7 @@ class Executor:
         async def _loop():
             while True:
                 c = self.engine.counts()
-                if not c.get("pending") and not c.get("running") and not self._running:
+                if not self.engine.count_ready() and not c.get("running") and not self._running:
                     return
                 await asyncio.sleep(0.02)
         await asyncio.wait_for(_loop(), timeout)
@@ -126,12 +142,17 @@ class Executor:
             self.engine.set_status(tid, Status.FAILED, error=str(e))
             await self._notify(tid)
             return
+        except Deferred as e:
+            await self._defer(task, e)
+            return
         except Exception as e:  # noqa: BLE001
             log.exception("task %s failed (attempt %s)", tid, task["attempts"])
             if task["attempts"] < self.max_attempts:
                 delay = self.retry_base_delay_s * (2 ** (task["attempts"] - 1))
-                self.engine.set_status(tid, Status.WAITING, detail=f"retry in {delay:.0f}s: {str(e)[:200]}")
-                asyncio.get_running_loop().call_later(delay, self._requeue, tid)
+                # persisted (not a timer): a retry scheduled before a restart is not lost
+                self.engine.defer(tid, time.time() + delay, f"retry in {delay:.0f}s: {str(e)[:200]}",
+                                  refund_attempt=False)
+                self.wake_later(delay)
             else:
                 self.engine.set_status(tid, Status.FAILED, error=str(e)[:1000])
                 await self._notify(tid)
@@ -141,15 +162,36 @@ class Executor:
         self.engine.set_status(tid, Status.COMPLETED, result=result)
         await self._notify(tid)
 
-    def _requeue(self, tid: int) -> None:
-        row = self.engine.get(tid)
-        if row and row["status"] == Status.WAITING:
-            self.engine.set_status(tid, Status.PENDING, detail="retry")
-            self.wake()
+    def wake_later(self, delay: float) -> None:
+        try:
+            asyncio.get_running_loop().call_later(delay, self.wake)
+        except RuntimeError:
+            pass
 
-    async def _notify(self, tid: int) -> None:
+    async def _defer(self, task: dict[str, Any], e: Deferred) -> None:
+        tid = task["id"]
+        cp = task.get("checkpoint") or {}
+        since = cp.get("deferred_since") or time.time()
+        if time.time() - since > self.max_defer_s:
+            self.engine.set_status(tid, Status.FAILED,
+                                   error=f"{e}. Задача ждала подходящую модель дольше "
+                                         f"{self.max_defer_s / 3600:.0f} ч и снята; /resume_task {tid} — повторить")
+            await self._notify(tid)
+            return
+        retry_at = max(e.retry_at or 0, time.time() + self.min_defer_s)
+        self.engine.defer(tid, retry_at, str(e))
+        cp = self.engine.update_checkpoint(tid, deferrals=int(cp.get("deferrals", 0)) + 1, deferred_since=since,
+                                           deferred_reason=str(e)[:300])
+        self.wake_later(retry_at - time.time())
+        if cp["deferrals"] == 1:  # tell the owner once, not on every re-check
+            await self._notify(tid, deferred=True)
+
+    async def _notify(self, tid: int, *, deferred: bool = False) -> None:
         if self.notify:
             try:
-                await self.notify(self.engine.get(tid))
+                task = self.engine.get(tid)
+                if deferred:
+                    task["deferred"] = True
+                await self.notify(task)
             except Exception:  # noqa: BLE001
                 log.exception("notify failed for task %s", tid)

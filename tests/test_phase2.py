@@ -87,7 +87,7 @@ async def test_plan_builds_graph_runs_parallel_and_synthesizes(make_services):
             return "ИТОГ"
         return "результат шага: " + user.splitlines()[-1]
 
-    s, fake = make_services([spec("p", "p")], FakeLLM(responder=responder))
+    s, fake = make_services([spec("p", "p", quality=8)], FakeLLM(responder=responder))
     sent = []
 
     async def notify(task):

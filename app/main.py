@@ -12,7 +12,7 @@ from aiogram.enums import ParseMode
 
 from .bot import build_dispatcher, notify_owner, set_commands
 from .config import get_settings
-from .health import make_backup, problems, snapshot
+from .health import make_backup, problems, problems_to_report, snapshot
 from .security import SecretMaskingFilter
 from .services import build_services
 
@@ -34,7 +34,7 @@ async def periodic(s, bot: Bot) -> None:
         try:
             for msg in s.resources.due_reminders():
                 await bot.send_message(owner, msg, parse_mode=None)
-            p = problems(snapshot(s))
+            p = problems_to_report(s, problems(snapshot(s)))
             if p:
                 await bot.send_message(owner, "⚠️ " + "; ".join(p), parse_mode=None)
             loop_time = asyncio.get_running_loop().time()
@@ -45,6 +45,19 @@ async def periodic(s, bot: Bot) -> None:
         except Exception:  # noqa: BLE001
             log.exception("periodic job failed")
         await asyncio.sleep(3600)
+
+
+async def mode_watch(s, bot: Bot, interval_s: float = 60) -> None:
+    """Every minute: re-evaluate the operating mode (degraded operation / recovery, audit §11)."""
+    owner = s.settings.owner_telegram_ids[0]
+    while True:
+        try:
+            msg = s.modes.check()
+            if msg:
+                await bot.send_message(owner, msg, parse_mode=None)
+        except Exception:  # noqa: BLE001
+            log.exception("mode watch failed")
+        await asyncio.sleep(interval_s)
 
 
 async def run() -> None:
@@ -64,12 +77,13 @@ async def run() -> None:
     dp = build_dispatcher(s)
 
     s.executor.start()
-    bg = asyncio.create_task(periodic(s, bot))
+    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot))
     try:
         try:
             await set_commands(bot)
             await bot.send_message(settings.owner_telegram_ids[0],
                                    f"🟢 Steinway запущен. Моделей: {len(s.router.models)}. "
+                                   f"Режим: {s.modes.mode.value}. "
                                    f"Восстановлено задач: {len(requeued)}.", parse_mode=None)
         except Exception as e:  # noqa: BLE001 — e.g. owner has not pressed /start yet
             log.warning("startup message not delivered (%s). Откройте бота и нажмите /start.", e)
