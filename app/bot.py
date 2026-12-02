@@ -25,7 +25,7 @@ TG_LIMIT = 4000
 STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting": "⏳",
                "failed": "❌", "completed": "✅", "cancelled": "🚫"}
 
-HELP = """<b>Steinway</b> · Autonomous AI Studio
+HELP = """<b>Wayne</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop
@@ -374,5 +374,11 @@ def build_dispatcher(s: Services) -> Dispatcher:
     return dp
 
 
+BOT_NAME = "Wayne"
+
+
 async def set_commands(bot: Bot) -> None:
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
+    me = await bot.get_my_name()
+    if me.name != BOT_NAME:  # Telegram rate-limits renames, so only when it differs
+        await bot.set_my_name(name=BOT_NAME)

@@ -27,7 +27,7 @@ from pathlib import Path
 
 SHAPE = "VM.Standard.A1.Flex"
 FREE_OCPUS, FREE_MEM_GB, FREE_BOOT_GB = 4, 24, 200
-NAME = "steinway"
+NAME = "wayne"
 
 
 def log(msg: str) -> None:
@@ -64,7 +64,7 @@ def ensure_network(vn, oci, compartment: str) -> str:
     if vcn is None:
         log("creating VCN 10.0.0.0/16")
         vcn = vn.create_vcn(models.CreateVcnDetails(compartment_id=compartment, cidr_blocks=["10.0.0.0/16"],
-                                                    display_name=f"{NAME}-vcn", dns_label="steinway")).data
+                                                    display_name=f"{NAME}-vcn", dns_label="wayne")).data
         vcn = oci.wait_until(vn, vn.get_vcn(vcn.id), "lifecycle_state", "AVAILABLE").data
     subnets = [s for s in vn.list_subnets(compartment_id=compartment, vcn_id=vcn.id).data
                if s.lifecycle_state == "AVAILABLE" and not s.prohibit_public_ip_on_vnic]
