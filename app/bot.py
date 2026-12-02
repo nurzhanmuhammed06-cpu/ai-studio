@@ -20,6 +20,7 @@ from .router import RouterMode
 from .security import Permission, SystemMode
 from .services import Services
 from .tasks import PRIORITY_NAMES
+from .tasks import Status as TaskStatus
 
 log = logging.getLogger(__name__)
 TG_LIMIT = 4000
@@ -27,6 +28,9 @@ TG_LIMIT = 4000
 PROJECT_ACCEPTED = (" Работаю на бесплатных моделях, без Claude: спланирую файлы, напишу их по одному, проверю "
                     "и пришлю архив. Это может занять 10–30 минут; если модели заняты, продолжу сам. "
                     "Ход работы: /task ID")
+
+VIDEO_ACCEPTED = (" Без Claude: напишу сценарий, озвучу, сделаю слайды и смонтирую MP4 с обложкой. "
+                  "Обычно 5–15 минут. Ход работы: /task ID")
 
 STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting": "⏳",
                "failed": "❌", "completed": "✅", "cancelled": "🚫"}
@@ -40,6 +44,8 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
+<b>Ролик</b> (озвучка, слайды, монтаж): /video тема
+<b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
@@ -49,7 +55,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("project", "Большой проект (игра и т.п.)"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -286,6 +292,47 @@ def build_router(s: Services) -> Router:
         s.executor.wake()
         await m.answer(f"🕓 Проект #{tid} принят.{PROJECT_ACCEPTED}")
 
+    @r.message(Command("video"))
+    async def video(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /video тема\nНапример: /video 5 фактов о чёрных дырах")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        tid = s.tasks.create(text, kind="video", goal="Ролик: " + text[:150], chat_id=m.chat.id)
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Ролик #{tid} принят.{VIDEO_ACCEPTED}")
+
+    @r.message(Command("import"))
+    async def import_project(m: Message, command: CommandObject):
+        folder = s.settings.data_dir / "imports"
+        zips = sorted(folder.glob("*.zip")) if folder.exists() else []
+        name = (command.args or "").strip()
+        if not name:
+            await m.answer(("Архивы для импорта:\n" + "\n".join(f"• {z.stem} ({z.stat().st_size // 1024} КБ)"
+                                                              for z in zips) + "\n\n/import имя — открыть как проект")
+                           if zips else f"Нет архивов. Положите .zip в {folder} на сервере.")
+            return
+        z = next((x for x in zips if x.stem.lower() == name.lower()), None)
+        if z is None:
+            await m.answer("Не нашёл такой архив. /import — список.")
+            return
+        tid = s.tasks.create(f"Импорт проекта {z.stem}", kind="project", goal=f"Проект {z.stem}", chat_id=m.chat.id)
+        try:
+            plan = s.projects.import_zip(z, tid)
+        except Exception as e:  # noqa: BLE001
+            s.tasks.set_status(tid, TaskStatus.FAILED, error=str(e)[:500])
+            await m.answer(f"⚠️ Не удалось импортировать: {html.escape(str(e)[:300])}")
+            return
+        s.tasks.set_status(tid, TaskStatus.COMPLETED, result=plan["summary"])
+        s.db.audit(f"tg:{m.from_user.id}", "project_import", Permission.WRITE, str(tid), "ok")
+        await m.answer(f"✅ Проект <b>{html.escape(plan['name'])}</b> импортирован как #{tid} ({plan['engine']}), "
+                       f"файлов для правки: {len(plan['files'])}.\nТеперь: <code>/project_edit {tid} что улучшить</code>"
+                       + (f"\nЗапуск: {html.escape(plan['run'])}" if plan["run"] else ""))
+
     @r.message(Command("project_edit"))
     async def project_edit(m: Message, command: CommandObject):
         parts = (command.args or "").strip().split(maxsplit=1)
@@ -411,7 +458,8 @@ def build_router(s: Services) -> Router:
         s.executor.wake()
         await m.answer(f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята."
                        + (" Сначала составлю план." if kind == "plan" else "")
-                       + (PROJECT_ACCEPTED if kind == "project" else ""))
+                       + (PROJECT_ACCEPTED if kind == "project" else "")
+                       + (VIDEO_ACCEPTED if kind == "video" else ""))
 
     @r.message(F.document | F.photo)
     async def files(m: Message):
@@ -438,6 +486,10 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
     shot = (task.get("checkpoint") or {}).get("screenshot") if task["status"] == "completed" else None
     if shot and Path(shot).exists():
         await bot.send_photo(chat_id, FSInputFile(shot), caption=f"Скриншот #{task['id']}")
+    video_path = (task.get("checkpoint") or {}).get("video") if task["status"] == "completed" else None
+    if video_path and Path(video_path).exists() and Path(video_path).stat().st_size < 49 * 1024 * 1024:
+        await bot.send_video(chat_id, FSInputFile(video_path), caption=f"Ролик #{task['id']}",
+                             supports_streaming=True)
     zip_path = (task.get("checkpoint") or {}).get("zip") if task["status"] == "completed" else None
     if zip_path and Path(zip_path).exists():
         await bot.send_document(chat_id, FSInputFile(zip_path), caption=f"Проект #{task['id']}")

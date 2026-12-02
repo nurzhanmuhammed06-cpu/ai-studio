@@ -50,3 +50,26 @@ async def screenshot_page(index: Path, out: Path, *, wait_ms: int = 2000, width:
         log.warning("screenshot failed: %s", e)
         return Shot(None, errors)
     return Shot(out, list(dict.fromkeys(errors))[:10])
+
+
+async def render_html(html: str, out: Path, *, width: int = 1280, height: int = 720) -> Path | None:
+    """Render an HTML string to a PNG (used for video slides and thumbnails)."""
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        return None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or None,
+                                              args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"])
+            try:
+                page = await browser.new_page(viewport={"width": width, "height": height})
+                await page.set_content(html, wait_until="load", timeout=20_000)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                await page.screenshot(path=str(out))
+            finally:
+                await browser.close()
+    except Exception as e:  # noqa: BLE001
+        log.warning("render failed: %s", e)
+        return None
+    return out

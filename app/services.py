@@ -13,6 +13,7 @@ from .manager import AIManager
 from .memory import Memory
 from .modes import ModeMonitor
 from .projects import ProjectBuilder
+from .video import VideoBuilder
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -35,6 +36,7 @@ class Services:
     started_at: float = field(default_factory=time.time)
     vm: AzureVM | None = None
     projects: ProjectBuilder | None = None
+    videos: VideoBuilder | None = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -49,11 +51,12 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     memory = Memory(db)
     manager = AIManager(router, claude, tasks, memory)
     projects = ProjectBuilder(manager, tasks, settings.data_dir / "projects")
+    videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
     executor = Executor(
-        tasks, security, {**manager.handlers, **projects.handlers},
+        tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
-                    vm=AzureVM.from_settings(settings), projects=projects)
+                    vm=AzureVM.from_settings(settings), projects=projects, videos=videos)

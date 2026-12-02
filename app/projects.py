@@ -148,6 +148,18 @@ class ProjectBuilder:
     def zip_for(self, project_id: int) -> Path:
         return self.base / f"{project_id}.zip"
 
+    def import_zip(self, zip_path: Path, project_id: int) -> dict[str, Any]:
+        """Unpack an uploaded project archive as project #project_id and return its plan."""
+        root = self.dir_for(project_id)
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True)
+        safe_extract(zip_path, root)
+        plan = detect_and_plan(root, re.sub(r"[^a-zA-Z0-9_-]+", "-", zip_path.stem)[:40] or "project")
+        self.tasks.update_checkpoint(project_id, plan=plan, done=[f["path"] for f in plan["files"]],
+                                     imported_from=zip_path.name)
+        return plan
+
     async def _ask(self, task, messages, **kw) -> str:
         text, _ = await self.m._ask(task, messages, sensitive=False, allow_claude=False, **kw)
         return text
@@ -272,7 +284,7 @@ class ProjectBuilder:
             raise PermanentError(f"Проект #{pid} не найден или ещё не готов.")
         todo = cp.get("todo")
         if todo is None:
-            files = "\n".join(f"- {x['path']}: {x['purpose']}" for x in plan["files"])
+            files = "\n".join(f"- {x['path']}: {x['purpose']}" for x in plan["files"][:400])
             raw = await self._ask(task, [{"role": "system", "content": EDIT_PROMPT},
                                          {"role": "user", "content": f"Проект «{plan['name']}» ({plan['engine']}).\n"
                                                                      f"Файлы:\n{files}\n\nЗапрос: {task['request']}"}],
@@ -286,7 +298,7 @@ class ProjectBuilder:
                     todo.append({"path": p, "purpose": str(c.get("what") or "")[:500], "new": False})
             for a in data.get("add") or []:
                 p = safe_path(a.get("path", ""))
-                if p and p not in known and len(plan["files"]) < MAX_FILES:
+                if p and p not in known and sum(t.get("new", False) for t in todo) < 10:
                     plan["files"].append({"path": p, "purpose": str(a.get("purpose") or "")[:500]})
                     known.add(p)
                     todo.append({"path": p, "purpose": plan["files"][-1]["purpose"], "new": True})
@@ -295,11 +307,14 @@ class ProjectBuilder:
             self.tasks.update_checkpoint(task["id"], todo=todo, done=[], summary=str(data.get("summary") or ""))
             self.tasks.update_checkpoint(pid, plan=plan)
         done = list(cp.get("done") or [])
+        first = {t["path"] for t in todo}
+        ctx_plan = {**plan, "files": [f for f in plan["files"] if f["path"] in first]
+                    + [f for f in plan["files"] if f["path"] not in first]}
         for t in todo:
             if t["path"] in done:
                 continue
             f = {"path": t["path"], "purpose": t["purpose"]}
-            await self._write(task, root, plan, f, task["request"],
+            await self._write(task, root, ctx_plan, f, task["request"],
                               extra="" if t["new"] else f"Что изменить в этом файле: {t['purpose']}\n\n")
             done.append(t["path"])
             self.tasks.update_checkpoint(task["id"], done=done)
@@ -310,3 +325,62 @@ class ProjectBuilder:
         res = self._finish(pid, plan, problems, "Проект обновлён:", shot)
         self.tasks.update_checkpoint(task["id"], zip=str(self.zip_for(pid)), screenshot=shot)
         return (summary + "\n" if summary else "") + "Изменены: " + ", ".join(done) + "\n" + res
+
+
+# ---- import of existing projects ------------------------------------------------------------------------
+
+EDITABLE = {".cs", ".js", ".mjs", ".ts", ".json", ".html", ".htm", ".css", ".gd", ".py", ".md", ".txt",
+            ".shader", ".hlsl", ".uss", ".uxml", ".c3proj", ".xml", ".yaml", ".yml"}
+MAX_IMPORT_BYTES = 200 * 1024 * 1024
+MAX_EDITABLE_BYTES = 200_000
+
+
+def safe_extract(zip_path: Path, dest: Path) -> int:
+    """Extract a zip without letting entries escape `dest`. Returns the number of files."""
+    n, total = 0, 0
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            rel = safe_path(info.filename)
+            if not rel:
+                continue
+            total += info.file_size
+            if total > MAX_IMPORT_BYTES:
+                raise PermanentError("Архив слишком большой после распаковки (больше 200 МБ).")
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out)
+            n += 1
+    return n
+
+
+def detect_and_plan(root: Path, name: str) -> dict[str, Any]:
+    """Build a project plan for an imported folder. Construct 3 .c3p files are unpacked into folders
+    (Construct 3 can open a project folder), so their JSON event sheets become editable."""
+    for c3p in list(root.rglob("*.c3p")):
+        folder = c3p.with_suffix("")
+        if not folder.exists():
+            safe_extract(c3p, folder)
+    files = []
+    for f in sorted(root.rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in EDITABLE or f.stat().st_size > MAX_EDITABLE_BYTES:
+            continue
+        rel = f.relative_to(root).as_posix()
+        if any(part in ("Library", "Temp", "Obj", "Logs", "node_modules", ".git") for part in rel.split("/")):
+            continue
+        files.append({"path": rel, "purpose": "файл импортированного проекта"})
+    if (root / "ProjectSettings").exists() or any(p.name == "ProjectSettings" for p in root.rglob("ProjectSettings")):
+        engine = "unity"
+    elif any(root.rglob("*.c3proj")):
+        engine = "construct3"
+    elif any(root.rglob("index.html")):
+        engine = "html5"
+    else:
+        engine = "other"
+    run = {"unity": "открыть папку в Unity Hub (Add project from disk)",
+           "construct3": "Construct 3 → Меню → Проект → Открыть → Локальная папка проекта",
+           "html5": "открыть index.html в браузере"}.get(engine, "")
+    return {"name": name, "engine": engine, "summary": f"Импортированный проект ({engine}), файлов для правки: {len(files)}.",
+            "run": run, "files": files}

@@ -113,3 +113,31 @@ async def test_project_resumes_from_checkpoint(make_services):
     await s.executor.stop()
     assert s.tasks.get(tid)["status"] == "completed"
     assert seen == ["Напиши файл b.js — b"]  # a.js was not rewritten, no new plan
+
+
+def _zip(path, files):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return path
+
+
+def test_import_unity_and_construct(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p", quality=8)])
+    c3p = tmp_path / "inner.c3p"
+    _zip(c3p, {"project.c3proj": "{}", "eventSheets/Main.json": '{"events": []}'})
+    unity = _zip(tmp_path / "DungeonGame.zip", {
+        "Assets/Scripts/Player.cs": "class Player {}", "Assets/Scripts/Player.cs.meta": "guid",
+        "ProjectSettings/ProjectVersion.txt": "6000", "../evil.txt": "x", "Library/cache.json": "{}"})
+    tid = s.tasks.create("imp", kind="project")
+    plan = s.projects.import_zip(unity, tid)
+    paths = [f["path"] for f in plan["files"]]
+    assert plan["engine"] == "unity" and "Assets/Scripts/Player.cs" in paths
+    assert not any("evil" in p or p.startswith("Library") or p.endswith(".meta") for p in paths)
+    assert not (s.projects.dir_for(tid).parent / "evil.txt").exists()
+
+    c3 = _zip(tmp_path / "construct-game.zip", {"game.c3p": c3p.read_bytes()})
+    tid2 = s.tasks.create("imp", kind="project")
+    plan2 = s.projects.import_zip(c3, tid2)
+    assert plan2["engine"] == "construct3"
+    assert "game/eventSheets/Main.json" in [f["path"] for f in plan2["files"]]
