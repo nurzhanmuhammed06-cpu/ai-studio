@@ -1,0 +1,98 @@
+"""Understand plain messages without commands ("создай игру", "смонтируй ролик", "улучши мою игру X").
+
+1. `quick_intent` — free regex rules for the obvious cases (no model call).
+2. If a message looks like a request for action but the rules are not sure, the chat handler asks a cheap
+   model to classify it (ROUTER_PROMPT) and hands the work to the right pipeline.
+3. `find_project` resolves "мою игру ShortRoute" to an existing project, importing it from var/imports if
+   needed, so edits go to `project_edit` automatically.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+CREATE = r"(созда|сдела|напиш|разработ|собер|запили|сгенер|построй|сверста|make|create|build|write|develop)"
+THING = (r"(игр|game|сайт|site|лендинг|landing|приложени|app\b|веб-?прил|web ?app|бот[а-я]*\b|программ|"
+         r"скрипт|script|калькулятор|трекер|portfolio|портфолио|магазин|страниц)")
+VIDEO = r"(ролик|видео|video|клип|шортс|shorts|reels)"
+WEB = (r"(найди|поищи|загугли|узнай в интернете|посмотри в интернете|открой сайт|зайди на|проверь сайт|"
+       r"search|browse|google)")
+EDIT = r"(улучши|доработ|исправ|почини|добавь|измени|переделай|обнови|improve|fix|add|change|update)"
+MY_THING = r"(мо[юйеия]|в )\s*(игр|проект|сайт|приложени)"
+ACTION_HINT = re.compile(rf"{CREATE}|{EDIT}|{WEB}|смонтир|озвуч", re.I)
+
+ROUTER_PROMPT = (
+    "Определи, что хочет пользователь. Варианты: "
+    "chat — вопрос, совет, объяснение, короткий текст или код в ответе; "
+    "project — создать новую игру, сайт, приложение или программу из нескольких файлов; "
+    "project_edit — изменить/улучшить уже существующий проект пользователя; "
+    "video — сделать ролик/видео; "
+    "web — найти что-то в интернете или выполнить действия на сайте. "
+    'Ответь ТОЛЬКО JSON: {"kind":"chat|project|project_edit|video|web","project":"название проекта или null"}'
+)
+
+
+def quick_intent(text: str) -> str | None:
+    t = text.lower()
+    if re.search(EDIT, t) and re.search(MY_THING, t):
+        return "project_edit"
+    if re.search(CREATE, t) and re.search(VIDEO, t):
+        return "video"
+    if re.search(CREATE, t) and re.search(THING, t):
+        return "project"
+    if re.search(WEB, t):
+        return "web"
+    if re.search(r"https?://\S+", t) and re.search(r"(открой|зайди|посмотри|проверь|заполни|open|visit)", t):
+        return "web"
+    return None
+
+
+def looks_like_action(text: str) -> bool:
+    return bool(ACTION_HINT.search(text))
+
+
+def parse_route(raw: str) -> dict[str, Any]:
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        return {"kind": "chat", "project": None}
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return {"kind": "chat", "project": None}
+    kind = data.get("kind") if data.get("kind") in {"chat", "project", "project_edit", "video", "web"} else "chat"
+    project = data.get("project")
+    return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None}
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-zа-я0-9]", "", s.lower())
+
+
+def find_project(tasks, imports_dir: Path, text: str, hint: str | None = None) -> tuple[int | None, Path | None]:
+    """Return (project task id, None) for an existing project, or (None, zip) for an import that matches,
+    or (None, None). Matching is by name mentioned in the text/hint; with a single project, that one."""
+    words = {_norm(w) for w in re.findall(r"[\w-]{3,}", f"{text} {hint or ''}")} - {""}
+    explicit = re.search(r"#(\d+)", text)
+    if explicit:
+        t = tasks.get(int(explicit.group(1)))
+        if t and t["kind"] == "project" and t["status"] == "completed":
+            return t["id"], None
+    projects = [t for t in tasks.list(["completed"], limit=200) if t["kind"] == "project"]
+    named = []
+    for t in projects:
+        plan = (tasks.get(t["id"])["checkpoint"] or {}).get("plan") or {}
+        name = _norm(plan.get("name", ""))
+        if name and any(w in name or name in w for w in words if len(w) >= 4):
+            named.append(t["id"])
+    if named:
+        return max(named), None
+    zips = sorted(imports_dir.glob("*.zip")) if imports_dir.exists() else []
+    for z in zips:
+        stem = _norm(z.stem)
+        if any(w in stem or stem in w for w in words if len(w) >= 4):
+            return None, z
+    if len(projects) == 1:
+        return projects[0]["id"], None
+    return None, None

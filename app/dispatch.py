@@ -1,0 +1,41 @@
+"""Start the right kind of work for a plain message (used by the bot and by the chat handler)."""
+from __future__ import annotations
+
+from .intent import find_project
+from .security import Permission
+from .tasks import Status
+
+ACCEPTED = {
+    "project": "Делаю проект на бесплатных моделях (без Claude): спланирую файлы, напишу, проверю, пришлю архив "
+               "и скриншот. Обычно 10–30 минут.",
+    "video": "Делаю ролик: сценарий, озвучка, слайды, монтаж. Обычно 5–15 минут.",
+    "web": "Работаю в браузере. Перед важными нажатиями спрошу «Да» кнопками, пароли не ввожу.",
+    "project_edit": "Дорабатываю проект, пришлю обновлённый архив.",
+}
+
+
+def start_work(s, chat_id: int, kind: str, text: str, priority: int = 2, project_hint: str | None = None,
+               actor: str = "core") -> str:
+    """Create the task(s) and return a short message for the owner."""
+    if kind == "project_edit":
+        pid, zip_path = find_project(s.tasks, s.settings.data_dir / "imports", text, project_hint)
+        if pid is None and zip_path is not None:
+            pid = s.tasks.create(f"Импорт проекта {zip_path.stem}", kind="project", goal=f"Проект {zip_path.stem}",
+                                 chat_id=chat_id)
+            plan = s.projects.import_zip(zip_path, pid)
+            s.tasks.set_status(pid, Status.COMPLETED, result=plan["summary"])
+        if pid is None:
+            names = [z.stem for z in sorted((s.settings.data_dir / "imports").glob("*.zip"))] \
+                if (s.settings.data_dir / "imports").exists() else []
+            return ("Не понял, какой проект менять. Напишите его название"
+                    + (f" (есть: {', '.join(names)})" if names else "") + " или номер: «улучши #12 …».")
+        tid = s.tasks.create(text, kind="project_edit", goal=f"Правка проекта #{pid}", chat_id=chat_id,
+                             priority=priority)
+        s.tasks.checkpoint(tid, {"project": pid})
+        msg = f"🕓 #{tid}: правка проекта #{pid}. {ACCEPTED['project_edit']}"
+    else:
+        tid = s.tasks.create(text, kind=kind, goal=text[:150], chat_id=chat_id, priority=priority, dedupe=True)
+        msg = f"🕓 #{tid} принята. {ACCEPTED.get(kind, '')}".rstrip()
+    s.db.audit(actor, "task_create", Permission.WRITE, str(tid), "ok")
+    s.executor.wake()
+    return msg + "\nХод работы: /task " + str(tid)

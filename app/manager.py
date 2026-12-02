@@ -14,6 +14,7 @@ from typing import Any
 
 from .claude_reserve import ClaudeCodeReserve
 from .executor import Deferred, PermanentError
+from .intent import ROUTER_PROMPT, looks_like_action, parse_route
 from .memory import Memory
 from .router import ModelRouter, NoModelAvailable
 from .tasks import TaskEngine
@@ -25,7 +26,11 @@ SYSTEM_PROMPT = (
     "Отвечай по-русски, кратко и по делу, удобно для чтения на смартфоне. "
     "Будь честным: не выдумывай факты, источники и результаты, разделяй факты и предположения. "
     "Не утверждай, что выполнил действие, если оно не подтверждено. "
-    "Не совершай и не обещай платных действий без подтверждения пользователя."
+    "Не совершай и не обещай платных действий без подтверждения пользователя. "
+    "Ты умеешь (через свои конвейеры): делать игры, сайты и веб-приложения из нескольких файлов и присылать "
+    "архив со скриншотом; дорабатывать проекты пользователя (в т.ч. его игры Unity и Construct 3); делать "
+    "ролики с озвучкой; работать в браузере; включать задачи по расписанию напоминаний. Никогда не говори, "
+    "что не умеешь это — такие просьбы запускаются автоматически."
 )
 
 PLANNER_PROMPT = (
@@ -109,6 +114,8 @@ class AIManager:
         self.claude = claude
         self.tasks = tasks
         self.memory = memory
+        # set by build_services: start_work(chat_id, kind, text, priority, project_hint) -> message
+        self.dispatch = None
 
     @property
     def handlers(self):
@@ -153,6 +160,13 @@ class AIManager:
     async def handle_chat(self, task: dict[str, Any]) -> str:
         text = task["request"]
         sensitive = is_sensitive(text)
+        if self.dispatch and task.get("chat_id") and looks_like_action(text):
+            raw, _ = await self._ask(task, [{"role": "system", "content": ROUTER_PROMPT},
+                                            {"role": "user", "content": text}],
+                                     competency=None, sensitive=sensitive, max_tokens=100, allow_claude=False)
+            route = parse_route(raw)
+            if route["kind"] != "chat":
+                return self.dispatch(task["chat_id"], route["kind"], text, task["priority"], route["project"])
         history = self.memory.recent_dialog(task["chat_id"]) if (self.memory and task.get("chat_id")) else []
         messages = [{"role": "system", "content": self._system(text, sensitive)}, *history,
                     {"role": "user", "content": text}]

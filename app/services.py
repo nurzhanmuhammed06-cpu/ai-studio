@@ -60,5 +60,8 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
         retry_base_delay_s=settings.retry_base_delay_s,
     )
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
-    return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
+    svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=AzureVM.from_settings(settings), projects=projects, videos=videos)
+    from .dispatch import start_work
+    manager.dispatch = lambda chat_id, kind, text, prio=2, hint=None: start_work(svc, chat_id, kind, text, prio, hint)
+    return svc

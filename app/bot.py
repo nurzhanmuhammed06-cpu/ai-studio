@@ -16,6 +16,8 @@ from . import approvals
 from .azure_vm import POWER_RU, AzureVMError
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
+from .dispatch import start_work
+from .intent import quick_intent
 from .manager import classify
 from .memory import SECTIONS, SecretRefused
 from .router import RouterMode
@@ -481,6 +483,11 @@ def build_router(s: Services) -> Router:
             return
         prio, text = parse_priority(m.text)
         kind, text = classify(text)
+        if kind == "chat":
+            kind = quick_intent(text) or "chat"
+        if kind in ("project", "project_edit", "video", "web"):
+            await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+            return
         tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)
         s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
         s.executor.wake()
