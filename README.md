@@ -19,10 +19,12 @@
 ## Phase 1 — ядро (Telegram, задачи, модели)
 
 Что уже работает:
-- **Telegram Control Center** только для владельца: любое сообщение становится задачей, результат приходит в чат. Команды: `/status /health /tasks /queue /task /cancel /pause /resume_task /stop /resume /emergency_stop /models /model_mode /usage /claude_* /resources /trials /budget`.
+- **Telegram Control Center** только для владельца: любое сообщение становится задачей, результат приходит в чат. Команды: `/status /health /tasks /queue /task /cancel /pause /resume_task /stop /resume /emergency_stop /models /providers /model_mode /usage /claude_* /resources /trials /budget`.
 - **Task Engine** на SQLite: приоритеты P0–P3, зависимости, дедупликация, история, checkpoints, восстановление после перезапуска (необратимые шаги повторно не выполняются).
 - **Parallel Execution Manager**: несколько задач одновременно, повторы с экспоненциальной задержкой, отмена.
 - **Model Router**: режимы QUALITY_FIRST / BALANCED / COST_OPTIMIZED / LOCAL_FIRST / CLOUD_FIRST, лимиты RPM/RPD, автоматический fallback, учёт использования, бюджет $0 блокирует платные модели, чувствительные запросы не уходят провайдерам, обучающимся на данных. Реестр моделей — [`data/models.yaml`](data/models.yaml).
+- **Надёжность и деградация** ([аудит](docs/AUDIT.md)): ошибки провайдеров классифицируются (лимит, квота, ключ, сбой), паузы переживают рестарт; режимы FULL_AUTONOMY → LOCAL_INTELLIGENCE → LOW_INTELLIGENCE → SAFE_STANDBY; без моделей задачи не падают, а ждут и продолжаются сами, когда модель вернётся.
+- **Сервер Oracle**: [`scripts/oci_a1_retry.py`](scripts/oci_a1_retry.py) ловит свободный бесплатный A1 (только в пределах Always Free).
 - **Claude Code Reserve**: RESERVE / BALANCED / UNRESTRICTED, `/claude_approve ID`.
 - **Security**: whitelist владельца, режимы FULL_AUTONOMY / SAFE_MODE / MAINTENANCE / EMERGENCY_STOP, журнал аудита, маскирование секретов в логах.
 - **Resource & Trial Manager**: реестр [`data/resources.yaml`](data/resources.yaml), напоминания за 7 / 3 / 1 день.
