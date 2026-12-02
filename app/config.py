@@ -43,6 +43,16 @@ class Settings(BaseSettings):
     claude_cli_path: str = "claude"
     claude_enabled: bool = False
 
+    # Azure Windows VM for Unity/Blender (optional; /vm command). Service principal scoped to that VM.
+    azure_tenant_id: str = ""
+    azure_client_id: str = ""
+    azure_client_secret: str = ""
+    azure_subscription_id: str = ""
+    azure_vm_resource_group: str = ""
+    azure_vm_name: str = ""
+    azure_vm_ip: str = ""
+    azure_vm_reminder_h: float = 3
+
     timezone: str = "Asia/Almaty"
     log_level: str = "INFO"
 
@@ -62,7 +72,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

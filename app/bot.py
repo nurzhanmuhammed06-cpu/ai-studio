@@ -10,6 +10,7 @@ from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BotCommand, Message, TelegramObject
 
+from .azure_vm import POWER_RU, AzureVMError
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
 from .manager import classify
@@ -33,6 +34,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Модели</b>: /models /providers /model_mode [режим] /usage
 <b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
+<b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
 Приоритет можно указать в начале: <code>!p0 срочно ...</code> или <code>!p3 ...</code>
@@ -41,7 +43,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -257,6 +259,30 @@ def build_router(s: Services) -> Router:
         resumed = s.tasks.resume(tid)
         s.executor.wake()
         await m.answer(f"Claude Code разрешён для #{tid}." + (" Задача снова в очереди." if resumed else ""))
+
+    @r.message(Command("vm"))
+    async def vm(m: Message, command: CommandObject):
+        if s.vm is None:
+            await m.answer("Azure-машина не подключена: добавьте AZURE_* в .env (см. README).")
+            return
+        arg = (command.args or "status").strip().lower()
+        try:
+            if arg in ("start", "on", "запуск"):
+                await s.vm.start()
+                s.db.audit(f"tg:{m.from_user.id}", "azure_vm_start", Permission.EXECUTE, s.vm.name, "ok")
+                await m.answer("▶️ Запускаю машину, через 1–2 мин можно подключаться"
+                               + (f": <code>mstsc /v:{s.vm.ip}</code>" if s.vm.ip else ".")
+                               + "\nНе забудьте потом /vm stop.")
+            elif arg in ("stop", "off", "стоп"):
+                await s.vm.stop()
+                s.db.audit(f"tg:{m.from_user.id}", "azure_vm_stop", Permission.EXECUTE, s.vm.name, "ok")
+                await m.answer("⏹ Останавливаю машину (deallocate), кредит больше не тратится.")
+            else:
+                st = await s.vm.status()
+                await m.answer(f"<b>{s.vm.name}</b>: {POWER_RU.get(st.power, st.power)}"
+                               + (f"\nIP: <code>{st.ip}</code>" if st.ip else ""))
+        except AzureVMError as e:
+            await m.answer(f"⚠️ {html.escape(str(e))}")
 
     @r.message(Command("resources"))
     async def resources(m: Message):

@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import sys
+import time
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
@@ -12,6 +13,7 @@ from aiogram.enums import ParseMode
 
 from .bot import build_dispatcher, notify_owner, set_commands
 from .config import get_settings
+from .azure_vm import running_too_long
 from .health import make_backup, problems, problems_to_report, snapshot
 from .security import SecretMaskingFilter
 from .services import build_services
@@ -37,6 +39,14 @@ async def periodic(s, bot: Bot) -> None:
             p = problems_to_report(s, problems(snapshot(s)))
             if p:
                 await bot.send_message(owner, "⚠️ " + "; ".join(p), parse_mode=None)
+            if s.vm is not None:
+                try:
+                    st = await s.vm.status()
+                    note = running_too_long(s.db, time.time(), st.power, s.settings.azure_vm_reminder_h)
+                    if note:
+                        await bot.send_message(owner, note, parse_mode=None)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("azure vm check failed: %s", e)
             loop_time = asyncio.get_running_loop().time()
             if loop_time - last_backup > 86400 or last_backup == 0.0:
                 path = make_backup(s)
@@ -94,6 +104,8 @@ async def run() -> None:
             await bg
         await s.executor.stop()
         await s.router.aclose()
+        if s.vm is not None:
+            await s.vm.aclose()
         await bot.session.close()
         s.db.close()
 

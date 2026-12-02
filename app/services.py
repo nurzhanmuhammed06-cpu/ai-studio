@@ -14,6 +14,7 @@ from .modes import ModeMonitor
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
+from .azure_vm import AzureVM
 from .tasks import TaskEngine
 
 
@@ -31,6 +32,7 @@ class Services:
     executor: Executor
     modes: ModeMonitor
     started_at: float = field(default_factory=time.time)
+    vm: AzureVM | None = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -50,4 +52,5 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
         retry_base_delay_s=settings.retry_base_delay_s,
     )
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
-    return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes)
+    return Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
+                    vm=AzureVM.from_settings(settings))
