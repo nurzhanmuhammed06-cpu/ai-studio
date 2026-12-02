@@ -1,0 +1,141 @@
+"""External coding agents through their official CLIs, under the owner's own logins on the server:
+
+- Claude Code (`claude -p`, the owner's Claude subscription) — /claude on|off;
+- ChatGPT / Codex (`codex exec`, "Sign in with ChatGPT", the owner's ChatGPT plan) — /gpt on|off.
+
+The coding agent hands a task to the first enabled CLI; if it fails or hits a limit, the next one takes over,
+and the free-model agent always finishes by running and checking the result in the sandbox. The CLIs only
+edit files in the project folder: Claude Code gets file tools only (no shell), Codex runs in its
+workspace-write sandbox, and both get an environment without the bot's secrets.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+LIMIT_HINTS = ("limit", "quota", "rate", "exceeded", "usage", "лимит", "429", "credit")
+
+
+@dataclass
+class AgentResult:
+    agent: str
+    ok: bool
+    text: str
+    limited: bool = False
+
+
+def clean_env() -> dict[str, str]:
+    """No API keys or tokens of the bot: only what a CLI needs to find its own login."""
+    keep = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ",
+            "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_HOME")  # the CLIs' own logins
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+class CLIAgent:
+    name = "cli"
+    setting = ""
+
+    def __init__(self, db, path: str, installed_enabled: bool):
+        self.db = db
+        self.path = path
+        self.installed_enabled = installed_enabled
+
+    def available(self) -> bool:
+        return self.installed_enabled and shutil.which(self.path) is not None
+
+    def is_on(self) -> bool:
+        return self.available() and bool(self.db.get_setting(self.setting, True))
+
+    def allowed(self, task: dict) -> bool:
+        """May this agent work on this task now (switched on, and within its own policy)."""
+        return self.is_on()
+
+    def set_on(self, on: bool) -> None:
+        self.db.set_setting(self.setting, bool(on))
+
+    def command(self, prompt: str, cwd: Path) -> list[str]:
+        raise NotImplementedError
+
+    def parse(self, out: str) -> str:
+        return out
+
+    async def run(self, prompt: str, cwd: Path, task_id: int, timeout_s: int = 1800) -> AgentResult:
+        started = time.time()
+        proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd), cwd=str(cwd), env=clean_env(),
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        except TimeoutError:
+            proc.kill()
+            self._log(task_id, started, False, "timeout")
+            return AgentResult(self.name, False, "таймаут")
+        text, errs = out.decode(errors="replace"), err.decode(errors="replace")
+        ok = proc.returncode == 0
+        self._log(task_id, started, ok, None if ok else errs[-300:])
+        if not ok:
+            blob = (text + errs).lower()
+            return AgentResult(self.name, False, (errs or text)[-500:], any(h in blob for h in LIMIT_HINTS))
+        return AgentResult(self.name, True, self.parse(text)[-6000:])
+
+    def _log(self, task_id: int, started: float, ok: bool, err: str | None) -> None:
+        self.db.execute(
+            "INSERT INTO usage(provider, model, task_id, latency_ms, ok, error, at) VALUES(?,?,?,?,?,?,?)",
+            (self.name, "cli", task_id, int((time.time() - started) * 1000), 1 if ok else 0, err, time.time()))
+
+
+class ClaudeCodeAgent(CLIAgent):
+    name = "claude-code"
+
+    def __init__(self, db, path: str, installed_enabled: bool, reserve):
+        super().__init__(db, path, installed_enabled)
+        self.reserve = reserve  # ClaudeCodeReserve: its mode OFF disables Claude everywhere
+
+    def is_on(self) -> bool:
+        from .claude_reserve import ClaudeMode
+        return self.available() and self.reserve.mode != ClaudeMode.OFF
+
+    def set_on(self, on: bool) -> None:
+        from .claude_reserve import ClaudeMode
+        self.reserve.set_mode(ClaudeMode.UNRESTRICTED if on else ClaudeMode.OFF)
+
+    def allowed(self, task: dict) -> bool:
+        # RESERVE / BALANCED keep the owner's Claude limits for urgent or approved tasks; /claude on = any task.
+        return self.is_on() and self.reserve.may_use(task["id"], task.get("priority", 2))
+
+    def command(self, prompt: str, cwd: Path) -> list[str]:
+        return [self.path, "-p", prompt, "--output-format", "json", "--permission-mode", "acceptEdits",
+                "--allowedTools", "Read,Write,Edit,MultiEdit,Glob,Grep,LS"]
+
+    def parse(self, out: str) -> str:
+        try:
+            return json.loads(out).get("result", "") or out
+        except json.JSONDecodeError:
+            return out
+
+
+class CodexAgent(CLIAgent):
+    name = "codex"
+    setting = "codex_on"
+
+    def command(self, prompt: str, cwd: Path) -> list[str]:
+        return [self.path, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-C", str(cwd), prompt]
+
+
+async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
+                   skip: set[str] = frozenset()) -> tuple[AgentResult | None, list[str]]:
+    """Try allowed agents in order; return (first success or None, names tried)."""
+    tried: list[str] = []
+    for a in agents:
+        if a.name in skip or not a.allowed(task):
+            continue
+        tried.append(a.name)
+        res = await a.run(prompt, cwd, task["id"])
+        note(task["id"], "handoff", f"→ {a.name}: {'ok' if res.ok else ('лимит' if res.limited else 'ошибка')}")
+        if res.ok:
+            return res, tried
+    return None, tried

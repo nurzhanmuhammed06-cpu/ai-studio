@@ -45,7 +45,8 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Система</b>: /status /health /stop /resume /emergency_stop
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
 <b>Модели</b>: /models /providers /model_mode [режим] /usage
-<b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
+<b>Сильные агенты</b> (ваши подписки): /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
+<b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
@@ -64,7 +65,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+    ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
 
@@ -257,6 +258,35 @@ def build_router(s: Services) -> Router:
             f"• {u['provider']}/{u['model']}: {u['calls']} вызовов, ok {u['ok']}, {u['tokens'] or 0} ток., ${u['cost']}"
             for u in rows))
 
+    def agent_line(a, label: str) -> str:
+        if a is None or not a.available():
+            return f"{label}: не установлен на сервере"
+        extra = ""
+        if a.is_on() and getattr(a, "reserve", None) and a.reserve.mode != ClaudeMode.UNRESTRICTED:
+            extra = f" (режим {a.reserve.mode.value}: только срочные или одобренные задачи)"
+        return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}"
+
+    for cmd, attr, label in (("gpt", "codex", "ChatGPT (Codex)"), ("claude", "claude_agent", "Claude Code")):
+        def make_toggle(attr=attr, label=label, cmd=cmd):
+            async def h(m: Message, command: CommandObject):
+                a = getattr(s, attr)
+                arg = (command.args or "").strip().lower()
+                if arg in ("on", "вкл", "включить"):
+                    a.set_on(True)
+                elif arg in ("off", "выкл", "выключить"):
+                    a.set_on(False)
+                elif arg:
+                    await m.answer(f"Использование: /{cmd} on · /{cmd} off")
+                    return
+                if arg:
+                    s.db.audit(f"tg:{m.from_user.id}", f"{cmd}_{arg}", Permission.EXECUTE, cmd, "ok")
+                note = "" if a.available() else ("\nЧтобы он заработал, его надо установить на сервере и войти "
+                                                 "в свой аккаунт (это сделаю я вместе с вами).")
+                await m.answer(agent_line(a, label) + note
+                               + (f"\nВключить: /{cmd} on · выключить: /{cmd} off" if not arg else ""))
+            return h
+        r.message(Command(cmd))(make_toggle())
+
     @r.message(Command("claude_status"))
     async def claude_status(m: Message):
         await m.answer(f"Claude Code: <b>{s.claude.mode.value}</b> · "
@@ -394,7 +424,10 @@ def build_router(s: Services) -> Router:
     @r.message(Command("vm"))
     async def vm(m: Message, command: CommandObject):
         if s.vm is None:
-            await m.answer("Azure-машина не подключена: добавьте AZURE_* в .env (см. README).")
+            await m.answer("Я не могу включать Azure-машину: для этого нужен ключ доступа к Azure, а университетский "
+                           "аккаунт (ENU) запрещает его создавать. Включайте и выключайте её в портале "
+                           "portal.azure.com или в приложении Azure на телефоне (Virtual machines → wayne-win → "
+                           "Start / Stop). Не забывайте выключать, иначе тратятся кредиты.")
             return
         arg = (command.args or "status").strip().lower()
         try:

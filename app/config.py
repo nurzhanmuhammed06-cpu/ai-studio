@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # Claude Code CLI (uses the owner's own subscription login on this server)
     claude_cli_path: str = "claude"
     claude_enabled: bool = False
+    # ChatGPT / Codex CLI (the owner's "Sign in with ChatGPT" login on this server)
+    codex_cli_path: str = "codex"
+    codex_enabled: bool = False
 
     # Azure Windows VM for Unity/Blender (optional; /vm command). Service principal scoped to that VM.
     azure_tenant_id: str = ""

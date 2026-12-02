@@ -1,0 +1,82 @@
+import json
+import os
+import stat
+from pathlib import Path
+
+from app.claude_reserve import ClaudeMode
+from app.cli_agents import ClaudeCodeAgent, CodexAgent, clean_env
+
+from .conftest import OWNER, FakeLLM, spec
+
+
+def fake_cli(dir_: Path, name: str, body: str) -> str:
+    p = dir_ / name
+    p.write_text("#!/bin/sh\n" + body)
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
+def test_clean_env_hides_bot_secrets(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x")
+    monkeypatch.setenv("CODEX_HOME", "/h/.codex")
+    env = clean_env()
+    assert "TELEGRAM_BOT_TOKEN" not in env and env["CODEX_HOME"] == "/h/.codex"
+
+
+def test_claude_switch_and_reserve(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p")])
+    cli = fake_cli(tmp_path, "claude", "exit 0\n")
+    a = ClaudeCodeAgent(s.db, cli, True, s.claude)
+    s.claude.enabled, s.claude.cli_path = True, cli
+    task = {"id": 1, "priority": 2}
+    assert a.is_on() and not a.allowed(task)        # RESERVE: only urgent tasks
+    a.set_on(True)
+    assert s.claude.mode == ClaudeMode.UNRESTRICTED and a.allowed(task)
+    a.set_on(False)
+    assert s.claude.mode == ClaudeMode.OFF and not a.is_on()
+    assert not s.claude.may_use(1, 0)                # OFF also stops the old fallback
+    assert not ClaudeCodeAgent(s.db, cli, False, s.claude).available()  # not enabled in .env
+
+
+async def test_code_task_uses_gpt_then_falls_back_to_claude_and_free_models_verify(make_services, tmp_path):
+    seen = []
+
+    def responder(messages):
+        seen.append(messages[-1]["content"])
+        if len(seen) == 1:
+            return json.dumps({"tool": "read", "path": "main.py"})
+        return json.dumps({"tool": "done", "summary": "Проверено."})
+
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=responder))
+    codex = fake_cli(tmp_path, "codex", 'echo "usage limit reached" >&2; exit 1\n')
+    claude = fake_cli(tmp_path, "claude",
+                      "printf 'print(42)\\n' > main.py\n"
+                      'echo \'{"result":"Создал main.py"}\'\n')
+    s.codex.path, s.codex.installed_enabled = codex, True
+    s.claude_agent.path, s.claude_agent.installed_enabled = claude, True
+    s.claude.enabled, s.claude.cli_path = True, claude
+    s.claude_agent.set_on(True)
+
+    async def notify(task):
+        pass
+    s.executor.notify = notify
+    tid = s.tasks.create("напиши скрипт", kind="code", chat_id=OWNER)
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "Создал main.py" in seen[0] and "print(42)" in seen[1]
+    assert "claude-code: написал код" in t["result"]
+    events = [r["detail"] or "" for r in s.db.all("SELECT detail FROM task_events WHERE task_id=?", (tid,))]
+    assert any("codex: лимит" in e for e in events) and any("claude-code: ok" in e for e in events)
+
+
+async def test_gpt_off_skips_it(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p")])
+    s.codex.path, s.codex.installed_enabled = fake_cli(tmp_path, "codex", "exit 0\n"), True
+    assert s.codex.is_on()
+    s.codex.set_on(False)
+    assert not s.codex.is_on() and not s.codex.allowed({"id": 1, "priority": 0})
+    assert isinstance(s.codex, CodexAgent)
+    assert os.path.basename(s.codex.command("x", tmp_path)[0]) == "codex"

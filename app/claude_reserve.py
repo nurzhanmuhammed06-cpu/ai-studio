@@ -6,6 +6,7 @@ It draws on the owner's subscription limits, so it is kept in reserve:
 RESERVE (default)  – only P0 tasks, or tasks the owner approved with /claude_approve.
 BALANCED           – P0 and P1; alternatives first for the rest.
 UNRESTRICTED       – any task; the provider's own limits still apply.
+OFF                – never used (/claude off), so the owner's Claude limits are not touched.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from .db import Database
 
 
 class ClaudeMode(StrEnum):
+    OFF = "OFF"
     RESERVE = "RESERVE"
     BALANCED = "BALANCED"
     UNRESTRICTED = "UNRESTRICTED"
@@ -49,7 +51,7 @@ class ClaudeCodeReserve:
         return self.enabled and shutil.which(self.cli_path) is not None
 
     def may_use(self, task_id: int, priority: int) -> bool:
-        if not self.available():
+        if not self.available() or self.mode == ClaudeMode.OFF:
             return False
         if self.is_approved(task_id):
             return True

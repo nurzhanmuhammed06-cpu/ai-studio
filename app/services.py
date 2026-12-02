@@ -16,6 +16,7 @@ from .projects import ProjectBuilder
 from .video import VideoBuilder
 from .web_agent import WebAgent
 from .coder import CodeAgent, Sandbox
+from .cli_agents import ClaudeCodeAgent, CodexAgent
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -39,6 +40,8 @@ class Services:
     vm: AzureVM | None = None
     projects: ProjectBuilder | None = None
     videos: VideoBuilder | None = None
+    codex: CodexAgent | None = None
+    claude_agent: ClaudeCodeAgent | None = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -55,8 +58,11 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     projects = ProjectBuilder(manager, tasks, settings.data_dir / "projects")
     videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
     web = WebAgent(manager, tasks, settings.data_dir / "web")
+    codex = CodexAgent(db, settings.codex_cli_path, settings.codex_enabled)
+    claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
-                      Sandbox(settings.sandbox_url, settings.sandbox_token), projects)
+                      Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
+                      agents=[codex, claude_agent])  # ChatGPT first, Claude kept in reserve
     executor = Executor(
         tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
@@ -64,7 +70,8 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     )
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
-                    vm=AzureVM.from_settings(settings), projects=projects, videos=videos)
+                    vm=AzureVM.from_settings(settings), projects=projects, videos=videos,
+                    codex=codex, claude_agent=claude_agent)
     from .dispatch import start_work
     manager.dispatch = lambda chat_id, kind, text, prio=2, hint=None: start_work(svc, chat_id, kind, text, prio, hint)
     return svc

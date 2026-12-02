@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from . import approvals
+from .cli_agents import delegate
 from .executor import PermanentError
 from .projects import detect_and_plan, make_zip, safe_path, strip_fences
 
@@ -40,6 +41,12 @@ SYSTEM = (
     "Добавляй поле \"why\". Не используй интерактивные команды и долгоживущие серверы (для проверки сервера "
     "запускай его в фоне с timeout). Не говори, что проверил, если не запускал. Если запуск команд недоступен — "
     "напиши код аккуратно и честно скажи в summary, что он не запускался."
+)
+
+DELEGATE_PROMPT = (
+    "Выполни задачу в текущей папке проекта полностью: создай или измени нужные файлы, добавь тесты, если они "
+    "уместны. Не публикуй и не отправляй ничего наружу. В конце кратко по-русски: что сделано и как запустить.\n\n"
+    "Задача: {request}"
 )
 
 
@@ -71,8 +78,9 @@ class Sandbox:
 
 
 class CodeAgent:
-    def __init__(self, manager, tasks, projects_dir: Path, sandbox: Sandbox, projects=None):
+    def __init__(self, manager, tasks, projects_dir: Path, sandbox: Sandbox, projects=None, agents=None):
         self.m = manager
+        self.agents = list(agents or [])  # Codex / Claude Code CLIs: do the heavy edit first if switched on
         self.tasks = tasks
         self.base = Path(projects_dir)
         self.sandbox = sandbox
@@ -98,6 +106,19 @@ class CodeAgent:
         log: list[str] = list(cp.get("log") or [])
         last_obs = cp.get("obs") or ""
         summary = None
+        if self.agents and not cp.get("delegated"):
+            # A strong external agent (ChatGPT/Codex, Claude Code) writes the code first; the free-model loop
+            # below then runs it in the sandbox, reads the errors and fixes them. If every CLI fails or hits a
+            # limit, the free models do the whole job.
+            res, tried = await delegate(self.agents, DELEGATE_PROMPT.format(request=task["request"]), root, task,
+                                        self.tasks.note)
+            if res:
+                log.append(f"{res.agent}: написал код")
+                last_obs = (f"{res.agent} уже выполнил задачу в этой папке и сообщает:\n{res.text[:OBS_LIMIT]}\n\n"
+                            "Теперь проверь: запусти программу и тесты, исправь ошибки, затем done.")
+            elif tried:
+                log.append(f"{', '.join(tried)}: не получилось (лимит или ошибка), продолжают бесплатные модели")
+            self.tasks.update_checkpoint(tid, delegated=True, log=log, obs=last_obs[:OBS_LIMIT])
         while len(log) < MAX_STEPS:
             pending = cp.pop("next", None)
             if pending:

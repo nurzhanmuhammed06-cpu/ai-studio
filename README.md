@@ -115,3 +115,19 @@ Codex / Claude Code на бесплатных моделях: читает и п
 исправляет (до 30 шагов). Команды выполняются в отдельном контейнере `sandbox` без секретов — там только папки
 проектов. Команды, выходящие наружу (git push, публикация, загрузки), — только после «Да» в Telegram.
 Нужен `SANDBOX_TOKEN` в `.env` (любая длинная случайная строка); без него Wayne пишет код, но не запускает.
+
+## ChatGPT (Codex) и Claude Code (/gpt, /claude)
+
+Wayne может отдавать задачи `/code` сильным агентам через их официальные CLI под вашими собственными входами:
+сначала ChatGPT (Codex), если он упёрся в лимит или упал — Claude Code, если и он недоступен — бесплатные модели.
+После внешнего агента бесплатная модель всегда запускает код в песочнице, читает ошибки и исправляет их.
+
+- `/gpt on|off`, `/claude on|off` — включить или выключить агента (`/claude off` полностью отключает Claude,
+  ваши лимиты Claude не тратятся). Без аргумента — текущее состояние.
+- Агенты получают окружение без ключей бота. Claude Code работает только с файловыми инструментами (без shell),
+  Codex — в своём режиме `workspace-write`.
+- Установка на сервере: в `.env` `INSTALL_CODEX=1 CODEX_ENABLED=true` и/или `INSTALL_CLAUDE=1 CLAUDE_ENABLED=true`,
+  затем `docker compose build studio && docker compose up -d`. Вход делает сам владелец:
+  `docker compose exec studio codex login --device-auth` (код вводится в вашем браузере) и
+  `docker compose exec studio claude` → `/login` (или `claude setup-token` и `CLAUDE_CODE_OAUTH_TOKEN` в `.env`).
+  Входы хранятся в `var/codex` и `var/claude`.
