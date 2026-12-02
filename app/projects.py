@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .executor import PermanentError
+from .screenshot import screenshot_page
 
 MAX_FILES = 20
 MAX_FILE_CHARS = 60_000
@@ -197,9 +198,31 @@ class ProjectBuilder:
                 left.append(f"{path}: {err.splitlines()[0][:200] if err.strip() else 'ошибка'}")
         return left
 
-    def _finish(self, project_id: int, plan: dict[str, Any], problems: list[str], title: str) -> str:
+    async def _run_and_shoot(self, task, project_id: int, plan: dict[str, Any], request: str) -> tuple[str | None, list[str]]:
+        """Open index.html in a headless browser, fix JS runtime errors once, return (screenshot, errors)."""
+        root = self.dir_for(project_id)
+        index = root / "index.html"
+        if not index.exists():
+            return None, []
+        out = self.base / f"{project_id}.png"
+        shot = await screenshot_page(index, out)
+        if shot.errors:
+            js = [f for f in plan["files"] if f["path"].endswith((".js", ".html"))]
+            named = [f for f in js if PurePosixPath(f["path"]).name in " ".join(shot.errors)]
+            target = (named or sorted(js, key=lambda f: -(root / f["path"]).stat().st_size
+                                      if (root / f["path"]).exists() else 0))[:1]
+            for f in target:
+                await self._write(task, root, plan, f, request,
+                                  extra="При запуске в браузере ошибки, исправь их и верни весь файл:\n"
+                                        + "\n".join(shot.errors) + "\n\n")
+            if target:
+                shot = await screenshot_page(index, out)
+        return (str(shot.path) if shot.path else None), shot.errors
+
+    def _finish(self, project_id: int, plan: dict[str, Any], problems: list[str], title: str,
+                screenshot: str | None = None) -> str:
         z = make_zip(self.dir_for(project_id), self.zip_for(project_id))
-        self.tasks.update_checkpoint(project_id, plan=plan, zip=str(z))
+        self.tasks.update_checkpoint(project_id, plan=plan, zip=str(z), screenshot=screenshot)
         lines = [f"{title} «{plan['name']}» ({plan['engine']}), файлов: {len(plan['files'])}.",
                  plan["summary"], f"Запуск: {plan['run']}" if plan["run"] else "",
                  "⚠️ Не удалось исправить: " + "; ".join(problems) if problems else "",
@@ -233,7 +256,10 @@ class ProjectBuilder:
             self.tasks.update_checkpoint(task["id"], done=done)
             self.tasks.note(task["id"], "project_file", f"{len(done)}/{len(plan['files'])} {f['path']}")
         problems = await self._check_and_fix(task, root, plan, [f["path"] for f in plan["files"]], task["request"])
-        return self._finish(task["id"], plan, problems, "Проект готов:")
+        shot, runtime = await self._run_and_shoot(task, task["id"], plan, task["request"])
+        problems += [f"при запуске: {e[:200]}" for e in runtime[:3]]
+        self.tasks.update_checkpoint(task["id"], screenshot=shot)
+        return self._finish(task["id"], plan, problems, "Проект готов:", shot)
 
     async def handle_edit(self, task: dict[str, Any]) -> str:
         task = self.tasks.get(task["id"]) or task
@@ -278,7 +304,9 @@ class ProjectBuilder:
             done.append(t["path"])
             self.tasks.update_checkpoint(task["id"], done=done)
         problems = await self._check_and_fix(task, root, plan, [t["path"] for t in todo], task["request"])
+        shot, runtime = await self._run_and_shoot(task, pid, plan, task["request"])
+        problems += [f"при запуске: {e[:200]}" for e in runtime[:3]]
         summary = (self.tasks.get(task["id"])["checkpoint"] or {}).get("summary", "")
-        res = self._finish(pid, plan, problems, "Проект обновлён:")
-        self.tasks.update_checkpoint(task["id"], zip=str(self.zip_for(pid)))
+        res = self._finish(pid, plan, problems, "Проект обновлён:", shot)
+        self.tasks.update_checkpoint(task["id"], zip=str(self.zip_for(pid)), screenshot=shot)
         return (summary + "\n" if summary else "") + "Изменены: " + ", ".join(done) + "\n" + res

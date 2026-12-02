@@ -435,6 +435,9 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
         body = task["result"] if task["status"] == "completed" else (task["error"] or "")
     for part in chunks(f"{icon} #{task['id']}\n\n{body}"):
         await bot.send_message(chat_id, part, parse_mode=None)
+    shot = (task.get("checkpoint") or {}).get("screenshot") if task["status"] == "completed" else None
+    if shot and Path(shot).exists():
+        await bot.send_photo(chat_id, FSInputFile(shot), caption=f"Скриншот #{task['id']}")
     zip_path = (task.get("checkpoint") or {}).get("zip") if task["status"] == "completed" else None
     if zip_path and Path(zip_path).exists():
         await bot.send_document(chat_id, FSInputFile(zip_path), caption=f"Проект #{task['id']}")

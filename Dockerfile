@@ -10,6 +10,15 @@ RUN if [ "$INSTALL_CLAUDE" = "1" ]; then \
     fi
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# Node (syntax checks of generated JavaScript) and headless Chromium (screenshots of results).
+# Skip the browser on very small servers: docker compose build --build-arg INSTALL_BROWSER=0
+ARG INSTALL_BROWSER=1
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/* && \
+    if [ "$INSTALL_BROWSER" = "1" ]; then \
+      pip install --no-cache-dir playwright==1.65.3 && playwright install --with-deps --only-shell chromium && \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY app ./app
 COPY data ./data
 RUN mkdir -p /srv/var && chown studio:studio /srv/var
