@@ -6,6 +6,8 @@ wayne_relay() {
   local SUF="$(date +%s | tail -c 7)$RANDOM"
   local ST="wrelay${SUF}" APP="wayne-vm-${SUF}" DIR; DIR="$(mktemp -d)"
   local VMID; VMID="$(az vm show -g "$RG" -n "$VM" --query id -o tsv)" || { echo "VM not found"; return 1; }
+  echo "0/6 enabling Functions for this subscription (one time, 1-2 min)"
+  az provider register --namespace Microsoft.Web --wait || return 1
   echo "1/6 storage $ST ($LOC)"
   az storage account create -n "$ST" -g "$RG" -l "$LOC" --sku Standard_LRS --allow-blob-public-access false -o none || return 1
   echo "2/6 function app $APP"
