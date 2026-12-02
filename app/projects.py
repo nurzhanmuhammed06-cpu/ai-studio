@@ -24,6 +24,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import critic
 from .executor import PermanentError
 from .screenshot import screenshot_page
 
@@ -210,6 +211,35 @@ class ProjectBuilder:
                 left.append(f"{path}: {err.splitlines()[0][:200] if err.strip() else 'ошибка'}")
         return left
 
+    async def _review_and_fix(self, task, root: Path, plan: dict[str, Any], paths: list[str],
+                              request: str) -> str:
+        """Critic pass (once per task, remembered in the checkpoint): a strong model lists concrete fixes,
+        they are applied and re-checked. Returns a line for the result, or ""."""
+        cp = (self.tasks.get(task["id"]) or task).get("checkpoint") or {}
+        if "review" in cp:
+            return cp["review"]
+        focus = {**plan, "files": [f for f in plan["files"] if f["path"] in paths]
+                 + [f for f in plan["files"] if f["path"] not in paths]}
+        material = (f"Проект «{plan['name']}» ({plan['engine']}): {plan['summary']}\n\n"
+                    + self._context(root, focus, skip=""))
+        rv = await critic.review(self.m, task, request, material, known={f["path"] for f in plan["files"]})
+        line = ""
+        if rv:
+            fixed = []
+            for fx in rv["fixes"] if rv["score"] < 9 else []:
+                f = next(x for x in plan["files"] if x["path"] == fx["path"])
+                await self._write(task, root, plan, f, request,
+                                  extra=f"Ревьюер нашёл проблему в этом файле, исправь её и верни весь файл "
+                                        f"целиком:\n{fx['what']}\n\n")
+                fixed.append(fx["path"])
+            if fixed:
+                await self._check_and_fix(task, root, plan, sorted(set(fixed)), request)
+            line = (f"Проверка ревьюером: {rv['score']}/10" + (f", {rv['verdict']}" if rv["verdict"] else "")
+                    + (f"; исправлено по замечаниям: {', '.join(sorted(set(fixed)))}" if fixed else ""))
+            self.tasks.note(task["id"], "review", line)
+        self.tasks.update_checkpoint(task["id"], review=line)
+        return line
+
     async def _run_and_shoot(self, task, project_id: int, plan: dict[str, Any], request: str) -> tuple[str | None, list[str]]:
         """Open index.html in a headless browser, fix JS runtime errors once, return (screenshot, errors)."""
         root = self.dir_for(project_id)
@@ -250,9 +280,10 @@ class ProjectBuilder:
         root.mkdir(parents=True, exist_ok=True)
         plan = cp.get("plan")
         if not plan:
-            raw = await self._ask(task, [{"role": "system", "content": PLAN_PROMPT},
-                                         {"role": "user", "content": task["request"]}],
-                                  competency="coding", max_tokens=2000, min_quality=PLAN_MIN_QUALITY)
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": PLAN_PROMPT},
+                                                         {"role": "user", "content": task["request"]}],
+                                          sensitive=False, allow_claude=False, competency="coding",
+                                          max_tokens=2000, min_quality=PLAN_MIN_QUALITY)
             try:
                 plan = parse_project_plan(raw)
             except (ValueError, json.JSONDecodeError) as e:
@@ -268,10 +299,12 @@ class ProjectBuilder:
             self.tasks.update_checkpoint(task["id"], done=done)
             self.tasks.note(task["id"], "project_file", f"{len(done)}/{len(plan['files'])} {f['path']}")
         problems = await self._check_and_fix(task, root, plan, [f["path"] for f in plan["files"]], task["request"])
+        verdict = await self._review_and_fix(task, root, plan, [f["path"] for f in plan["files"]], task["request"])
         shot, runtime = await self._run_and_shoot(task, task["id"], plan, task["request"])
         problems += [f"при запуске: {e[:200]}" for e in runtime[:3]]
         self.tasks.update_checkpoint(task["id"], screenshot=shot)
-        return self._finish(task["id"], plan, problems, "Проект готов:", shot)
+        res = self._finish(task["id"], plan, problems, "Проект готов:", shot)
+        return res + (f"\n{verdict}" if verdict else "")
 
     async def handle_edit(self, task: dict[str, Any]) -> str:
         task = self.tasks.get(task["id"]) or task
@@ -285,10 +318,11 @@ class ProjectBuilder:
         todo = cp.get("todo")
         if todo is None:
             files = "\n".join(f"- {x['path']}: {x['purpose']}" for x in plan["files"][:400])
-            raw = await self._ask(task, [{"role": "system", "content": EDIT_PROMPT},
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": EDIT_PROMPT},
                                          {"role": "user", "content": f"Проект «{plan['name']}» ({plan['engine']}).\n"
                                                                      f"Файлы:\n{files}\n\nЗапрос: {task['request']}"}],
-                                  competency="coding", max_tokens=1500, min_quality=PLAN_MIN_QUALITY)
+                                          sensitive=False, allow_claude=False, competency="coding",
+                                          max_tokens=1500, min_quality=PLAN_MIN_QUALITY)
             data = _json(raw)
             known = {x["path"] for x in plan["files"]}
             todo = []
@@ -319,12 +353,14 @@ class ProjectBuilder:
             done.append(t["path"])
             self.tasks.update_checkpoint(task["id"], done=done)
         problems = await self._check_and_fix(task, root, plan, [t["path"] for t in todo], task["request"])
+        verdict = await self._review_and_fix(task, root, plan, [t["path"] for t in todo], task["request"])
         shot, runtime = await self._run_and_shoot(task, pid, plan, task["request"])
         problems += [f"при запуске: {e[:200]}" for e in runtime[:3]]
         summary = (self.tasks.get(task["id"])["checkpoint"] or {}).get("summary", "")
         res = self._finish(pid, plan, problems, "Проект обновлён:", shot)
         self.tasks.update_checkpoint(task["id"], zip=str(self.zip_for(pid)), screenshot=shot)
-        return (summary + "\n" if summary else "") + "Изменены: " + ", ".join(done) + "\n" + res
+        return ((summary + "\n" if summary else "") + "Изменены: " + ", ".join(done) + "\n" + res
+                + (f"\n{verdict}" if verdict else ""))
 
 
 # ---- import of existing projects ------------------------------------------------------------------------

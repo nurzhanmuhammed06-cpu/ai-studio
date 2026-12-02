@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from . import approvals
+from . import approvals, critic
 from .cli_agents import delegate
 from .executor import PermanentError
 from .projects import detect_and_plan, make_zip, safe_path, strip_fences
@@ -96,6 +96,20 @@ class CodeAgent:
         more = f"\n… и ещё {len(files) - limit}" if len(files) > limit else ""
         return "\n".join(files[:limit]) + more or "(пусто)"
 
+    def _dump(self, root: Path, limit: int = 30_000) -> str:
+        parts, used = [], 0
+        for f in sorted(root.rglob("*")):
+            if not f.is_file() or any(p in f.parts for p in ("node_modules", ".git", "__pycache__", ".venv")):
+                continue
+            if f.suffix.lower() in (".png", ".jpg", ".zip", ".mp3", ".mp4", ".wav", ".pyc", ".ico"):
+                continue
+            body = f.read_text(encoding="utf-8", errors="replace")[: max(0, limit - used)]
+            parts.append(f"=== {f.relative_to(root).as_posix()} ===\n{body}")
+            used += len(body)
+            if used >= limit:
+                break
+        return "\n\n".join(parts) or "(файлов нет)"
+
     async def handle_code(self, task: dict[str, Any]) -> str:
         task = self.tasks.get(task["id"]) or task
         tid = task["id"]
@@ -139,6 +153,20 @@ class CodeAgent:
                     log.append("(неверный формат ответа)")
                     continue
             if action["tool"] == "done":
+                if not cp.get("reviewed"):
+                    cp["reviewed"] = True
+                    self.tasks.update_checkpoint(tid, reviewed=True)
+                    rv = await critic.review(self.m, task, task["request"],
+                                             f"Отчёт агента: {action.get('summary', '')}\n\n{self._dump(root)}")
+                    if rv and rv["fixes"] and rv["score"] < 9:
+                        items = "\n".join(f"- {f['path']}: {f['what']}" for f in rv["fixes"])
+                        last_obs = (f"Ревьюер оценил работу на {rv['score']}/10 и нашёл проблемы:\n{items}\n"
+                                    "Исправь их, проверь запуском и снова вызови done.")
+                        log.append(f"ревьюер: {rv['score']}/10, замечаний {len(rv['fixes'])}")
+                        self.tasks.update_checkpoint(tid, log=log, obs=last_obs)
+                        continue
+                    if rv:
+                        log.append(f"ревьюер: {rv['score']}/10, принято")
                 summary = str(action.get("summary") or "Готово.")
                 break
             if action["tool"] == "run" and OUTSIDE.search(str(action.get("cmd", ""))):

@@ -112,7 +112,40 @@ async def test_project_resumes_from_checkpoint(make_services):
     await s.executor.run_until_idle()
     await s.executor.stop()
     assert s.tasks.get(tid)["status"] == "completed"
-    assert seen == ["Напиши файл b.js — b"]  # a.js was not rewritten, no new plan
+    assert seen[0] == "Напиши файл b.js — b" and not any(x.startswith("Напиши файл a.js") for x in seen)
+
+
+async def test_critic_finds_bug_and_file_is_fixed(make_services):
+    import json as _json
+    from app.critic import CRITIC_PROMPT, parse_review
+    calls = []
+
+    def responder(messages):
+        if messages[0]["content"] == CRITIC_PROMPT:
+            calls.append("review")
+            return _json.dumps({"score": 5, "verdict": "прыжок не работает",
+                                "fixes": [{"path": "a.js", "what": "добавь прыжок"}, {"path": "x.js", "what": "?"}]})
+        last = messages[-1]["content"]
+        calls.append("fix" if "Ревьюер нашёл" in last else "write")
+        return "let jump = true;" if "Ревьюер нашёл" in last else "let a = 1;"
+
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=responder))
+    tid = s.tasks.create("игра с прыжком", kind="project", chat_id=OWNER)
+    plan = {"name": "g", "engine": "html5", "summary": "", "run": "", "files": [{"path": "a.js", "purpose": "a"}]}
+    s.tasks.checkpoint(tid, {"plan": plan, "done": []})
+
+    async def notify(task):
+        pass
+    s.executor.notify = notify
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert calls == ["write", "review", "fix"]
+    assert (s.projects.dir_for(tid) / "a.js").read_text().strip() == "let jump = true;"
+    assert "5/10" in t["result"] and "исправлено по замечаниям: a.js" in t["result"]
+    assert parse_review("нет json") == {"score": 10, "verdict": "", "fixes": []}
 
 
 def _zip(path, files):
