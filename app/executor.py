@@ -31,6 +31,15 @@ class Deferred(Exception):
         self.retry_at = retry_at
 
 
+class NeedsApproval(Exception):
+    """The task wants the owner's "Да" before an important action (see approvals.py)."""
+
+    def __init__(self, key: str, question: str):
+        super().__init__(question)
+        self.key = key
+        self.question = question
+
+
 class Executor:
     def __init__(
         self,
@@ -145,6 +154,13 @@ class Executor:
         except Deferred as e:
             await self._defer(task, e)
             return
+        except NeedsApproval as e:
+            self.engine.update_checkpoint(tid, approval={"key": e.key, "question": e.question,
+                                                         "asked_at": time.time()})
+            self.engine.set_status(tid, Status.WAITING, detail="approval",
+                                   attempts=max(task["attempts"] - 1, 0))
+            await self._notify(tid, approval=True)
+            return
         except Exception as e:  # noqa: BLE001
             log.exception("task %s failed (attempt %s)", tid, task["attempts"])
             if task["attempts"] < self.max_attempts:
@@ -186,12 +202,14 @@ class Executor:
         if cp["deferrals"] == 1:  # tell the owner once, not on every re-check
             await self._notify(tid, deferred=True)
 
-    async def _notify(self, tid: int, *, deferred: bool = False) -> None:
+    async def _notify(self, tid: int, *, deferred: bool = False, approval: bool = False) -> None:
         if self.notify:
             try:
                 task = self.engine.get(tid)
                 if deferred:
                     task["deferred"] = True
+                if approval:
+                    task["approval"] = (task.get("checkpoint") or {}).get("approval")
                 await self.notify(task)
             except Exception:  # noqa: BLE001
                 log.exception("notify failed for task %s", tid)

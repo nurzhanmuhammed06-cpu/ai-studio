@@ -97,7 +97,7 @@ async def run() -> None:
                                    f"Восстановлено задач: {len(requeued)}.", parse_mode=None)
         except Exception as e:  # noqa: BLE001 — e.g. owner has not pressed /start yet
             log.warning("startup message not delivered (%s). Откройте бота и нажмите /start.", e)
-        await dp.start_polling(bot, allowed_updates=["message"])
+        await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
     finally:
         bg.cancel()
         with contextlib.suppress(asyncio.CancelledError):

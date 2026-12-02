@@ -9,8 +9,10 @@ from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BotCommand, FSInputFile, Message, TelegramObject
+from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+                           Message, TelegramObject)
 
+from . import approvals
 from .azure_vm import POWER_RU, AzureVMError
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
@@ -45,6 +47,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
+<b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет»)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
@@ -306,6 +309,15 @@ def build_router(s: Services) -> Router:
         s.executor.wake()
         await m.answer(f"🕓 Ролик #{tid} принят.{VIDEO_ACCEPTED}")
 
+    @r.message(Command("approvals"))
+    async def approvals_list(m: Message):
+        items = approvals.pending(s.tasks)
+        if not items:
+            await m.answer("Нет вопросов, ждущих вашего «Да».")
+            return
+        for a in items:
+            await send_approval(m.bot, m.chat.id, a["task"], a)
+
     @r.message(Command("import"))
     async def import_project(m: Message, command: CommandObject):
         folder = s.settings.data_dir / "imports"
@@ -465,7 +477,42 @@ def build_router(s: Services) -> Router:
     async def files(m: Message):
         await m.answer("Файлы начнут обрабатываться в Phase 3 (Education/File Management). Пока опишите задачу текстом.")
 
+    @r.callback_query(F.data.startswith("ap:"))
+    async def approval_answer(cb: CallbackQuery):
+        if not s.security.is_owner(cb.from_user.id):
+            s.db.audit(f"tg:{cb.from_user.id}", "approval", Permission.EXECUTE, cb.data, "denied: not owner")
+            await cb.answer()
+            return
+        try:
+            _, tid, key, ans = cb.data.split(":")
+            tid_i = int(tid)
+        except ValueError:
+            await cb.answer("Неверная кнопка")
+            return
+        yes = ans == "y"
+        question = approvals.decide(s.tasks, tid_i, key, yes)
+        if question is None:
+            await cb.answer("Этот вопрос уже не актуален")
+            return
+        s.db.audit(f"tg:{cb.from_user.id}", "approval", Permission.EXECUTE, f"{tid}:{key}", "yes" if yes else "no")
+        s.executor.wake()
+        await cb.answer("Принято")
+        if cb.message:
+            await cb.message.edit_text(f"{'✅ Да' if yes else '❌ Нет'} · #{tid}\n\n{question}", parse_mode=None)
+
     return r
+
+
+def approval_keyboard(task_id: int, key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Да", callback_data=f"ap:{task_id}:{key}:y"),
+        InlineKeyboardButton(text="❌ Нет", callback_data=f"ap:{task_id}:{key}:n"),
+    ]])
+
+
+async def send_approval(bot: Bot, chat_id: int, task_id: int, approval: dict[str, Any]) -> None:
+    await bot.send_message(chat_id, f"❓ #{task_id} просит подтверждения:\n\n{approval['question']}",
+                           reply_markup=approval_keyboard(task_id, approval["key"]), parse_mode=None)
 
 
 async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
@@ -475,6 +522,9 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
         if task["status"] == "completed" or not s.settings.owner_telegram_ids:
             return
         chat_id = s.settings.owner_telegram_ids[0]
+    if task.get("approval"):
+        await send_approval(bot, chat_id, task["id"], task["approval"])
+        return
     icon = STATUS_ICON.get(task["status"], "")
     if task.get("deferred"):
         reason = (task.get("checkpoint") or {}).get("deferred_reason", "")
