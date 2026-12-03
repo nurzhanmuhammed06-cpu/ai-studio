@@ -86,7 +86,11 @@
   ревью → request action=self → сторож (scripts/wayne_updater.sh, установлен в /usr/local/lib/wayne) →
   canary в настройке `upgrade_canary`, `tick()` из `upgrade_watch` (main.py) → revert. Стоп-флаг
   var/update/upgrade.off проверяет сторож. Dockerfile копирует tests и requirements-dev.txt.
-- Тесты: `.venv/bin/python -m pytest -q` (144 проходят). Перед коммитом — все тесты зелёные.
+- **Ноутбук владельца** (docs/13-laptop.md, `worker/install-laptop.ps1`, `agent.py --laptop`): info.personal;
+  `WorkerHub.policy/grant/may_use/undecided` (настройки `worker_policy:<name>`, `worker_grants:<name>`);
+  `lease` даёт личной машине только разрешённые задачи; `RemoteRunner._ensure_worker` сначала спрашивает
+  approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
+- Тесты: `.venv/bin/python -m pytest -q` (147 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

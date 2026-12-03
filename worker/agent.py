@@ -40,7 +40,7 @@ from pathlib import Path
 WINDOWS = os.name == "nt"
 POLL_S = 5
 PROGRESS_S = 60
-VERSION = "3"
+VERSION = "4"
 
 
 def log(msg: str) -> None:
@@ -940,12 +940,41 @@ def run_job(core: Core, raw: dict, work: Path, tools: dict) -> None:
         job.finish()
 
 
+def on_battery() -> bool:
+    """Windows: True when the laptop runs on battery (the worker then pauses, unless LAPTOP_ON_BATTERY=1)."""
+    if not WINDOWS:
+        return False
+    import ctypes
+
+    class Power(ctypes.Structure):
+        _fields_ = [("ac", ctypes.c_byte), ("flag", ctypes.c_byte), ("percent", ctypes.c_byte),
+                    ("saver", ctypes.c_byte), ("life", ctypes.c_ulong), ("full", ctypes.c_ulong)]
+    s = Power()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+        return False
+    return s.ac == 0
+
+
+def lower_priority() -> None:
+    """The owner keeps using the laptop: the worker and everything it starts run below normal priority."""
+    if WINDOWS:
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+    else:
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=str(Path(__file__).with_name("worker.env")))
     ap.add_argument("--once", action="store_true", help="exit after one job (tests)")
     ap.add_argument("--gpu", action="store_true", help="GPU jobs only (Kaggle notebook)")
     ap.add_argument("--idle-exit", type=float, default=0, help="exit after this many idle seconds (saves GPU quota)")
+    ap.add_argument("--laptop", action="store_true",
+                    help="the owner's own computer: used only with permission, low priority, pauses on battery")
     ap.add_argument("--desktop", action="store_true",
                     help="computer use only: run in the visible Windows session (started at logon)")
     args = ap.parse_args()
@@ -963,12 +992,21 @@ def main() -> int:
         name, caps, poll = f"{name}-desktop", ["desktop"], 1  # quick steps: the model waits for each screenshot
     if args.gpu:
         caps, poll = ["gpu"], 3
+    if args.laptop:
+        lower_priority()
     idle_since = time.time()
     info = {"os": platform.platform(), "version": VERSION, "tools": {k: os.path.basename(v) for k, v in tools.items()}}
+    if args.laptop:
+        info["personal"] = True  # the core asks the owner before giving this computer a job (/laptop)
+    all_caps = caps
     core = Core(url, token, name)
     log(f"worker {name}: {', '.join(caps)} → {url}")
     while True:
         try:
+            if args.laptop:  # on battery: stay visible, take nothing
+                paused = on_battery() and os.environ.get("LAPTOP_ON_BATTERY") != "1"
+                caps = [] if paused else all_caps
+                info["paused"] = "на батарее" if paused else ""
             status, job = core.post("/worker/lease", {"capabilities": caps, "info": info})
             if status == 200 and job:
                 log(f"job {job['id']} ({job['capability']})")

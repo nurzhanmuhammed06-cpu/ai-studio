@@ -62,7 +62,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Монтаж</b>: пришлите видео/фото/музыку (попадут в корзину /bin) → /edit что сделать · /recut ID правки · /trailer ID_игры — трейлер Unity-игры
 Стоки (Pixabay) монтажёр ищет сам; мемы (GIPHY) — если попросите: «/edit … с мемами»
 <b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu
-<b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
+<b>Рабочие</b>: /workers · /laptop (ваш ноутбук: on/ask/off) · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
@@ -72,7 +72,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -409,12 +409,40 @@ def build_router(s: Services) -> Router:
             await m.answer("Рабочих пока нет. Как подключить Windows-машину: docs/09-worker.md "
                            "(Tailscale + одна команда PowerShell).", parse_mode=None)
             return
-        lines = [f"{'🟢' if w['online'] else '⚪'} {w['name']}: {', '.join(w['capabilities'])}" for w in ws]
+        pol = {"on": "можно всегда", "ask": "спрашиваю перед задачей", "off": "не использую"}
+        lines = [f"{'🟢' if w['online'] else '⚪'} {w['name']}: {', '.join(w['capabilities']) or '—'}"
+                 + (f" · 💻 ваш компьютер, {pol[s.workers.policy(w['name'])]}" if s.workers.personal(w) else "")
+                 + (f" · пауза: {w['info']['paused']}" if (w.get("info") or {}).get("paused") else "")
+                 for w in ws]
         if jobs:
             lines.append("\nЗадания:")
             lines += [f"• #{j['id']} ({j['capability']}, задача #{j['task_id']}): {j['status']}"
                       + (f" — {j['progress']}" if j['progress'] else "") for j in jobs]
         await m.answer("\n".join(lines), parse_mode=None)
+
+    @r.message(Command("laptop"))
+    async def laptop_cmd(m: Message, command: CommandObject):
+        hub = s.workers
+        mine = [w for w in (hub.list() if hub else []) if hub.personal(w)]
+        arg = (command.args or "").strip().lower()
+        modes = {"on": "on", "вкл": "on", "ask": "ask", "спрашивай": "ask", "off": "off", "выкл": "off"}
+        if not mine:
+            await m.answer("Ноутбук ещё не подключён. Установка — одна команда PowerShell на ноутбуке: "
+                           "docs/13-laptop.md. После неё он появится в /workers.", parse_mode=None)
+            return
+        if arg in modes:
+            for w in mine:
+                hub.set_policy(w["name"], modes[arg])
+            s.db.audit(f"tg:{m.from_user.id}", "laptop_policy", Permission.ADMIN, modes[arg], "ok")
+            s.executor.wake()
+        text = {"on": "можно брать без вопросов", "ask": "перед каждой задачей спрошу «Да/Нет»",
+                "off": "не использую, даже если он включён"}
+        lines = [f"{'🟢' if w['online'] else '⚪'} {w['name']}: {text[hub.policy(w['name'])]}"
+                 + (f" (пауза: {w['info']['paused']})" if (w.get('info') or {}).get('paused') else "")
+                 for w in mine]
+        await m.answer("💻 Ваш компьютер\n" + "\n".join(lines)
+                       + "\n\n/laptop on — без вопросов · /laptop ask — спрашивать · /laptop off — не трогать.\n"
+                       "На самом ноутбуке: ярлык «Bruce - stop laptop» выключает рабочего совсем.", parse_mode=None)
 
     @r.message(Command("project"))
     async def project(m: Message, command: CommandObject):

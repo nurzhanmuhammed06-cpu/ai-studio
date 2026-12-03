@@ -222,8 +222,19 @@ class RemoteRunner:
 
     # --- waiting for a job -------------------------------------------------------------------------------
     async def _ensure_worker(self, task: dict[str, Any], capability: str) -> None:
-        if self.hub.online(capability):
+        if self.hub.online(capability, task["id"]):
             return
+        # the owner's own computer is on and could do it: ask first (it is free, the Azure VM spends credit)
+        for name in self.hub.undecided(capability, task["id"]):
+            other = ("«Нет» — сделаю на Windows-машине Azure (тратит кредит)."
+                     if self.vm is not None and capability in VM_CAPS else "«Нет» — подожду другую машину.")
+            yes = approvals.ask(self.tasks, task, f"use:{name}",
+                                f"💻 Можно взять ваш компьютер «{name}» для задачи #{task['id']} "
+                                f"({task.get('goal') or task['request']}"[:300] + f")? Он сейчас включён. {other}\n"
+                                "Всегда без вопросов: /laptop on")
+            self.hub.grant(name, task["id"], yes)
+            if yes:
+                return
         cp = (self.tasks.get(task["id"]) or task).get("checkpoint") or {}
         if self.vm is None or capability not in VM_CAPS:
             raise PermanentError(f"Нет рабочего, который умеет «{capability}», и Windows-машина не настроена. "

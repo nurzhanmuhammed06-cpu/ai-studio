@@ -88,8 +88,45 @@ class WorkerHub:
                         "online": now - w["last_seen"] <= self.online_s})
         return out
 
-    def online(self, capability: str, now: float | None = None) -> bool:
-        return any(w["online"] and capability in w["capabilities"] for w in self.list(now))
+    def online(self, capability: str, task_id: int | None = None, now: float | None = None) -> bool:
+        """A worker that can take this task's job is up. The owner's own computers count only when the owner
+        allowed them: /laptop on, or «Да» for this task."""
+        return any(w["online"] and capability in w["capabilities"] and self.may_use(w, task_id)
+                   for w in self.list(now))
+
+    # --- the owner's own computers (a laptop): used only with permission ---------------------------------
+    @staticmethod
+    def personal(w: dict[str, Any]) -> bool:
+        return bool((w.get("info") or {}).get("personal"))
+
+    def policy(self, name: str) -> str:
+        p = self.db.get_setting(f"worker_policy:{name}", "ask")
+        return p if p in ("on", "ask", "off") else "ask"
+
+    def set_policy(self, name: str, policy: str) -> None:
+        self.db.set_setting(f"worker_policy:{name}", policy)
+
+    def grants(self, name: str) -> dict[str, str]:
+        return dict(self.db.get_setting(f"worker_grants:{name}", {}) or {})
+
+    def grant(self, name: str, task_id: int, yes: bool) -> None:
+        g = self.grants(name)
+        g[str(task_id)] = "yes" if yes else "no"
+        self.db.set_setting(f"worker_grants:{name}", dict(list(g.items())[-300:]))
+
+    def may_use(self, w: dict[str, Any], task_id: int | None) -> bool:
+        if not self.personal(w):
+            return True
+        p = self.policy(w["name"])
+        if p == "on":
+            return True
+        return p == "ask" and task_id is not None and self.grants(w["name"]).get(str(task_id)) == "yes"
+
+    def undecided(self, capability: str, task_id: int, now: float | None = None) -> list[str]:
+        """The owner's computers that are on and could do this job, but the owner has not said yes or no."""
+        return [w["name"] for w in self.list(now) if w["online"] and capability in w["capabilities"]
+                and self.personal(w) and self.policy(w["name"]) == "ask"
+                and str(task_id) not in self.grants(w["name"])]
 
     # --- jobs ----------------------------------------------------------------------------------------------
     def enqueue(self, task_id: int | None, capability: str, payload: dict[str, Any], key: str,
@@ -144,9 +181,22 @@ class WorkerHub:
         if not caps:
             return None
         marks = ",".join("?" * len(caps))
+        params: list[Any] = list(caps)
+        only = ""
+        w = self.db.one("SELECT info FROM workers WHERE name=?", (worker,))
+        if w and json.loads(w["info"] or "{}").get("personal"):
+            p = self.policy(worker)
+            if p == "off":
+                return None
+            if p == "ask":  # only the tasks the owner said «Да» to for this computer
+                ok = [int(k) for k, v in self.grants(worker).items() if v == "yes"]
+                if not ok:
+                    return None
+                only = f" AND task_id IN ({','.join('?' * len(ok))})"
+                params += ok
         with self.db._lock:  # check-and-set under one lock: two workers never get the same job
             j = self.db.one(f"SELECT id FROM remote_jobs WHERE status='queued' AND capability IN ({marks}) "
-                            f"AND {self._TASK_ALIVE} ORDER BY id LIMIT 1", tuple(caps))
+                            f"AND {self._TASK_ALIVE}{only} ORDER BY id LIMIT 1", tuple(params))
             if not j:
                 return None
             self.db.execute("UPDATE remote_jobs SET status='leased', worker=?, lease_until=?, attempts=attempts+1, "
