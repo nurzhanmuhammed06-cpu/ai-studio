@@ -40,6 +40,24 @@ services:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }
 
+  # Keeps trying to create the Always Free Oracle A1 server (4 OCPU / 24 GB) until Oracle has capacity, then
+  # stops and writes to Telegram. Runs here, 24/7, not on your PC. Setup in deploy/ORACLE.md, then:
+  #   sudo docker compose --profile a1 up -d a1hunter      (watch: sudo docker compose logs -f a1hunter)
+  a1hunter:
+    build:
+      context: ./scripts
+      dockerfile: Dockerfile.a1
+    profiles: ["a1"]
+    restart: "on-failure:5"
+    command: ["--config", "/oci/config", "--ssh-key", "/oci/a1_ssh.pub", "--ocpus", "4", "--memory", "24"]
+    env_file: .env          # TELEGRAM_BOT_TOKEN + OWNER_TELEGRAM_IDS: the "found it" message goes to Telegram
+    volumes:
+      - ./var/oci:/oci:ro
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
   # Optional local model (LOCAL_FIRST / private fallback). Enable with:
   #   docker compose --profile local up -d   and set OLLAMA_BASE_URL=http://ollama:11434/v1
   ollama:

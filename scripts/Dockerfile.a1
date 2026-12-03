@@ -1,0 +1,6 @@
+# Tiny image for the Oracle A1 retry loop (docker compose --profile a1 up -d a1hunter).
+FROM python:3.13-slim
+RUN pip install --no-cache-dir oci httpx && useradd --create-home --uid 10001 hunter
+COPY oci_a1_retry.py /app/oci_a1_retry.py
+USER hunter
+ENTRYPOINT ["python", "-u", "/app/oci_a1_retry.py"]

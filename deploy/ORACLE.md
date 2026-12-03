@@ -18,6 +18,27 @@
    - Если пишет «Out of capacity» — попробуйте другой Availability Domain или повторите позже.
 3. Входящие правила VCN не открывайте: боту не нужны входящие порты (Telegram long polling).
 
+### Автоповтор A1 24/7 (если «Out of capacity»)
+
+Пока A1 не даётся, Wayne живёт на маленьком сервере, а там же в Docker круглосуточно крутится охотник за A1.
+Как только Oracle даст место — создаёт сервер 4 OCPU / 24 GB, **пишет в Telegram** (IP и команда входа) и
+останавливается. Всё в пределах Always Free: больше лимита он создать не может.
+
+1. Консоль Oracle → профиль → **My profile → API keys → Add API key → Generate** → скачайте приватный ключ.
+   Скопируйте «Configuration file preview».
+2. На сервере Wayne:
+   ```bash
+   mkdir -p ~/ai-studio/var/oci && cd ~/ai-studio/var/oci
+   nano oci_api_key.pem     # вставить содержимое скачанного ключа
+   nano config              # вставить preview; строку key_file заменить на: key_file=/oci/oci_api_key.pem
+   ssh-keygen -t ed25519 -f a1_ssh -N ""     # ключ для входа на будущий сервер
+   sudo chown -R 10001 . && chmod 600 oci_api_key.pem a1_ssh
+   cd ~/ai-studio && sudo docker compose --profile a1 up -d --build a1hunter
+   sudo docker compose logs -f a1hunter      # Ctrl+C — выйти из логов, охотник продолжит
+   ```
+   В Telegram сразу придёт «🔎 Ищу свободный Oracle A1…», а при успехе — «✅ Нашёл!» с IP.
+   Войти на новый сервер: `ssh -i ~/ai-studio/var/oci/a1_ssh ubuntu@IP` (ключ лежит на сервере Wayne).
+
 ## 3. Сервер
 
 ```bash
