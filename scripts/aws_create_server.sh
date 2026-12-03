@@ -5,6 +5,7 @@
 # The argument is the public key from the old server (cat ~/.ssh/aws_wayne.pub). The new server installs
 # swap, Docker and the code by itself (scripts/bootstrap_server.sh) in the first ~5 minutes.
 set -euo pipefail
+# A new free-plan account may be locked to the region it opened in (e.g. ap-southeast-2): then pass REGION=that.
 PUBKEY="${1:?usage: aws_create_server.sh \"ssh-ed25519 AAAA...\"}"
 TYPE="${TYPE:-c7i-flex.large}"
 # CloudShell sets the region of the console page (it may be Sydney); Wayne lives in Frankfurt unless REGION is given.
@@ -50,5 +51,5 @@ ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --key-name 
 aws ec2 wait instance-running --instance-ids "$ID"
 IP=$(aws ec2 describe-instances --instance-ids "$ID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
 echo
-echo "✅ Сервер создан во Франкфурте: $ID, IP: $IP"
+echo "✅ Сервер создан ($AWS_DEFAULT_REGION): $ID, IP: $IP"
 echo "Через ~5 минут на нём будут Docker и код (лог: /var/log/wayne-bootstrap.log)."
