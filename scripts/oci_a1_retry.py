@@ -91,19 +91,31 @@ def outcome(status: int, message: str) -> str:
     return "fatal"
 
 
-def hunt_round(launch, ads: list[str], sizes: list[tuple[float, float]], on_error) -> tuple | None:
+PAUSE_S = 8          # between launch requests: Oracle throttles bursts (429 TooManyRequests)
+THROTTLE_WAIT_S = 60
+THROTTLE_RETRIES = 3
+
+
+def hunt_round(launch, ads: list[str], sizes: list[tuple[float, float]], on_error, sleep=time.sleep) -> tuple | None:
     """One pass over the zones; in each zone the sizes biggest first. launch(ad, ocpus, mem) returns the instance
-    or raises; on_error(exc) returns outcome(). Returns (instance, ocpus, mem, ad) or None. Raises on fatal."""
+    or raises; on_error(exc) returns outcome(). A throttled request waits and is tried again (the same size is not
+    skipped). Returns (instance, ocpus, mem, ad) or None. Raises on fatal."""
+    first = True
     for ad in ads:
         for ocpus, mem in sizes:
-            try:
-                return launch(ad, ocpus, mem), ocpus, mem, ad
-            except Exception as e:  # noqa: BLE001 — classified below
-                kind = on_error(e, ad, ocpus, mem)
-                if kind == "fatal":
-                    raise
-                if kind == "throttled":
-                    time.sleep(60)
+            for _ in range(THROTTLE_RETRIES + 1):
+                if not first:
+                    sleep(PAUSE_S)
+                first = False
+                try:
+                    return launch(ad, ocpus, mem), ocpus, mem, ad
+                except Exception as e:  # noqa: BLE001 — classified below
+                    kind = on_error(e, ad, ocpus, mem)
+                    if kind == "fatal":
+                        raise
+                    if kind != "throttled":
+                        break
+                    sleep(THROTTLE_WAIT_S)
     return None
 
 

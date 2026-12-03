@@ -33,11 +33,25 @@ def test_round_takes_the_biggest_free_size_in_any_zone():
             return f"inst-{ad}-{ocpus}"
         raise Err(500, "Out of host capacity.")
     got = hunter.hunt_round(launch, ["AD-1", "AD-2", "AD-3"], hunter.ladder(4, 24),
-                            lambda e, *a: hunter.outcome(e.status, e.message))
+                            lambda e, *a: hunter.outcome(e.status, e.message), sleep=lambda s: None)
     assert got == ("inst-AD-2-2", 2, 12, "AD-2")
     assert tried[:4] == [("AD-1", 4), ("AD-1", 3), ("AD-1", 2), ("AD-1", 1)] and tried[-1] == ("AD-2", 2)
     assert hunter.hunt_round(lambda *a: (_ for _ in ()).throw(Err(500, "capacity")), ["AD-1"], [(1, 6)],
-                             lambda e, *a: "capacity") is None
+                             lambda e, *a: "capacity", sleep=lambda s: None) is None
     with pytest.raises(Err):  # a real error (bad key, limits) stops the hunt instead of looping forever
         hunter.hunt_round(lambda *a: (_ for _ in ()).throw(Err(401, "NotAuthenticated")), ["AD-1"], [(1, 6)],
                           lambda e, *a: hunter.outcome(e.status, e.message))
+
+
+def test_throttled_request_is_retried_not_skipped():
+    calls, slept = [], []
+
+    def launch(ad, ocpus, mem):
+        calls.append(ocpus)
+        if len(calls) == 1:
+            raise Err(429, "TooManyRequests")
+        return "inst"
+    got = hunter.hunt_round(launch, ["AD-1"], hunter.ladder(4, 24), lambda e, *a: hunter.outcome(e.status, e.message),
+                            sleep=slept.append)
+    assert got[1] == 4 and calls == [4, 4]  # the biggest size was asked again after the pause, not skipped
+    assert hunter.THROTTLE_WAIT_S in slept and hunter.PAUSE_S in slept
