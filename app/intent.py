@@ -20,23 +20,29 @@ CODE_THING = r"(программ|скрипт|script|бот[а-яa-z]*\b|пар�
 CODE_DO = (r"(запусти|протестируй|оттестируй|отладь|исправь ошибк|почини код|почини скрипт|напиши тест|"
            r"run the|debug|write tests)")
 GAME = r"(игр[уыа]|игру|игра\b|game)"
+UNITY = r"(юнити|unity)"
+BLENDER = r"(блендер|blender|3d[- ]?модел|3д[- ]?модел|трёхмерн|трехмерн)"
+IMAGE_APP = r"(фотошоп|photoshop|gimp|гимп)"
 VIDEO = r"(ролик|видео|video|клип|шортс|shorts|reels)"
 WEB = (r"(найди|поищи|загугли|узнай в интернете|посмотри в интернете|открой сайт|зайди на|проверь сайт|"
        r"search|browse|google)")
 EDIT = r"(улучши|доработ|исправ|почини|добавь|измени|переделай|обнови|improve|fix|add|change|update)"
 MY_THING = r"(мо[юйеия]|в )\s*(игр|проект|сайт|приложени)"
-ACTION_HINT = re.compile(rf"{CREATE}|{EDIT}|{WEB}|смонтир|озвуч", re.I)
+ACTION_HINT = re.compile(rf"{CREATE}|{EDIT}|{WEB}|смонтир|озвуч|юнити|unity|блендер|blender|фотошоп|photoshop",
+                         re.I)
 
 ROUTER_PROMPT = (
     "Определи, что хочет пользователь. Варианты: "
     "chat — вопрос, совет, объяснение, короткий текст или код в ответе; "
     "deep — создать новую игру (большой проект по этапам с плейтестом); "
+    "unity — игра именно на Unity; blender — 3D-модель, сцена или рендер в Blender; "
+    "image — обработать или нарисовать картинку в Photoshop/GIMP; "
     "project — создать новый сайт, приложение или программу из нескольких файлов; "
     "project_edit — изменить/улучшить уже существующий проект пользователя; "
     "video — сделать ролик/видео; "
     "code — написать, запустить, протестировать или отладить программу, скрипт, бота, API (код надо запускать); "
     "web — найти что-то в интернете или выполнить действия на сайте. "
-    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|project|project_edit|video|web|code","project":"название проекта или null"}'
+    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|project|project_edit|video|web|code","project":"название проекта или null"}'
 )
 
 
@@ -48,6 +54,12 @@ def quick_intent(text: str) -> str | None:
         return "video"
     if re.search(CODE_DO, t) or (re.search(CREATE, t) and re.search(CODE_THING, t)):
         return "code"
+    if re.search(UNITY, t) and (re.search(CREATE, t) or re.search(GAME, t)):
+        return "unity"
+    if re.search(BLENDER, t):
+        return "blender"
+    if re.search(IMAGE_APP, t):
+        return "image"
     if re.search(CREATE, t) and re.search(GAME, t):
         return "deep"
     if re.search(CREATE, t) and re.search(THING, t):
@@ -71,7 +83,7 @@ def parse_route(raw: str) -> dict[str, Any]:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
         return {"kind": "chat", "project": None}
-    kind = data.get("kind") if data.get("kind") in {"chat", "deep", "project", "project_edit", "video", "web", "code"} else "chat"
+    kind = data.get("kind") if data.get("kind") in {"chat", "deep", "unity", "blender", "image", "project", "project_edit", "video", "web", "code"} else "chat"
     project = data.get("project")
     return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None}
 

@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 
 KIND_RU = {"chat": "вопрос", "plan": "план", "step": "шаг плана", "synthesize": "итог плана",
            "project": "проект", "deep": "глубокий проект", "project_edit": "правка проекта", "video": "ролик", "web": "браузер",
-           "code": "программист", "remote": "задача на Windows-машине"}
+           "code": "программист", "remote": "команда на Windows-машине",
+           "unity": "игра в Unity", "blender": "Blender", "image": "картинка в Photoshop/GIMP"}
 STATUS_RU = {"pending": "в очереди", "running": "выполняется", "waiting": "ждёт", "paused": "на паузе",
              "completed": "готово", "failed": "ошибка", "cancelled": "отменена"}
 ACTIVE = ["running", "waiting", "pending", "paused"]

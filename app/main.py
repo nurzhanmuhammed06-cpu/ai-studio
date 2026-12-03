@@ -71,6 +71,20 @@ async def mode_watch(s, bot: Bot, interval_s: float = 60) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def vm_watch(s, bot: Bot, interval_s: float = 300) -> None:
+    """Every 5 min: switch the Azure VM off when Wayne switched it on and remote work has stopped."""
+    from .remote import idle_vm_check
+    owner = s.settings.owner_telegram_ids[0]
+    while True:
+        try:
+            msg = await idle_vm_check(s)
+            if msg:
+                await bot.send_message(owner, msg, parse_mode=None)
+        except Exception:  # noqa: BLE001
+            log.exception("vm idle check failed")
+        await asyncio.sleep(interval_s)
+
+
 async def run() -> None:
     settings = get_settings()
     setup_logging(settings.log_level, settings.secret_values())
@@ -88,7 +102,11 @@ async def run() -> None:
     dp = build_dispatcher(s)
 
     s.executor.start()
-    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot))
+    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot))
+    api = None
+    if settings.worker_token:
+        from .worker_api import serve
+        api = await serve(s.workers, settings.worker_token, settings.worker_api_port, on_change=s.executor.wake)
     try:
         try:
             await set_commands(bot)
@@ -103,6 +121,8 @@ async def run() -> None:
         bg.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await bg
+        if api is not None:
+            await api.cleanup()
         await s.executor.stop()
         await s.router.aclose()
         if s.vm is not None:

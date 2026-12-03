@@ -22,6 +22,8 @@ from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
 from .tasks import TaskEngine
+from .remote import RemoteRunner
+from .workers import WorkerHub
 
 
 @dataclass
@@ -44,6 +46,8 @@ class Services:
     codex: CodexAgent | None = None
     claude_agent: ClaudeCodeAgent | None = None
     antigravity: AntigravityAgent | None = None
+    workers: WorkerHub | None = None
+    remote: RemoteRunner | None = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -69,9 +73,12 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
                       agents=[antigravity, codex, claude_agent])  # Google plan first, Claude kept in reserve
     deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
+    vm = AzureVM.from_settings(settings)
+    hub = WorkerHub(db, settings.data_dir / "workers")
+    remote = RemoteRunner(manager, tasks, hub, vm, settings.data_dir / "projects")
     executor = Executor(
         tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
-                          **deep.handlers},
+                          **deep.handlers, **remote.handlers},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
@@ -82,8 +89,8 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     deep.notify = _web_notify
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
-                    vm=AzureVM.from_settings(settings), projects=projects, videos=videos,
-                    codex=codex, claude_agent=claude_agent, antigravity=antigravity)
+                    vm=vm, projects=projects, videos=videos,
+                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, workers=hub, remote=remote)
     from .dispatch import start_work
     from .awareness import system_state
     manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)

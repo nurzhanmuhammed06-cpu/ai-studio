@@ -21,7 +21,11 @@ services:
       - ./data:/srv/data:ro
       - ./var/claude:/home/studio/.claude
       - ./var/codex:/home/studio/.codex
-    mem_limit: 1g
+    # Worker API for the Windows VM (only when WORKER_TOKEN is set). Reach it over Tailscale; keep the cloud
+    # firewall closed for this port. Set WORKER_API_BIND to the server's Tailscale IP to listen only there.
+    ports:
+      - "${WORKER_API_BIND:-0.0.0.0}:8787:8787"
+    mem_limit: ${STUDIO_MEM_LIMIT:-1g}
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }

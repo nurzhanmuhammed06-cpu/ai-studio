@@ -1,0 +1,256 @@
+"""Remote workers (R4): leases, the Worker API with the real agent, Unity/Blender flows, VM auto start/stop."""
+import asyncio
+import json
+import socket
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from app import approvals
+from app.intent import quick_intent
+from app.remote import IDLE_STOP_S, idle_vm_check, parse_script, parse_unity_files
+from app.workers import MAX_JOB_ATTEMPTS, WorkerHub
+
+from .conftest import OWNER, FakeLLM, spec
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "worker"))
+import agent as worker_agent  # noqa: E402
+
+
+def test_hub_lease_expiry_and_idempotency(db, tmp_path):
+    hub = WorkerHub(db, tmp_path, lease_s=10)
+    j1 = hub.enqueue(None, "unity", {"a": 1}, "k1", now=100)
+    assert hub.enqueue(None, "unity", {"a": 2}, "k1", now=101) == j1  # same key → same job
+    assert hub.lease("w", ["shell"], now=102) is None                 # cannot do unity
+    job = hub.lease("w", ["unity"], now=102)
+    assert job["id"] == j1 and job["payload"] == {"a": 1}
+    assert hub.lease("w2", ["unity"], now=103) is None                # already leased
+    assert hub.progress(j1, "w", "half", now=108)                     # extends to 118
+    assert hub.lease("w2", ["unity"], now=115) is None
+    job = hub.lease("w2", ["unity"], now=120)                          # w went silent → re-leased
+    assert job and hub.get(j1)["worker"] == "w2"
+    assert not hub.progress(j1, "w", "late", now=121)                 # the old worker is told to stop
+    for t in range(MAX_JOB_ATTEMPTS - 2):
+        hub.lease("w3", ["unity"], now=200 + 100 * t)
+    hub.expire_leases(now=10_000)
+    assert hub.get(j1)["status"] == "failed" and "пропал" in hub.get(j1)["error"]
+
+
+def test_hub_skips_cancelled_tasks_and_complete_is_idempotent(make_services):
+    s, _ = make_services([spec("p", "p")])
+    hub = s.workers
+    tid = s.tasks.create("x", kind="remote")
+    jid = hub.enqueue(tid, "shell", {"cmd": "echo"}, "shell:x")
+    s.tasks.cancel(tid)
+    assert hub.lease("w", ["shell"]) is None
+    tid2 = s.tasks.create("y", kind="remote")
+    jid2 = hub.enqueue(tid2, "shell", {"cmd": "echo"}, "shell:y")
+    assert hub.lease("w", ["shell"])["id"] == jid2
+    assert hub.save_file(jid2, "w", "../evil", b"x") is None
+    assert hub.save_file(jid2, "w", "out.txt", b"hi")
+    assert hub.complete(jid2, "w", True, {"exit_code": 0})
+    assert hub.complete(jid2, "w", False, {}, "again")                # repeated report: no change
+    j = hub.get(jid2)
+    assert j["status"] == "done" and j["files"] == ["out.txt"]
+    assert hub.get(jid)["status"] == "queued"
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.mark.asyncio
+async def test_api_with_real_agent_runs_win_command(make_services, tmp_path):
+    from app.worker_api import serve
+    s, _ = make_services([spec("p", "p")])
+    s.executor.min_defer_s = 0.2
+    port = _free_port()
+    runner = await serve(s.workers, "tok-123", port, on_change=s.executor.wake)
+    env = tmp_path / "w.env"
+    env.write_text(f"CORE_URL=http://127.0.0.1:{port}\nWORKER_TOKEN=tok-123\nWORKER_NAME=test-box\n"
+                   f"WORK_DIR={tmp_path / 'work'}\n")
+    proc = await asyncio.create_subprocess_exec(sys.executable, str(ROOT / "worker/agent.py"), "--env", str(env),
+                                                "--once", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    s.executor.start()
+    try:
+        for _ in range(100):
+            if s.workers.online("shell"):
+                break
+            await asyncio.sleep(0.1)
+        assert s.workers.list()[0]["name"] == "test-box"
+        tid = s.tasks.create("echo hello-from-worker", kind="remote", chat_id=OWNER)
+        s.executor.wake()
+        for _ in range(300):
+            t = s.tasks.get(tid)
+            if t["status"] in ("completed", "failed"):
+                break
+            await asyncio.sleep(0.1)
+        assert t["status"] == "completed", t["error"]
+        assert "hello-from-worker" in t["result"] and "код выхода 0" in t["result"]
+        await asyncio.wait_for(proc.wait(), 20)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        await s.executor.stop()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_api_rejects_bad_token(make_services):
+    import httpx
+    from app.worker_api import serve
+    s, _ = make_services([spec("p", "p")])
+    port = _free_port()
+    runner = await serve(s.workers, "right", port)
+    try:
+        async with httpx.AsyncClient() as c:
+            r = await c.post(f"http://127.0.0.1:{port}/worker/lease", json={"name": "w", "capabilities": ["shell"]},
+                             headers={"Authorization": "Bearer wrong"})
+            assert r.status_code == 401
+            assert (await c.get(f"http://127.0.0.1:{port}/health")).text == "ok"
+    finally:
+        await runner.cleanup()
+
+
+GAME = {"name": "Ball Run", "title": "Шар", "about": "Катим шар", "controls": "стрелки",
+        "files": {"Assets/Scripts/Game.cs": "class Game {}", "../evil.cs": "x", "Assets/readme.txt": "no"}}
+
+
+def test_parsers():
+    g = parse_unity_files(json.dumps(GAME))
+    assert g["name"] == "BallRun" and list(g["files"]) == ["Assets/Scripts/Game.cs"]
+    with pytest.raises(ValueError):
+        parse_unity_files('{"files": {"evil.cs": "x"}}')
+    assert parse_script('```json\n{"title":"t","script":"import bpy\\nprint(1) # long enough"}\n```')["title"] == "t"
+    assert quick_intent("сделай игру в юнити про шарик") == "unity"
+    assert quick_intent("сделай 3d модель машины в блендере") == "blender"
+    assert quick_intent("нарисуй в фотошопе постер") == "image"
+    assert quick_intent("сделай игру змейка") == "deep"
+
+
+def test_agent_helpers():
+    log = ("Assets/Scripts/Game.cs(3,5): error CS0103: The name 'foo' does not exist\n"
+           "Scripts have compiler errors.\nsomething else\n")
+    errs = worker_agent.unity_errors(log)
+    assert len(errs) == 2 and "CS0103" in errs[0]
+    assert worker_agent.safe_rel("Assets/A.cs", "Assets/") == "Assets/A.cs"
+    assert worker_agent.safe_rel("Assets/../x.cs", "Assets/") is None
+    assert worker_agent.safe_rel("C:/x.cs") is None
+
+
+class FakeVM:
+    name = "vm1"
+    ip = ""
+
+    def __init__(self):
+        self.calls = []
+
+    async def start(self):
+        self.calls.append("start")
+
+    async def stop(self):
+        self.calls.append("stop")
+
+
+@pytest.mark.asyncio
+async def test_unity_game_vm_autostart_fix_round_and_autostop(make_services, tmp_path):
+    def responder(messages):
+        system = messages[0]["content"]
+        if "Сборка игры не прошла" in system:
+            assert "CS0103" in messages[-1]["content"]
+            return json.dumps({"files": {"Assets/Scripts/Game.cs": "class Game { /* fixed */ }"}})
+        if "Unity-разработчик" in system:
+            return json.dumps(GAME, ensure_ascii=False)
+        return "ok"
+
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing"))],
+                         FakeLLM(responder=responder))
+    vm = FakeVM()
+    s.vm = s.remote.vm = vm
+    s.executor.min_defer_s = 0.1
+    tid = s.tasks.create("сделай игру в юнити", kind="unity", chat_id=OWNER)
+    s.executor.start()
+
+    async def wait(pred, n=300):
+        for _ in range(n):
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "waiting")
+        assert "Шар" in s.tasks.get(tid)["checkpoint"]["approval"]["question"]
+        approvals.decide(s.tasks, tid, "unity", True)
+        s.executor.wake()
+        assert await wait(lambda: "start" in vm.calls)                   # no worker → VM switched on
+        assert s.db.get_setting("vm_auto_started_at")
+        hub = s.workers
+        hub.heartbeat("azure-win", ["shell", "unity"])                   # the worker comes up
+        s.executor.wake()
+        assert await wait(lambda: bool(hub.active()))
+        job = hub.lease("azure-win", ["unity"])
+        assert job["payload"]["files"] == {"Assets/Scripts/Game.cs": "class Game {}"}
+        hub.complete(job["id"], "azure-win", True, {"built": False, "errors": ["Game.cs(1,1): error CS0103: x"]})
+        s.executor.wake()
+        assert await wait(lambda: bool(hub.active()))                    # round 2 queued with the fix
+        job2 = hub.lease("azure-win", ["unity"])
+        assert "fixed" in job2["payload"]["files"]["Assets/Scripts/Game.cs"]
+        z = tmp_path / "b.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("BallRun/BallRun.exe", "MZ")
+        hub.save_file(job2["id"], "azure-win", "build.zip", z.read_bytes())
+        hub.save_file(job2["id"], "azure-win", "shot.png", b"\x89PNG")
+        hub.complete(job2["id"], "azure-win", True, {"built": True, "exe": "BallRun/BallRun.exe"})
+        s.executor.wake()
+        assert await wait(lambda: s.tasks.get(tid)["status"] in ("completed", "failed"))
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "Шар" in t["result"] and "BallRun/BallRun.exe" in t["result"] and "сборок: 2" in t["result"]
+    assert Path(t["checkpoint"]["zip"]).exists() and Path(t["checkpoint"]["screenshot"]).exists()
+    # nothing more to do → after the idle time Wayne switches the VM off, once
+    assert await idle_vm_check(s, now=time.time() + 60) is None
+    msg = await idle_vm_check(s, now=time.time() + IDLE_STOP_S + 5)
+    assert msg and "выключил" in msg and vm.calls == ["start", "stop"]
+    assert await idle_vm_check(s, now=time.time() + 2 * IDLE_STOP_S) is None
+
+
+@pytest.mark.asyncio
+async def test_without_vm_or_worker_the_owner_gets_instructions(make_services):
+    s, _ = make_services([spec("p", "p")])
+    tid = s.tasks.create("Get-Date", kind="remote", chat_id=OWNER)
+    s.executor.start()
+    try:
+        await s.executor.run_until_idle(5)
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "failed" and "docs/09-worker.md" in t["error"]
+
+
+@pytest.mark.asyncio
+async def test_blender_script_prefers_photoshop_only_when_present(make_services):
+    def responder(messages):
+        return json.dumps({"title": "Домик", "about": "низкополигональный", "script": "import bpy  # build scene here"})
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing"))],
+                         FakeLLM(responder=responder))
+    s.workers.heartbeat("azure-win", ["shell", "blender", "gimp"])
+    img = s.tasks.create("нарисуй постер", kind="image", chat_id=OWNER)
+    bl = s.tasks.create("домик", kind="blender", chat_id=OWNER)
+    s.executor.start()
+    try:
+        await s.executor.run_until_idle(10)
+    finally:
+        await s.executor.stop()
+    assert s.tasks.get(img)["checkpoint"]["app"] == "gimp"
+    assert s.tasks.get(bl)["checkpoint"]["app"] == "blender"
+    assert "Blender: Домик" in s.tasks.get(bl)["checkpoint"]["approval"]["question"]

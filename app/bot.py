@@ -57,7 +57,9 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
-<b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
+<b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (Wayne и сам включает её под задачу и выключает после)
+<b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине)
+<b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
 Приоритет можно указать в начале: <code>!p0 срочно ...</code> или <code>!p3 ...</code>
@@ -66,7 +68,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -367,6 +369,43 @@ def build_router(s: Services) -> Router:
             await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
             return
         await m.answer(start_work(s, m.chat.id, "deep", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+
+    @r.message(Command("unity", "blender", "image", "win"))
+    async def remote_work(m: Message, command: CommandObject):
+        kind = {"win": "remote"}.get(command.command, command.command)
+        text = (command.args or "").strip()
+        if not text:
+            examples = {"unity": "/unity 3D-раннер: шар катится по платформам, монеты, препятствия",
+                        "blender": "/blender низкополигональный домик у озера на закате",
+                        "image": "/image постер для игры: космос, корабль, крупный заголовок",
+                        "remote": "/win Get-ChildItem C:\\"}
+            await m.answer(f"Например: {examples[kind]}", parse_mode=None)
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        if kind == "remote":
+            tid = s.tasks.create(text, kind="remote", goal=f"PowerShell: {text[:120]}", chat_id=m.chat.id)
+            s.db.audit(f"tg:{m.from_user.id}", "remote_command", Permission.EXECUTE, str(tid), "ok")
+            s.executor.wake()
+            await m.answer(f"🕓 #{tid}: выполню на Windows-машине (если выключена — включу).", parse_mode=None)
+            return
+        await m.answer(start_work(s, m.chat.id, kind, text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+
+    @r.message(Command("workers"))
+    async def workers_cmd(m: Message):
+        ws = s.workers.list() if s.workers else []
+        jobs = s.workers.active() if s.workers else []
+        if not ws:
+            await m.answer("Рабочих пока нет. Как подключить Windows-машину: docs/09-worker.md "
+                           "(Tailscale + одна команда PowerShell).", parse_mode=None)
+            return
+        lines = [f"{'🟢' if w['online'] else '⚪'} {w['name']}: {', '.join(w['capabilities'])}" for w in ws]
+        if jobs:
+            lines.append("\nЗадания:")
+            lines += [f"• #{j['id']} ({j['capability']}, задача #{j['task_id']}): {j['status']}"
+                      + (f" — {j['progress']}" if j['progress'] else "") for j in jobs]
+        await m.answer("\n".join(lines), parse_mode=None)
 
     @r.message(Command("project"))
     async def project(m: Message, command: CommandObject):
@@ -717,7 +756,10 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
     icon = STATUS_ICON.get(task["status"], "")
     if task.get("deferred"):
         reason = (task.get("checkpoint") or {}).get("deferred_reason", "")
-        icon, body = "⏳", f"Отложено: {reason}\nЗадача сохранена и продолжится автоматически, когда появится подходящая модель."
+        if reason.startswith("🖥"):
+            icon, body = "⏳", f"{reason}\nПродолжу сам и пришлю результат."
+        else:
+            icon, body = "⏳", f"Отложено: {reason}\nЗадача сохранена и продолжится автоматически, когда появится подходящая модель."
     else:
         body = task["result"] if task["status"] == "completed" else (task["error"] or "")
     for part in chunks(f"{icon} #{task['id']}\n\n{body}"):

@@ -1,0 +1,361 @@
+"""Tasks that run on a remote worker (app/workers.py): Windows commands and Unity games.
+
+- "remote": `/win команда` — the owner's own PowerShell command on the Windows worker; the output comes back.
+- "blender": "сделай в блендере …" — the model writes a bpy script; Blender runs it in background mode on the
+  worker and returns the render, the .glb model and the .blend file;
+- "image": "обработай в фотошопе …" — an ExtendScript for Photoshop if the worker has it (it is paid), otherwise
+  a Python-Fu script for the free GIMP 3; the images come back.
+  For all three, errors from the run go back to the model for a fix, up to MAX_ROUNDS runs.
+- "unity": "сделай игру в Unity …" — the strongest model writes the C# code of a whole game (built from code
+  at runtime: no scenes or prefabs to hand-edit), the Windows worker creates the Unity project and builds a
+  Windows player; compiler errors go back to the model for a fix, up to MAX_ROUNDS builds. The result is an
+  archive with the game (.exe) and its source, plus a screenshot when the worker can take one.
+
+The VM is switched on automatically when a job needs it and no worker is online, and switched off by
+`idle_vm_check()` after IDLE_STOP_S without remote work, so the Azure credit is not burnt overnight.
+While a job runs the task re-checks it with executor.Deferred, so restarts on either side lose nothing.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+from . import approvals, critic
+from .executor import Deferred, PermanentError
+
+MAX_ROUNDS = 3              # builds per Unity game (first build + 2 fixes)
+VM_BOOT_WAIT_S = 20 * 60    # how long to wait for the worker after switching the VM on
+JOB_TIMEOUT_S = 3 * 3600
+IDLE_STOP_S = 20 * 60
+CHECK_S = 30
+VM_CAPS = {"shell", "unity", "blender", "photoshop", "gimp"}  # what the Azure Windows VM's worker can do
+
+WORKER_HELP = ("Как подключить: docs/09-worker.md (Tailscale на сервере и на Windows-машине, затем одна "
+               "команда PowerShell на машине).")
+
+UNITY_PROMPT = (
+    "Ты ведущий Unity-разработчик сильной инди-студии. Сделай по запросу НЕ примитивную, а законченную и "
+    "интересную игру на Unity 6 (C#): цель, нарастающая сложность, счёт, проигрыш/победа и рестарт, "
+    "интерфейс (OnGUI или UnityEngine.UI, созданный из кода), эффекты (частицы ParticleSystem, тряска камеры, "
+    "вспышки), звук можно синтезировать из кода (AudioClip.Create).\n"
+    "ЖЁСТКИЕ ПРАВИЛА СБОРКИ (иначе проект не соберётся):\n"
+    "- Только C#-скрипты в Assets/Scripts/. Нет сцен, префабов, материалов-файлов и внешних картинок: всё "
+    "создаётся из кода. Точка входа — статический метод с атрибутом "
+    "[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)], который строит мир: камеру, "
+    "свет, объекты (GameObject.CreatePrimitive, Mesh из кода), материалы через "
+    "new Material(Shader.Find(\"Standard\")) или Sprites/Default для 2D.\n"
+    "- Без пакетов: только UnityEngine и стандартная библиотека. Ввод — старый UnityEngine.Input "
+    "(Input.GetKey, Input.GetAxis), не Input System.\n"
+    "- Каждый класс MonoBehaviour — в файле с тем же именем. Никаких заглушек и TODO.\n"
+    'Ответь ТОЛЬКО JSON: {"name":"латиницей-без-пробелов","title":"название по-русски",'
+    '"about":"2–3 предложения: что за игра","controls":"управление",'
+    '"files":{"Assets/Scripts/Game.cs":"полный код", "...":"..."}}'
+)
+
+FIX_PROMPT = (
+    "Ты ведущий Unity-разработчик. Сборка игры не прошла. Исправь ВСЕ ошибки, сохрани задумку и работающее. "
+    "Правила те же: только C#-скрипты в Assets/Scripts/, всё создаётся из кода, без пакетов, старый Input. "
+    'Ответь ТОЛЬКО JSON: {"files":{"Assets/Scripts/....cs":"полный код файла", ...}} — все файлы проекта '
+    "целиком (файл, которого нет в ответе, будет удалён)."
+)
+
+
+SCRIPT_PROMPTS = {
+    "blender": (
+        "Ты технический художник. Напиши Python-скрипт для Blender 4 (bpy). Он запускается без экрана: "
+        "`blender -b --factory-startup -P job.py`. Построй сцену с нуля по запросу: удали стандартные объекты, "
+        "создай модели (примитивы, модификаторы, bmesh), материалы (Principled BSDF, цвета), свет и камеру. "
+        "Рендер — Cycles на CPU (device CPU, samples 48, denoise), 1280x720. Папка результатов: "
+        "out = os.environ['OUT_DIR']. Сохрани туда: render.png (bpy.ops.render.render(write_still=True)), "
+        "model.glb (bpy.ops.export_scene.gltf), scene.blend (bpy.ops.wm.save_as_mainfile). Без внешних файлов "
+        "и аддонов. "
+        'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","script":"полный код"}'),
+    "photoshop": (
+        "Ты дизайнер и автор скриптов Adobe Photoshop. Напиши ExtendScript (.jsx) для Photoshop по запросу: "
+        "создай документ (или открой файлы, если они даны), слои, текст, фигуры, эффекты. Сохрани результат "
+        "в папку \"{OUT_DIR}\" как PNG (и PSD, если уместно), затем создай пустой файл \"{DONE_FLAG}\" "
+        "(new File(...).open('w'); close()) — это знак, что работа закончена. Диалоги отключи: "
+        "app.displayDialogs = DialogModes.NO. "
+        'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","script":"полный код"}'),
+    "gimp": (
+        "Ты дизайнер и автор скриптов GIMP 3. Напиши Python-скрипт для GIMP 3 (from gi.repository import "
+        "Gimp, Gegl, Gio), он выполняется через python-fu-eval в пакетном режиме без экрана. Создай "
+        "изображение по запросу (Gimp.Image.new, слои, заливки, текст, фильтры) и сохрани PNG в папку "
+        "os.environ['OUT_DIR'] через Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, image, Gio.File.new_for_path(путь), None). "
+        'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","script":"полный код"}'),
+}
+SCRIPT_FIX = ("Скрипт не сработал. Исправь все ошибки, сохрани задумку и пути сохранения. "
+              'Ответь ТОЛЬКО JSON: {"script":"полный исправленный код"}')
+APP_RU = {"blender": "Blender", "photoshop": "Photoshop", "gimp": "GIMP"}
+
+
+def parse_script(raw: str) -> dict[str, str]:
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        raise ValueError("ответ модели не в JSON")
+    d = json.loads(m.group(0))
+    script = d.get("script")
+    if not isinstance(script, str) or len(script.strip()) < 20:
+        raise ValueError("в ответе нет скрипта")
+    return {"title": str(d.get("title") or "")[:120], "about": str(d.get("about") or "")[:600], "script": script}
+
+
+def parse_unity_files(raw: str) -> dict[str, Any]:
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        raise ValueError("ответ модели не в JSON")
+    d = json.loads(m.group(0))
+    files = {}
+    for path, code in (d.get("files") or {}).items():
+        p = str(path).replace("\\", "/").lstrip("/")
+        if not p.startswith("Assets/") or ".." in p or not p.endswith(".cs") or not isinstance(code, str):
+            continue
+        files[p] = code
+    if not files:
+        raise ValueError("в ответе нет C#-файлов в Assets/")
+    name = re.sub(r"[^A-Za-z0-9]+", "", str(d.get("name") or "")) or "WayneGame"
+    return {"name": name[:40], "title": str(d.get("title") or name)[:120], "about": str(d.get("about") or "")[:800],
+            "controls": str(d.get("controls") or "")[:300], "files": files}
+
+
+class RemoteRunner:
+    def __init__(self, manager, tasks, hub, vm, projects_dir: Path):
+        self.m = manager
+        self.tasks = tasks
+        self.hub = hub
+        self.vm = vm
+        self.base = Path(projects_dir)
+
+    @property
+    def handlers(self):
+        return {"remote": self.handle_shell, "unity": self.handle_unity, "blender": self.handle_script,
+                "image": self.handle_script}
+
+    def _known_caps(self) -> set[str]:
+        """Capabilities of every worker seen so far (online or not): what the VM can do once switched on."""
+        return {c for w in self.hub.list() for c in w["capabilities"]}
+
+    # --- waiting for a job -------------------------------------------------------------------------------
+    async def _ensure_worker(self, task: dict[str, Any], capability: str) -> None:
+        if self.hub.online(capability):
+            return
+        cp = (self.tasks.get(task["id"]) or task).get("checkpoint") or {}
+        if self.vm is None or capability not in VM_CAPS:
+            raise PermanentError(f"Нет рабочего, который умеет «{capability}», и Windows-машина не настроена. "
+                                 + WORKER_HELP)
+        started = float(cp.get("vm_started_at") or 0)
+        now = time.time()
+        if not started:
+            from .azure_vm import remember_power
+            try:
+                await self.vm.start()
+            except Exception as e:  # noqa: BLE001
+                raise Deferred(f"не удалось включить Windows-машину: {str(e)[:200]}", time.time() + 120) from e
+            remember_power(self.tasks.db, "starting")
+            self.tasks.db.set_setting("vm_auto_started_at", now)
+            self.tasks.update_checkpoint(task["id"], vm_started_at=now)
+            self.tasks.note(task["id"], "vm_start", "включаю Windows-машину для рабочего")
+            raise Deferred("🖥 включаю Windows-машину и жду, пока на ней запустится рабочий (2–5 мин)", now + 90)
+        if now - started > VM_BOOT_WAIT_S:
+            self.tasks.update_checkpoint(task["id"], vm_started_at=None)
+            raise PermanentError(f"Windows-машина включена, но рабочий не вышел на связь за "
+                                 f"{VM_BOOT_WAIT_S // 60} мин. Проверьте, что он установлен и что Tailscale "
+                                 "подключён. " + WORKER_HELP)
+        raise Deferred("🖥 жду, пока на Windows-машине запустится рабочий", now + 60)
+
+    async def _job(self, task: dict[str, Any], capability: str, payload: dict[str, Any], key: str) -> dict[str, Any]:
+        """The finished job for this key; raises Deferred while it is queued or running."""
+        job_id = self.hub.enqueue(task["id"], capability, payload, key)
+        job = self.hub.get(job_id)
+        if job["status"] in ("done", "failed", "cancelled"):
+            self.tasks.update_checkpoint(task["id"], deferred_since=None, deferrals=0, vm_started_at=None)
+            return job
+        if time.time() - job["created_at"] > JOB_TIMEOUT_S:
+            self.hub.cancel_task_jobs(task["id"])
+            raise PermanentError(f"задание на Windows-машине не закончилось за {JOB_TIMEOUT_S // 3600} ч и снято")
+        if job["status"] == "queued":
+            await self._ensure_worker(task, capability)
+            raise Deferred(f"🖥 задание #{job_id} ждёт рабочего: {job['progress'] or 'в очереди'}",
+                           time.time() + CHECK_S)
+        raise Deferred(f"🖥 {job['worker']} работает: {job['progress'] or 'начал'}", time.time() + CHECK_S)
+
+    # --- /win -------------------------------------------------------------------------------------------
+    async def handle_shell(self, task: dict[str, Any]) -> str:
+        cmd = task["request"].strip()
+        job = await self._job(task, "shell", {"cmd": cmd, "timeout": 1800}, f"shell:{task['id']}")
+        r = job["result"] or {}
+        if job["status"] != "done":
+            raise PermanentError(f"🖥 {job['worker'] or 'рабочий'}: {job['error'] or 'команда не выполнена'}")
+        out = (r.get("stdout") or "").strip()
+        err = (r.get("stderr") or "").strip()
+        return (f"🖥 {job['worker']} · код выхода {r.get('exit_code')}\n\n{out[-3500:] or '(пусто)'}"
+                + (f"\n\nОшибки:\n{err[-1500:]}" if err else ""))
+
+    # --- Blender / Photoshop / GIMP -----------------------------------------------------------------------
+    async def handle_script(self, task: dict[str, Any]) -> str:
+        task = self.tasks.get(task["id"]) or task
+        tid = task["id"]
+        cp = task.get("checkpoint") or {}
+        app = cp.get("app")
+        if not app:
+            if task["kind"] == "blender":
+                app = "blender"
+            else:
+                known = self._known_caps()
+                app = "photoshop" if "photoshop" in known else "gimp"
+            cp = self.tasks.update_checkpoint(tid, app=app)
+        art = cp.get("art")
+        if not art:
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]},
+                                                         {"role": "user", "content": task["request"]}],
+                                          competency="coding", sensitive=False, max_tokens=8000)
+            try:
+                art = parse_script(raw)
+            except (ValueError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"скрипт не по формату: {e}") from e
+            cp = self.tasks.update_checkpoint(tid, art=art, round=0)
+        if not approvals.ask(self.tasks, task, "script",
+                             f"🎨 {APP_RU[app]}: {art['title']}\n{art['about']}\n\nЗапустить на Windows-машине? "
+                             "Если она выключена, включу (тратится кредит Azure) и выключу после работы."):
+            return "Хорошо, не запускаю. Напишите, что изменить."
+        while True:
+            rnd = int(cp.get("round", 0))
+            job = await self._job(task, app, {"script": art["script"], "timeout": 1800}, f"{app}:{tid}:{rnd}")
+            r = job["result"] or {}
+            if job["status"] == "done" and r.get("done"):
+                return self._finish_script(task, app, art, job)
+            if job["status"] == "cancelled":
+                raise PermanentError("задание отменено")
+            problems = r.get("errors") or [job["error"] or "скрипт ничего не сохранил"]
+            if r.get("fatal"):
+                raise PermanentError(f"{APP_RU[app]} на Windows-машине: {problems[0]}")
+            if rnd + 1 >= MAX_ROUNDS:
+                raise PermanentError(f"{APP_RU[app]}: не получилось за {MAX_ROUNDS} попытки. Ошибки:\n"
+                                     + "\n".join(f"- {p[:300]}" for p in problems[:8]))
+            user = (f"Запрос: {task['request']}\n\nОшибки:\n" + "\n".join(f"- {p}" for p in problems[:20])
+                    + f"\n\nКонец лога:\n{(r.get('log_tail') or '')[-3000:]}\n\nСкрипт:\n{art['script'][:40_000]}")
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]
+                                                          + "\n\n" + SCRIPT_FIX},
+                                                         {"role": "user", "content": user}],
+                                          competency="coding", sensitive=False, max_tokens=8000)
+            try:
+                art = {**art, "script": parse_script(raw)["script"]}
+            except (ValueError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"исправление не по формату: {e}") from e
+            cp = self.tasks.update_checkpoint(tid, art=art, round=rnd + 1)
+
+    def _finish_script(self, task: dict[str, Any], app: str, art: dict[str, str], job: dict[str, Any]) -> str:
+        tid = task["id"]
+        d = self.hub.job_dir(job["id"])
+        self.base.mkdir(parents=True, exist_ok=True)
+        zip_path = None
+        if (d / "out.zip").exists():
+            zip_path = self.base / f"{tid}-{app}.zip"
+            shutil.copyfile(d / "out.zip", zip_path)
+        preview = next((d / n for n in ("preview.png", "preview.jpg", "preview.jpeg") if (d / n).exists()), None)
+        self.tasks.update_checkpoint(tid, zip=str(zip_path) if zip_path else None,
+                                     screenshot=str(preview) if preview else None)
+        outs = (job["result"] or {}).get("outputs") or []
+        return (f"🎨 {APP_RU[app]}: {art['title']} готово.\n{art['about']}\n\nФайлы: {', '.join(outs) or '—'}"
+                + ("" if zip_path else "\n⚠️ Архив не дошёл с Windows-машины."))
+
+    # --- Unity game -------------------------------------------------------------------------------------
+    async def handle_unity(self, task: dict[str, Any]) -> str:
+        task = self.tasks.get(task["id"]) or task
+        tid = task["id"]
+        cp = task.get("checkpoint") or {}
+        game = cp.get("game")
+        if not game:
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": UNITY_PROMPT},
+                                                         {"role": "user", "content": task["request"]}],
+                                          competency="coding", sensitive=False, max_tokens=12000)
+            try:
+                game = parse_unity_files(raw)
+            except (ValueError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"модель вернула код игры не по формату: {e}") from e  # retried
+            cp = self.tasks.update_checkpoint(tid, game=game, round=0, builds=[])
+        if not approvals.ask(self.tasks, task, "unity",
+                             f"🎮 {game['title']} (Unity)\n{game['about']}\nУправление: {game['controls']}\n"
+                             f"Файлов кода: {len(game['files'])}.\n\nСобрать на Windows-машине? Если она "
+                             "выключена, я её включу (тратится кредит Azure) и выключу после работы."):
+            return "Хорошо, не собираю. Напишите, что изменить, и попросите снова."
+
+        while True:
+            rnd = int(cp.get("round", 0))
+            job = await self._job(task, "unity", {"project": game["name"], "title": game["title"],
+                                                  "files": game["files"], "target": "windows"},
+                                  f"unity:{tid}:{rnd}")
+            r = job["result"] or {}
+            ok = job["status"] == "done" and r.get("built")
+            builds = list(cp.get("builds") or []) + [{"round": rnd + 1, "ok": bool(ok), "job": job["id"],
+                                                      "errors": (r.get("errors") or [])[:10]}]
+            cp = self.tasks.update_checkpoint(tid, builds=builds)
+            if ok:
+                return self._finish(task, game, job)
+            if job["status"] == "cancelled":
+                raise PermanentError("сборка отменена")
+            problems = r.get("errors") or [job["error"] or "сборка не удалась без подробностей"]
+            if r.get("fatal"):  # licence, Unity not installed: the model cannot fix that
+                raise PermanentError(f"Unity на Windows-машине: {problems[0]}")
+            if rnd + 1 >= MAX_ROUNDS:
+                raise PermanentError(f"Игра не собралась за {MAX_ROUNDS} попытки. Последние ошибки:\n"
+                                     + "\n".join(f"- {p[:300]}" for p in problems[:8]))
+            self.tasks.note(tid, "unity_fix", f"сборка {rnd + 1}: {len(problems)} ошибок, исправляю")
+            game = await self._fix(task, game, problems, r.get("log_tail") or "")
+            cp = self.tasks.update_checkpoint(tid, game=game, round=rnd + 1)
+
+    async def _fix(self, task: dict[str, Any], game: dict[str, Any], problems: list[str], log_tail: str):
+        code = "\n\n".join(f"=== {p} ===\n{c}" for p, c in game["files"].items())
+        user = (f"Игра: {game['title']} — {game['about']}\n\nОшибки сборки Unity:\n"
+                + "\n".join(f"- {p}" for p in problems[:30]) + f"\n\nКонец лога Unity:\n{log_tail[-3000:]}"
+                + f"\n\nТекущий код:\n{code[:60_000]}")
+        raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": FIX_PROMPT},
+                                                     {"role": "user", "content": user}],
+                                      competency="coding", sensitive=False, max_tokens=12000)
+        try:
+            fixed = parse_unity_files(raw)
+        except (ValueError, json.JSONDecodeError) as e:
+            raise RuntimeError(f"исправление не по формату: {e}") from e
+        return {**game, "files": fixed["files"]}
+
+    def _finish(self, task: dict[str, Any], game: dict[str, Any], job: dict[str, Any]) -> str:
+        tid = task["id"]
+        d = self.hub.job_dir(job["id"])
+        self.base.mkdir(parents=True, exist_ok=True)
+        zip_path = None
+        if (d / "build.zip").exists():
+            zip_path = self.base / f"{tid}-{game['name']}.zip"
+            shutil.copyfile(d / "build.zip", zip_path)
+        shot = d / "shot.png"
+        self.tasks.update_checkpoint(tid, zip=str(zip_path) if zip_path else None,
+                                     screenshot=str(shot) if shot.exists() else None)
+        r = job["result"] or {}
+        builds = len(((self.tasks.get(tid) or {}).get("checkpoint") or {}).get("builds") or []) or 1
+        return (f"🎮 {game['title']} собрана в Unity (сборок: {builds}).\n"
+                f"{game['about']}\nУправление: {game['controls']}\n\n"
+                f"Запуск: распакуйте архив и откройте {r.get('exe') or game['name'] + '.exe'} (Windows). "
+                "Исходный код — в папке source архива."
+                + ("" if zip_path else "\n⚠️ Архив со сборкой не дошёл с Windows-машины."))
+
+
+async def idle_vm_check(s, now: float | None = None) -> str | None:
+    """Switch the VM off when Wayne switched it on and no remote job has run for IDLE_STOP_S."""
+    now = now or time.time()
+    started = float(s.db.get_setting("vm_auto_started_at", 0) or 0)
+    hub = getattr(s, "workers", None)
+    if not started or s.vm is None or hub is None:
+        return None
+    if hub.active():
+        return None
+    if now - max(started, hub.last_activity()) < IDLE_STOP_S:
+        return None
+    from .azure_vm import remember_power
+    await s.vm.stop()
+    remember_power(s.db, "deallocating")
+    s.db.set_setting("vm_auto_started_at", 0)
+    s.db.audit("core", "azure_vm_auto_stop", "execute", s.vm.name, "ok")
+    return f"⏹ Windows-машина простаивала {IDLE_STOP_S // 60} мин после работы — выключил, кредит Azure не тратится."
