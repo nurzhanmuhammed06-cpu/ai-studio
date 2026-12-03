@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/cla
 `IP` — Public IPv4 нового сервера из консоли AWS.
 ```bash
 cd ~/ai-studio && sudo docker compose stop studio sandbox
-sudo tar czf - .env var --exclude=var/oci | ssh -i ~/.ssh/aws_wayne -o StrictHostKeyChecking=accept-new ubuntu@IP 'cd ~/ai-studio && sudo tar xzf -'
+sudo tar czf - --exclude=var/oci .env var | ssh -i ~/.ssh/aws_wayne -o StrictHostKeyChecking=accept-new ubuntu@IP 'cd ~/ai-studio && sudo tar xzf -'
 ```
 Бот на Oracle остановлен (два бота с одним токеном мешают друг другу). Охотник `a1hunter` на Oracle продолжает работать.
 
