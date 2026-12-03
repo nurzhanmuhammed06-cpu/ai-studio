@@ -88,6 +88,14 @@ COMMANDS = [  # shown in the command palette of the web app
 ]
 
 
+def all_commands() -> list[tuple[str, str]]:
+    """The palette: the web app's own list first, then every other command of the Telegram bot (they all work
+    in the web chat too — /status, /tasks, /bugs, /gpu …)."""
+    from .bot import BOT_COMMANDS
+    seen = {c for c, _ in COMMANDS}
+    return COMMANDS + [(c, d) for c, d in BOT_COMMANDS if c not in seen and c != "start"]
+
+
 def is_web_chat(chat_id: int | None) -> bool:
     return bool(chat_id) and chat_id <= WEB_CHAT_BASE
 
@@ -338,7 +346,7 @@ class WebApp:
 
     # ---- conversations ----
     async def me(self, _request: web.Request):
-        return web.json_response({"ok": True, "name": "Bruce", "commands": COMMANDS})
+        return web.json_response({"ok": True, "name": "Bruce", "commands": all_commands()})
 
     async def convs(self, _request: web.Request):
         rows = self.db.all("SELECT c.*, (SELECT text FROM web_messages m WHERE m.conv_id=c.id ORDER BY id DESC "
@@ -1062,6 +1070,10 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
             for n in names:
                 s.workers.set_policy(n, rest)
         return (f"💻 Ноутбук: {rest or ', '.join(f'{n}: {s.workers.policy(n)}' for n in names)}", None)
+    if word == "workers" and rest.split()[:1] == ["add"]:
+        from . import enroll
+        s.db.audit(actor, "worker_enroll", "ADMIN", rest, "issued")
+        return enroll.command(s, rest), None
     if word in ("agents", "агенты"):
         return agents_command(s, rest, actor), None
     if word in ("claude", "agy", "gpt", "copilot"):

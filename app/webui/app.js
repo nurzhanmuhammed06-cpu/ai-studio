@@ -221,6 +221,8 @@ input.addEventListener("keydown", (e) => {
   if (!pal.classList.contains("hidden")) {
     const items = $$("div", pal);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); S.palIdx = (S.palIdx + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; items.forEach((d, i) => d.classList.toggle("sel", i === S.palIdx)); return; }
+    // a command typed in full + Enter: send it (do not just pick it again)
+    if (e.key === "Enter" && !e.shiftKey && S.commands.some(([c]) => "/" + c === input.value.trim().toLowerCase())) { pal.classList.add("hidden"); e.preventDefault(); send(); return; }
     if ((e.key === "Enter" || e.key === "Tab") && items[S.palIdx]) { e.preventDefault(); pickCommand(items[S.palIdx].dataset.cmd); return; }
     if (e.key === "Escape") { pal.classList.add("hidden"); return; }
   }

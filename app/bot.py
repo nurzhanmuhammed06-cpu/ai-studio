@@ -417,12 +417,17 @@ def build_router(s: Services) -> Router:
         await m.answer(start_work(s, m.chat.id, kind, text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
 
     @r.message(Command("workers"))
-    async def workers_cmd(m: Message):
+    async def workers_cmd(m: Message, command: CommandObject):
+        if (command.args or "").split()[:1] == ["add"]:
+            from . import enroll
+            s.db.audit(f"tg:{m.from_user.id}", "worker_enroll", Permission.ADMIN, command.args, "issued")
+            await m.answer(enroll.command(s, command.args or ""), parse_mode=None)
+            return
         ws = s.workers.list() if s.workers else []
         jobs = s.workers.active() if s.workers else []
         if not ws:
-            await m.answer("Рабочих пока нет. Как подключить Windows-машину: docs/09-worker.md "
-                           "(Tailscale + одна команда PowerShell).", parse_mode=None)
+            await m.answer("Рабочих пока нет. Подключить Windows-машину: /workers add имя — пришлю одну строку "
+                           "для PowerShell на ней.", parse_mode=None)
             return
         pol = {"on": "можно всегда", "ask": "спрашиваю перед задачей", "off": "не использую"}
         lines = [f"{'🟢' if w['online'] else '⚪'} {w['name']}: {', '.join(w['capabilities']) or '—'}"

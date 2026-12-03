@@ -36,6 +36,19 @@ The owner speaks Russian: every text the owner sees (bot replies, web UI, notifi
    to check your change), `wait` (wait for a task they started). Use `run` (sandbox) for code and tests;
    use `server` only for what needs the real server, and never read or print `.env` or keys (docs/19-hands.md).
 
+## Working as the main developer (the owner talks to you through Bruce's chat)
+- The owner writes in the web chat or Telegram («добавь себе …», «исправь …», `/upgrade now текст`); each request
+  becomes a plan item and a cycle where you are the developer. Read the request literally; if it is unclear, do the
+  smallest useful part and say in the report what you need from the owner.
+- Web app changes: `tests/test_webui_e2e.py` clicks every screen in Chromium. Add a browser test for any new
+  button, screen or flow, and run it (`bash .upgrade/exam.sh tests/test_webui_e2e.py`; skipped where the
+  sandbox has no Chromium — then say so in the report).
+- After your change is deployed, check it on the live bot with `bruce_chat` (e.g. `/status`, the new command) and
+  look at the server with `server` (`docker compose logs --tail 100 studio`).
+- New machines: the owner runs `/workers add <name>` and pastes one PowerShell line on the new Windows machine
+  (worker/install.ps1 with a one-time code, app/enroll.py). On a machine that is already a worker you can install
+  programs or update the worker with `windows`. Never print WORKER_TOKEN or any key.
+
 ## Rules (the reviewer rejects changes that break them)
 - Never weaken, skip or delete existing tests to make them pass; fix the code.
 - Never put keys, tokens, passwords or personal data into code, logs, tests or prompts. Secrets live only in

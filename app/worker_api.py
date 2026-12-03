@@ -35,8 +35,8 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
 
     @web.middleware
     async def auth(request: web.Request, handler):
-        if not request.path.startswith("/worker/"):
-            return await handler(request)
+        if not request.path.startswith("/worker/") or request.path == "/worker/enroll":
+            return await handler(request)  # enroll: a one-time code from /workers add stands in for the token
         if not token:
             return web.json_response({"error": "worker api off"}, status=404)
         given = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
@@ -109,6 +109,19 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
         changed()
         return web.json_response({"ok": ok})
 
+    async def enroll_(request: web.Request):
+        from . import enroll
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001
+            data = {}
+        hit = enroll.redeem(hub.db, str(data.get("code") or "")) if token else None
+        if not hit:
+            log.warning("worker api: bad enroll code from %s", request.remote)
+            return web.json_response({"error": "код неверный или истёк — /workers add ещё раз"}, status=403)
+        changed()
+        return web.json_response({"token": token, "name": hit["name"]})
+
     async def health(_request: web.Request):
         return web.Response(text="ok")
 
@@ -120,7 +133,8 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
     app.add_routes([web.post("/worker/heartbeat", heartbeat), web.post("/worker/lease", lease),
                     web.post("/worker/progress", progress), web.put("/worker/file/{job_id}/{filename}", upload),
                     web.get("/worker/input/{job_id}/{filename}", download),
-                    web.post("/worker/complete", complete), web.get("/health", health)])
+                    web.post("/worker/complete", complete), web.post("/worker/enroll", enroll_),
+                    web.get("/health", health)])
     return app
 
 

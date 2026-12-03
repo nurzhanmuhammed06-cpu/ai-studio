@@ -25,6 +25,9 @@ cd ~/ai-studio && echo "WORKER_TOKEN=$(openssl rand -hex 24)" | sudo tee -a .env
 cd ~/ai-studio && echo "powershell -ExecutionPolicy Bypass -File \$env:TEMP\wayne.ps1 -Core http://$(tailscale ip -4):8787 -Token $(sudo grep -oP '^WORKER_TOKEN=\K.*' .env)"
 ```
 
+## Проще всего: /workers add
+Напишите Bruce `/workers add имя` (в Telegram или веб-чате). Он пришлёт одну строку для PowerShell (от администратора) на новой машине, с одноразовым кодом: код действует 1 час и только один раз. Токен воркера в чат не попадает. Шаг 1 (Tailscale и WORKER_TOKEN на сервере) нужен один раз.
+
 ## 2. Windows-машина (через RDP, PowerShell от администратора)
 ```powershell
 irm https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/worker/install.ps1 -OutFile $env:TEMP\wayne.ps1

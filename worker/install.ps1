@@ -4,9 +4,11 @@
 # Run in PowerShell as Administrator on the VM (the server prints the exact line: see docs/09-worker.md):
 #   irm https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/worker/install.ps1 -OutFile $env:TEMP\wayne.ps1
 # powershell -ExecutionPolicy Bypass -File $env:TEMP\wayne.ps1 -Core http://100.x.y.z:8787 -Token
+# or, simpler: /workers add <name> in Bruce's chat prints the whole line with a one-time -Enroll code.
 param(
     [Parameter(Mandatory = $true)][string]$Core,
-    [Parameter(Mandatory = $true)][string]$Token,
+    [string]$Token = "",
+    [string]$Enroll = "",
     [string]$Name = "azure-win",
     [string]$Branch = "claude/fervent-cerf-3az1e7"
 )
@@ -28,6 +30,15 @@ $state = & $ts status 2>&1 | Out-String
 if ($state -match "Logged out|NeedsLogin|not logged in|stopped") {
     Write-Host "== Log in to Tailscale with the SAME account as on the server: open the link below in a browser"
     & $ts up --unattended
+}
+
+# The one-time code from /workers add becomes the worker token (the token never appears in any chat)
+if (-not $Token) {
+    if (-not $Enroll) { throw "Нужен -Token или -Enroll (код из /workers add)" }
+    Write-Host "== Getting the worker token with the one-time code"
+    $got = Invoke-RestMethod -Method Post -Uri "$Core/worker/enroll" -ContentType "application/json" `
+        -Body (@{ code = $Enroll } | ConvertTo-Json)
+    $Token = $got.token
 }
 
 # 2. Portable Python (standard library is all the worker needs)

@@ -1,0 +1,314 @@
+"""The web app in a real browser (Chromium): every screen and function the owner uses, clicked like a person.
+
+Each test opens the app, logs in and works through one area; any JavaScript error on the page fails it.
+Skipped where there is no Chromium (the server's exam runs it when the image has a browser)."""
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+from aiohttp.test_utils import TestServer
+
+from app import approvals, web
+from app.worker_api import make_app
+
+from .conftest import OWNER, FakeLLM, spec
+
+CHROME = os.environ.get("CHROMIUM_PATH") or next(
+    (p for p in ("/opt/pw-browsers/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser") if Path(p).exists()), "")
+try:
+    from playwright.async_api import async_playwright
+except ImportError:  # pragma: no cover
+    async_playwright = None
+pytestmark = pytest.mark.skipif(not (CHROME and async_playwright), reason="needs Chromium and Playwright")
+
+
+def answer(messages):
+    last = messages[-1]["content"]
+    if "JSON" in (messages[0]["content"] if messages[0]["role"] == "system" else ""):
+        return '{"kind": "chat"}'
+    return f"Ответ Bruce: {last[:60]}\n\n**жирный** и список:\n- раз\n- два"
+
+
+@pytest.fixture
+async def app(make_services, settings):
+    settings.web_password = "pw"
+    s, fake = make_services([spec("p", "p", quality=8, comps=("writing", "reasoning", "coding"))],
+                            FakeLLM(responder=answer))
+    server = TestServer(make_app(s.workers, "", s.executor.wake, web.WebApp(s)))
+    await server.start_server()
+    s.executor.start()
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+    page = await browser.new_page(viewport={"width": 1280, "height": 860})
+    page.set_default_timeout(10000)
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))  # confirm() → «OK»
+    base = f"http://127.0.0.1:{server.port}"
+    await page.goto(base + "/")
+    await page.fill("#password", "pw")
+    await page.press("#password", "Enter")
+    await page.wait_for_selector("#app:not(.hidden)")
+    yield page, s, errors
+    await browser.close()
+    await pw.stop()
+    await s.executor.stop()
+    await server.close()
+    bad = [e for e in errors if "401" not in e]  # the first /api/me before login answers 401 by design
+    assert not bad, bad
+
+
+async def go(page, view):
+    await page.click(f"#nav [data-view={view}]")
+    await page.wait_for_selector(f"#view-{view}:not(.hidden)")
+
+
+async def send(page, text):
+    await page.fill("#input", text)
+    await page.press("#input", "Enter")
+
+
+async def test_login_rejects_a_wrong_password(make_services, settings):
+    settings.web_password = "pw"
+    s, _ = make_services([spec("p", "p")])
+    server = TestServer(make_app(s.workers, "", None, web.WebApp(s)))
+    await server.start_server()
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+        page = await browser.new_page()
+        await page.goto(f"http://127.0.0.1:{server.port}/")
+        await page.fill("#password", "wrong")
+        await page.press("#password", "Enter")
+        await page.wait_for_function("document.querySelector('#loginErr').textContent.length > 0")
+        assert await page.is_visible("#login") and not await page.is_visible("#app")
+        await browser.close()
+    await server.close()
+
+
+async def test_chat_answers_renders_markdown_and_remembers_the_conversation(app):
+    page, s, _ = app
+    assert await page.is_visible(".empty-chat")
+    await page.click(".suggest button >> nth=1")  # a suggestion fills the input
+    assert "нейросети" in await page.input_value("#input")
+    await page.fill("#input", "")
+    await send(page, "привет, как дела?")
+    await page.wait_for_selector(".msg.bruce .md li")  # the answer, with markdown rendered
+    text = await page.inner_text("#messages")
+    assert "Ответ Bruce" in text and "**" not in text
+    assert await page.inner_text("#title") == "привет, как дела?"  # the chat got its title
+    assert await page.locator("#convs .conv").count() == 1
+    # a second chat, then back to the first: its history is still there
+    await page.click("#newChat")
+    await page.wait_for_selector(".empty-chat")
+    await send(page, "второй чат")
+    await page.wait_for_selector("text=Ответ Bruce: второй чат")
+    assert await page.locator("#convs .conv").count() == 2
+    await page.click("#convs .conv >> text=привет, как дела?")
+    await page.wait_for_selector("text=Ответ Bruce: привет, как дела?")
+    # delete a chat
+    await page.click("#convs .conv:has-text('второй чат') .x")
+    await page.wait_for_function("document.querySelectorAll('#convs .conv').length === 1")
+
+
+async def test_commands_palette_and_service_commands(app):
+    page, s, _ = app
+    await page.fill("#input", "/sta")
+    await page.dispatch_event("#input", "input")
+    await page.wait_for_selector("#palette:not(.hidden) [data-cmd=status]")
+    await page.press("#input", "Enter")  # picks the highlighted command
+    assert (await page.input_value("#input")).startswith("/status")
+    await page.press("#input", "Enter")
+    await page.wait_for_selector("#messages >> text=Аптайм")
+    await send(page, "/agents")
+    await page.wait_for_selector("#messages >> text=Агенты на сервере")
+    await send(page, "/upgrade agent copilot")
+    await page.wait_for_function("document.querySelector('#messages').innerText.includes('GitHub Copilot')")
+    from app import upgrade as up
+    assert up.agent_choice(s.db) == "copilot"
+    # mode chips put a command in front of the text
+    await page.fill("#input", "сделай платформер")
+    await page.click("#modeChips [data-prefix='/deep ']")
+    assert await page.input_value("#input") == "/deep сделай платформер"
+
+
+async def test_a_key_sent_in_chat_is_never_shown(app):
+    page, s, _ = app
+    d = s.settings.data_dir / "host"
+    d.mkdir(parents=True)
+    (d / "installed").write_text("1")
+    await send(page, "GROQ_API_KEY=gsk_secret_value_1234567")
+    await page.wait_for_selector("text=GROQ_API_KEY=•••")
+    assert "gsk_secret_value_1234567" not in await page.content()
+
+
+async def test_approval_in_the_chat_and_its_copy_disappears(app):
+    page, s, _ = app
+
+    async def handler(task):
+        return "отправлено" if approvals.ask(s.tasks, task, "send", "Отправить форму?") else "не отправлено"
+    s.executor.handlers["needs_ok"] = handler
+
+    async def notify(task):  # what main.py does: Telegram (none here) + the web copy
+        from app.bot import notify_owner
+        await notify_owner(None, s, task)
+    s.executor.notify = notify
+    await send(page, "привет")
+    await page.wait_for_selector("text=Ответ Bruce")
+    cid = s.db.one("SELECT id FROM web_convs ORDER BY id DESC LIMIT 1")["id"]
+    tid = s.tasks.create("форма", kind="needs_ok", goal="Отправить форму", chat_id=web.chat_of(cid))
+    web.say_in_chat(s.db, web.chat_of(cid), "Задача принята", tid)
+    s.executor.wake()
+    await page.wait_for_selector(f".tcard[data-task='{tid}'] .ask >> text=Отправить форму?", timeout=15000)
+    await page.click(f".tcard[data-task='{tid}'] [data-approve][data-yes='1']")
+    await page.wait_for_selector(f".tcard[data-task='{tid}'] >> text=отправлено", timeout=15000)
+    assert not s.db.all("SELECT id FROM web_messages WHERE task_id=? AND text LIKE '❓%'", (tid,))
+
+
+async def test_task_card_shows_live_progress_and_details(app):
+    page, s, _ = app
+    gate = asyncio.Event()
+
+    async def slow(task):
+        s.tasks.note(task["id"], "agent_step", "copilot: $ pytest -q → exit code: 0")
+        await gate.wait()
+        return "сделано"
+    s.executor.handlers["slow"] = slow
+    await send(page, "привет")
+    await page.wait_for_selector("text=Ответ Bruce")
+    cid = s.db.one("SELECT id FROM web_convs ORDER BY id DESC LIMIT 1")["id"]
+    tid = s.tasks.create("долгая", kind="slow", goal="Долгая работа", chat_id=web.chat_of(cid))
+    web.say_in_chat(s.db, web.chat_of(cid), "Начал", tid)
+    s.executor.wake()
+    await page.wait_for_selector(f".tcard[data-task='{tid}'] .step >> text=pytest -q", timeout=15000)
+    await page.click(f".tcard[data-task='{tid}'] [data-open-task]")
+    await page.wait_for_selector("#modal:not(.hidden) >> text=Ход работы")
+    assert "pytest -q" in await page.inner_text("#modalBody")
+    await page.click("#modalClose")
+    gate.set()
+    await page.wait_for_selector(f".tcard[data-task='{tid}'] >> text=сделано", timeout=15000)
+
+
+async def test_cancel_a_task_and_answer_an_input_request(app):
+    page, s, _ = app
+    gate = asyncio.Event()
+
+    async def wait_forever(task):
+        await gate.wait()
+        return "x"
+    s.executor.handlers["slow"] = wait_forever
+    await send(page, "привет")
+    await page.wait_for_selector("text=Ответ Bruce")
+    cid = s.db.one("SELECT id FROM web_convs ORDER BY id DESC LIMIT 1")["id"]
+    tid = s.tasks.create("долгая", kind="slow", goal="Отменяемая", chat_id=web.chat_of(cid))
+    web.say_in_chat(s.db, web.chat_of(cid), "Начал", tid)
+    s.executor.wake()
+    await page.wait_for_selector(f".tcard[data-task='{tid}'] [data-cancel]", timeout=15000)
+    await page.click(f".tcard[data-task='{tid}'] [data-cancel]")
+    await page.wait_for_selector(f".tcard[data-task='{tid}'] >> text=отменено", timeout=15000)
+    gate.set()
+
+
+async def test_tasks_view_filters_and_opens_a_task(app):
+    page, s, _ = app
+    ok = s.tasks.create("готовая", kind="chat", goal="Готовая задача", chat_id=OWNER)
+    s.db.execute("UPDATE tasks SET status='completed', result='итог' WHERE id=?", (ok,))
+    bad = s.tasks.create("сломанная", kind="code", goal="Сломанная задача", chat_id=OWNER)
+    s.db.execute("UPDATE tasks SET status='failed', error='упала' WHERE id=?", (bad,))
+    await go(page, "tasks")
+    await page.click("#taskFilter [data-f=failed]")
+    await page.wait_for_selector("#taskList >> text=Сломанная задача")
+    assert "Готовая задача" not in await page.inner_text("#taskList")
+    await page.click("#taskFilter [data-f=all]")
+    await page.wait_for_selector("#taskList >> text=Готовая задача")
+    await page.click("#taskList >> text=Сломанная задача")
+    await page.wait_for_selector("#modal:not(.hidden) >> text=упала")
+
+
+async def test_plan_items_and_schedules(app):
+    page, s, _ = app
+    from app import upgrade as up
+    await go(page, "plan")
+    await page.fill("#ideaText", "отвечать короче")
+    await page.click("#ideaForm button")
+    await page.wait_for_selector("#planList >> text=отвечать короче")
+    await page.fill("#ideaText", "добавить вкладку статистики")
+    await page.click("#ideaForm button")
+    await page.wait_for_selector("#planList >> text=добавить вкладку статистики")
+    await page.click("#planList .pitem:has-text('статистики') [data-pa=up]")
+    await page.wait_for_function(
+        "document.querySelector('#planList .pitem .txt').innerText.includes('статистики')")
+    assert up.ideas(s.db)[0]["text"].startswith("добавить")
+    await page.click("#planList .pitem:has-text('короче') [data-pa=drop]")
+    await page.click("details.hist summary")
+    await page.wait_for_selector("#planHist >> text=отвечать короче")
+    # a schedule by phrase, switched off and deleted
+    await page.fill("#quickText", "каждый день в 9:00 пришли новости")
+    await page.click("#quickSched button")
+    await page.wait_for_selector("#schedList .sitem")
+    await page.click("#schedList .sitem .switch")
+    await page.wait_for_selector("#schedList .sitem.off")
+    await page.click("#schedList [data-sa=del]")
+    await page.wait_for_selector("#schedList >> text=Заданий по расписанию нет")
+
+
+async def test_monitor_models_and_settings(app):
+    page, s, _ = app
+    await send(page, "привет")  # one model call to show
+    await page.wait_for_selector("text=Ответ Bruce")
+    await go(page, "monitor")
+    await page.wait_for_selector("#stats .stat")
+    assert "память" in await page.inner_text("#stats")
+    await go(page, "models")
+    await page.wait_for_selector("#modelCards .mcard")
+    await page.wait_for_selector("#callList .row-item")
+    await page.click("#callList .row-item >> nth=0")
+    await page.wait_for_selector("#modal:not(.hidden) >> text=Что получила")
+    await page.click("#modalClose")
+    await go(page, "settings")
+    await page.wait_for_selector("#settingsBox .set-group")
+    await page.select_option("select[data-set=upgrade_agent]", "antigravity")
+    await page.wait_for_selector("#toast:not(.hidden)")
+    from app import upgrade as up
+    assert up.agent_choice(s.db) == "antigravity"
+    await page.select_option("#themeSel", "dark")
+    assert await page.evaluate("document.documentElement.dataset.theme") == "dark"
+    await page.click("#settingsBox .set:has-text('Брать новые задачи') .switch")
+    await page.wait_for_function("document.querySelector('#statusPill').innerText.includes('⏸')", timeout=8000)
+    assert not s.security.accepts_new_work()
+
+
+async def test_file_upload_attaches_to_the_chat(app, tmp_path):
+    page, s, _ = app
+    f = tmp_path / "clip.txt"
+    f.write_text("hello")
+    await page.set_input_files("#fileInput", str(f))
+    await page.wait_for_selector("#attached .file-chip >> text=clip.txt")
+    await send(page, "вот файл")
+    await page.wait_for_selector(".msg.user .file-chip >> text=clip.txt")
+
+
+async def test_phone_layout_menu_and_send_button(app):
+    page, s, _ = app
+    await page.set_viewport_size({"width": 390, "height": 800})
+    await page.click("#menuBtn")
+    await page.wait_for_selector("#sidebar.open")
+    await page.click("#scrim", position={"x": 370, "y": 400})
+    await page.fill("#input", "с телефона")
+    await page.click("#sendBtn")
+    await page.wait_for_selector("text=Ответ Bruce: с телефона")
+    width = await page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 392  # no sideways scrolling
+
+
+def test_this_file_covers_every_screen():
+    """A new screen in the app needs a test here too."""
+    html = (Path(__file__).resolve().parents[1] / "app" / "webui" / "index.html").read_text(encoding="utf-8")
+    import re
+    views = set(re.findall(r'id="view-([a-z]+)"', html))
+    me = Path(__file__).read_text(encoding="utf-8")
+    covered = set(re.findall(r'go\(page, "([a-z]+)"\)', me)) | {"chat"}
+    assert views <= covered, views - covered
+    json.dumps(sorted(views))
