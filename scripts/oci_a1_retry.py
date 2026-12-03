@@ -1,7 +1,9 @@
 """Keep trying to create the Always Free Ampere A1 VM until Oracle has capacity.
 
 Oracle often answers "Out of host capacity" for free A1 shapes. Free capacity appears for minutes
-at a time, so this script retries every few minutes across all availability domains.
+at a time, so this script retries every few minutes across all availability domains of the home region (Always
+Free A1 exists only there). In every zone it tries a ladder of sizes, biggest first: 4 OCPU / 24 GB, then
+3/18, 2/12, 1/6 (--ocpus/--memory set the top, --min-ocpus the bottom), and takes the biggest that fits now.
 
 Safety: it only ever creates VM.Standard.A1.Flex within the Always Free limits (4 OCPU / 24 GB in total
 across all A1 instances, 200 GB of boot volumes). It refuses to run if the request would exceed them,
@@ -14,7 +16,7 @@ Setup (once, on the machine that runs it):
     An SSH key pair for the VM: ~/.ssh/oracle_steinway(.pub)  (ssh-keygen -t ed25519 -f ~/.ssh/oracle_steinway)
 
 Run:
-    python scripts/oci_a1_retry.py --ocpus 4 --memory 24
+    python scripts/oci_a1_retry.py --ocpus 4 --memory 24 --min-ocpus 1
 On the Wayne server it runs 24/7 in Docker instead (see deploy/ORACLE.md, profile "a1"):
     sudo docker compose --profile a1 up -d a1hunter
 Optional: --env path/to/.env sends a Telegram message (TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_IDS) on success.
@@ -69,6 +71,42 @@ def telegram(env: dict[str, str], text: str) -> None:
             time.sleep(10)
 
 
+def ladder(max_ocpus: float, max_memory: float, min_ocpus: float = 1) -> list[tuple[float, float]]:
+    """Sizes to try, biggest first, with the same memory per OCPU as the top size: 4/24 → 3/18, 2/12, 1/6."""
+    per = max_memory / max_ocpus
+    out, o = [], float(max_ocpus)
+    while o >= min_ocpus:
+        g = round(o * per, 1)
+        out.append((int(o) if o == int(o) else o, int(g) if g == int(g) else g))
+        o -= 1
+    return out
+
+
+def outcome(status: int, message: str) -> str:
+    """What an Oracle launch error means: throttled | capacity (try the next size or zone) | fatal."""
+    if status == 429:
+        return "throttled"
+    if status >= 500 or "capacity" in (message or "").lower():
+        return "capacity"
+    return "fatal"
+
+
+def hunt_round(launch, ads: list[str], sizes: list[tuple[float, float]], on_error) -> tuple | None:
+    """One pass over the zones; in each zone the sizes biggest first. launch(ad, ocpus, mem) returns the instance
+    or raises; on_error(exc) returns outcome(). Returns (instance, ocpus, mem, ad) or None. Raises on fatal."""
+    for ad in ads:
+        for ocpus, mem in sizes:
+            try:
+                return launch(ad, ocpus, mem), ocpus, mem, ad
+            except Exception as e:  # noqa: BLE001 — classified below
+                kind = on_error(e, ad, ocpus, mem)
+                if kind == "fatal":
+                    raise
+                if kind == "throttled":
+                    time.sleep(60)
+    return None
+
+
 def ensure_network(vn, oci, compartment: str) -> str:
     """Find or create a VCN with an internet gateway and a public subnet. Returns the subnet id."""
     models = oci.core.models
@@ -101,6 +139,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ocpus", type=float, default=4)
     ap.add_argument("--memory", type=float, default=24)
+    ap.add_argument("--min-ocpus", type=float, default=1, help="smallest size to accept (memory scales with it)")
     ap.add_argument("--name", default=DEFAULT_NAME)
     ap.add_argument("--boot-gb", type=int, default=50)
     ap.add_argument("--interval", type=int, default=150, help="seconds between rounds (± jitter)")
@@ -129,7 +168,9 @@ def main() -> int:
         return 0
     used_ocpu = sum(i.shape_config.ocpus for i in live if i.shape == SHAPE)
     used_mem = sum(i.shape_config.memory_in_gbs for i in live if i.shape == SHAPE)
-    if used_ocpu + args.ocpus > FREE_OCPUS or used_mem + args.memory > FREE_MEM_GB:
+    sizes = [(o, g) for o, g in ladder(args.ocpus, args.memory, args.min_ocpus)
+             if used_ocpu + o <= FREE_OCPUS and used_mem + g <= FREE_MEM_GB]
+    if not sizes:
         log(f"refusing: would exceed Always Free A1 limits ({FREE_OCPUS} OCPU / {FREE_MEM_GB} GB)")
         return 2
     boot_used = sum(b.size_in_gbs for ad in identity.list_availability_domains(compartment).data
@@ -148,49 +189,58 @@ def main() -> int:
         log("no Ubuntu 24.04 image for A1 found")
         return 2
     subnet_id = ensure_network(vn, oci, compartment)
-    log(f"image {images[0].display_name}; ADs: {', '.join(ads)}; trying every ~{args.interval}s")
-    telegram(env, f"🔎 Ищу свободный Oracle A1 ({args.ocpus:g} OCPU / {args.memory:g} GB): пробую каждые "
-                  f"~{args.interval // 60} мин во всех зонах. Напишу, когда получится.")
+    ladder_text = ", ".join(f"{o:g}/{g:g}" for o, g in sizes)
+    log(f"image {images[0].display_name}; ADs: {', '.join(ads)}; sizes {ladder_text}; every ~{args.interval}s")
+    telegram(env, f"🔎 Ищу свободный Oracle A1: в каждой зоне пробую размеры {ladder_text} (OCPU/GB, сначала "
+                  f"самый большой) каждые ~{args.interval // 60} мин. Напишу, когда получится.")
 
     m = oci.core.models
     attempt = 0
+
+    def launch(ad: str, ocpus: float, mem: float):
+        nonlocal attempt
+        attempt += 1
+        return compute.launch_instance(m.LaunchInstanceDetails(
+            availability_domain=ad, compartment_id=compartment, display_name=args.name, shape=SHAPE,
+            shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=ocpus, memory_in_gbs=mem),
+            source_details=m.InstanceSourceViaImageDetails(image_id=images[0].id,
+                                                           boot_volume_size_in_gbs=args.boot_gb),
+            create_vnic_details=m.CreateVnicDetails(subnet_id=subnet_id, assign_public_ip=True),
+            metadata={"ssh_authorized_keys": ssh_pub},
+        )).data
+
+    def on_error(e, ad, ocpus, mem) -> str:
+        if not isinstance(e, oci.exceptions.ServiceError):
+            log(f"#{attempt} {ad} {ocpus:g}/{mem:g}: {type(e).__name__}: {e}")
+            return "capacity"  # network hiccup: just try again later
+        kind = outcome(e.status, e.message)
+        log(f"#{attempt} {ad} {ocpus:g}/{mem:g}: " + {"throttled": "throttled, backing off",
+                                                     "capacity": "no capacity"}.get(kind, f"{e.status} {e.code}"))
+        return kind
+
     while True:
-        for ad in ads:
-            attempt += 1
-            details = m.LaunchInstanceDetails(
-                availability_domain=ad, compartment_id=compartment, display_name=args.name, shape=SHAPE,
-                shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=args.ocpus, memory_in_gbs=args.memory),
-                source_details=m.InstanceSourceViaImageDetails(image_id=images[0].id,
-                                                               boot_volume_size_in_gbs=args.boot_gb),
-                create_vnic_details=m.CreateVnicDetails(subnet_id=subnet_id, assign_public_ip=True),
-                metadata={"ssh_authorized_keys": ssh_pub},
-            )
-            try:
-                inst = compute.launch_instance(details).data
-            except oci.exceptions.ServiceError as e:
-                text = f"{e.status} {e.code}: {e.message}"
-                if e.status == 429:
-                    log(f"#{attempt} {ad}: throttled, backing off")
-                    time.sleep(60)
-                    continue
-                if e.status >= 500 or "capacity" in (e.message or "").lower():
-                    log(f"#{attempt} {ad}: no capacity")
-                    continue
-                log(f"stopping on a non-capacity error: {text}")
-                telegram(env, f"⚠️ Автоповтор Oracle остановлен: {text}")
-                return 1
-            log(f"created {inst.id}, waiting for RUNNING")
+        try:
+            got = hunt_round(launch, ads, sizes, on_error)
+        except oci.exceptions.ServiceError as e:
+            text = f"{e.status} {e.code}: {e.message}"
+            log(f"stopping on a non-capacity error: {text}")
+            telegram(env, f"⚠️ Автоповтор Oracle остановлен: {text}")
+            return 1
+        if got:
+            inst, ocpus, mem, ad = got
+            log(f"created {inst.id} ({ocpus:g} OCPU / {mem:g} GB in {ad}), waiting for RUNNING")
             inst = oci.wait_until(compute, compute.get_instance(inst.id), "lifecycle_state", "RUNNING",
                                   max_wait_seconds=900).data
             vnic_id = compute.list_vnic_attachments(compartment_id=compartment, instance_id=inst.id).data[0].vnic_id
             ip = vn.get_vnic(vnic_id).data.public_ip
             log(f"RUNNING, public IP {ip}")
-            telegram(env, f"✅ Нашёл! Сервер Oracle A1 создан ({args.ocpus:g} OCPU / {args.memory:g} GB RAM) "
+            more = (f"\nЭто не максимум: бесплатно можно ещё {FREE_OCPUS - used_ocpu - ocpus:g} OCPU — позже можно "
+                    "увеличить этот сервер (Edit shape) или поймать второй." if ocpus < FREE_OCPUS - used_ocpu else "")
+            telegram(env, f"✅ Нашёл! Сервер Oracle A1 создан ({ocpus:g} OCPU / {mem:g} GB RAM) "
                           f"после {attempt} попыток.\nIP: {ip}\nВход: ssh -i a1_ssh ubuntu@{ip}\n"
-                          "Автоповтор остановлен. Дальше — перенос Wayne на новый сервер (deploy/ORACLE.md).")
+                          "Автоповтор остановлен. Дальше — перенос Bruce на новый сервер (deploy/ORACLE.md)." + more)
             return 0
         time.sleep(args.interval + random.randint(-30, 30))
-
 
 if __name__ == "__main__":
     sys.exit(main())
