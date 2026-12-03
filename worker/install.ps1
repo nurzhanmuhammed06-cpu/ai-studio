@@ -1,4 +1,4 @@
-# Wayne worker for the Azure Windows VM: installs Tailscale (private network to the Wayne server),
+﻿# Wayne worker for the Azure Windows VM: installs Tailscale (private network to the Wayne server),
 # a portable Python and worker/agent.py, and starts the worker at every boot, before anyone logs in.
 #
 # Run in PowerShell as Administrator on the VM (the server prints the exact line: see docs/09-worker.md):
