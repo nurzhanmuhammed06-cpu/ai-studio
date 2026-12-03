@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Skip the browser on very small servers: docker compose build --build-arg INSTALL_BROWSER=0
 ARG INSTALL_BROWSER=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs ffmpeg libatomic1 fonts-dejavu-core fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/* && \
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs ffmpeg libatomic1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/* && \
     if [ "$INSTALL_BROWSER" = "1" ]; then \
       pip install --no-cache-dir playwright==1.65.3 && playwright install --with-deps --only-shell chromium && \
       rm -rf /var/lib/apt/lists/*; \

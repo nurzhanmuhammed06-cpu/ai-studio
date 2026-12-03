@@ -793,17 +793,19 @@ def _gpu_subs(job: Job, out: Path, p: dict, inputs: list[Path]) -> dict:
         GPU_MODELS["whisper"] = WhisperModel(WHISPER, device="cuda", compute_type="float16")
     job.say("распознаю речь")
     segs, info = GPU_MODELS["whisper"].transcribe(str(inputs[0]), language=p.get("language") or None,
-                                                  vad_filter=True, beam_size=5)
-    lines, text = [], []
+                                                  vad_filter=True, beam_size=5, word_timestamps=True)
+    lines, text, words = [], [], []
     for i, sg in enumerate(segs, 1):
+        words += [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)} for w in sg.words or []]
         lines.append(f"{i}\n{_srt_time(sg.start)} --> {_srt_time(sg.end)}\n{sg.text.strip()}\n")
         text.append(sg.text.strip())
         if i % 50 == 0:
             job.say(f"распознано {_srt_time(sg.end)[:8]}")
-    srt, txt = out / "subtitles.srt", out / "text.txt"
+    srt, txt, wj = out / "subtitles.srt", out / "text.txt", out / "words.json"
     srt.write_text("\n".join(lines), encoding="utf-8")
     txt.write_text(" ".join(text), encoding="utf-8")
-    return {"files": [srt, txt], "result": {"outputs": [srt.name, txt.name], "language": info.language,
+    wj.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+    return {"files": [srt, txt, wj], "result": {"outputs": [srt.name, txt.name], "language": info.language,
                                             "duration": round(info.duration, 1), "segments": len(lines)}}
 
 

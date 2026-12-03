@@ -82,9 +82,11 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     from .gpu import GpuRunner, KaggleGPU
     kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
     gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects")
+    from .editor import VideoEditor
+    editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     executor = Executor(
         tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
-                          **deep.handlers, **remote.handlers, **gpu.handlers()},
+                          **deep.handlers, **remote.handlers, **gpu.handlers(), **editor.handlers()},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
@@ -93,6 +95,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
             await executor.notify(task)
     web.notify = _web_notify
     deep.notify = _web_notify
+    editor.notify = _web_notify
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,

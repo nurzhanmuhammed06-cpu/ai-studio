@@ -67,7 +67,13 @@
   в userspace (TAILSCALE_AUTHKEY, эфемерный) и запускает `agent.py --gpu --idle-exit 900` через HTTP-прокси
   tailscaled. Входные файлы: `hub.put_input` → GET /worker/input. Telegram: /gen, /music, /gpu, фото/видео/аудио.
   DaVinci Resolve на Kaggle/Colab невозможен (GUI, OpenGL, кодеки Linux free, скрипты только в Studio).
-- Тесты: `.venv/bin/python -m pytest -q` (129 проходят). Перед коммитом — все тесты зелёные.
+- **Монтаж** (/edit, задача `edit`; `app/editor.py` — пайплайн, `app/montage.py` — анализ и рендер ffmpeg,
+  docs/11-edit.md): корзина файлов в настройке `edit_bin:<chat>`; анализ (Groq whisper-large-v3-turbo со
+  словами → запасной Kaggle `subs` с words.json; silencedetect, scene, контакт-лист → vision); план EDL от
+  heavy-модели → `normalize_edl` (обрезка времён, привязка к словам, tighten → jump-cut); рендер сегментов →
+  xfade/concat → b-roll, титры (HTML→PNG), субтитры ASS (bold с подсветкой слова / clean), музыка с
+  sidechain-приглушением, loudnorm −14; ревью vision + blackdetect/ebur128 → до 2 версий; /recut ID.
+- Тесты: `.venv/bin/python -m pytest -q` (135 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

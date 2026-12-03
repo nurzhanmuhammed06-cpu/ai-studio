@@ -59,6 +59,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (Wayne и сам включает её под задачу и выключает после)
+<b>Монтаж</b>: пришлите видео/фото/музыку (попадут в корзину /bin) → /edit что сделать · /recut ID правки
 <b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu
 <b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
@@ -70,7 +71,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -372,7 +373,7 @@ def build_router(s: Services) -> Router:
             return
         await m.answer(start_work(s, m.chat.id, "deep", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
 
-    @r.message(Command("unity", "blender", "image", "win", "pc", "gen", "music"))
+    @r.message(Command("unity", "blender", "image", "win", "pc", "gen", "music", "edit"))
     async def remote_work(m: Message, command: CommandObject):
         kind = {"win": "remote", "pc": "desktop"}.get(command.command, command.command)
         text = (command.args or "").strip()
@@ -381,6 +382,8 @@ def build_router(s: Services) -> Router:
                         "blender": "/blender низкополигональный домик у озера на закате",
                         "image": "/image постер для игры: космос, корабль, крупный заголовок",
                         "remote": "/win Get-ChildItem C:\\",
+                        "edit": "/edit сделай динамичный ролик для YouTube: убери паузы, добавь субтитры и музыку "
+                                "(сначала пришлите видео; большие файлы — ссылкой Google Drive в этом же тексте)",
                         "gen": "/gen уютная кофейня в дождливом Токио, вечер, неон, фотореализм",
                         "music": "/music спокойный лоу-фай для учёбы, 30 секунд",
                         "desktop": "/pc открой Unity Hub и проверь, какая версия редактора установлена"}
@@ -710,6 +713,37 @@ def build_router(s: Services) -> Router:
                        + (PROJECT_ACCEPTED if kind == "project" else "")
                        + (VIDEO_ACCEPTED if kind == "video" else ""))
 
+    @r.message(Command("bin"))
+    async def bin_cmd(m: Message, command: CommandObject):
+        from .editor import bin_clear, bin_files
+        if (command.args or "").strip().lower() in ("clear", "очисти", "очистить"):
+            bin_clear(s.db, m.chat.id)
+            await m.answer("🗑 Монтажная корзина очищена.", parse_mode=None)
+            return
+        files = bin_files(s.db, m.chat.id)
+        await m.answer(("🎞 В монтажной корзине:\n" + "\n".join(f"• {Path(f).name}" for f in files)
+                        + "\n\n/edit что сделать — смонтирую · /bin clear — очистить") if files else
+                       "Монтажная корзина пуста. Пришлите видео, фото или музыку без подписи — они попадут сюда.",
+                       parse_mode=None)
+
+    @r.message(Command("recut"))
+    async def recut_cmd(m: Message, command: CommandObject):
+        parts = (command.args or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[0].lstrip("#").isdigit():
+            await m.answer("Формат: /recut ID что поменять (например: /recut 42 короче, без музыки, крупнее субтитры)",
+                           parse_mode=None)
+            return
+        base = s.tasks.get(int(parts[0].lstrip("#")))
+        if not base or base["kind"] != "edit":
+            await m.answer("Это не задача монтажа.", parse_mode=None)
+            return
+        tid = s.tasks.create(parts[1], kind="edit", goal=f"Перемонтаж #{base['id']}: {parts[1][:120]}", chat_id=m.chat.id)
+        s.tasks.checkpoint(tid, {"base": base["id"]})
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 #{tid}: перемонтирую #{base['id']} с вашими правками (анализ материала уже есть).",
+                       parse_mode=None)
+
     @r.message(Command("gpu"))
     async def gpu_cmd(m: Message):
         k = s.gpu.k if s.gpu else None
@@ -739,11 +773,14 @@ def build_router(s: Services) -> Router:
         low = caption.lower()
         if is_image and re.search(r"увелич|апскейл|upscale|качеств|x4|улучши", low):
             kind, text = "upscale", caption or "увеличь фото"
-        elif is_av and (not caption or re.search(r"субтитр|расшифр|текст|транскри|subs|subtitle", low)):
+        elif m.voice or (is_av and re.search(r"субтитр|расшифр|текст|транскри|subs|subtitle", low)):
             kind, text = "subs", caption or "субтитры"
+        elif is_image or is_av:
+            kind, text = ("edit", caption) if caption else ("bin", "")
         else:
-            await m.answer("Что умею с файлами: фото с подписью «увеличь» — увеличу в 4 раза; видео или аудио "
-                           "(можно с подписью «субтитры») — сделаю субтитры и текст. Файл до 20 МБ.", parse_mode=None)
+            await m.answer("Что умею с файлами: видео, фото и музыка без подписи — в монтажную корзину (/edit); "
+                           "фото с подписью «увеличь» — увеличу в 4 раза; видео или аудио с подписью «субтитры» — "
+                           "субтитры и текст. Файл до 20 МБ (больше — ссылкой Google Drive в /edit).", parse_mode=None)
             return
         if not s.security.accepts_new_work():
             await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
@@ -756,6 +793,17 @@ def build_router(s: Services) -> Router:
         except Exception as e:  # noqa: BLE001 — Telegram gives bots files up to 20 MB
             await m.answer(f"Не смог скачать файл ({str(e)[:120]}). Telegram отдаёт ботам файлы до 20 МБ.",
                            parse_mode=None)
+            return
+        if kind == "bin":
+            from .editor import bin_add
+            n = bin_add(s.db, m.chat.id, str(dest))
+            await m.answer(f"🎞 В монтажной корзине файлов: {n}. Пришлите ещё или напишите /edit что сделать "
+                           "(например: /edit динамичный шортс, убери паузы, субтитры, музыка).", parse_mode=None)
+            return
+        if kind == "edit":
+            from .editor import bin_add
+            bin_add(s.db, m.chat.id, str(dest))
+            await m.answer(start_work(s, m.chat.id, "edit", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
             return
         tid = s.tasks.create(text, kind=kind, goal=f"{text[:100]} ({safe})", chat_id=m.chat.id)
         s.tasks.checkpoint(tid, {"files": [str(dest)]})

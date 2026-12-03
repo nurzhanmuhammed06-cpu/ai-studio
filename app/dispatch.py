@@ -19,6 +19,8 @@ ACCEPTED = {
                "и пришлю рендер, модель .glb и файл .blend.",
     "image": "Делаю картинку: скрипт для Photoshop (если он стоит на машине) или бесплатного GIMP, после вашего "
              "«Да» запущу на Windows-машине и пришлю результат.",
+    "edit": "Монтирую: изучу материал (речь, паузы, кадры), режиссёр составит план, соберу ролик с субтитрами, "
+            "титрами, музыкой и цветом, шеф-редактор проверит и при необходимости переделаю. Обычно 10–40 минут.",
     "gen": "Рисую нейросетью SDXL на бесплатной видеокарте Kaggle (запущу её сам, первый раз 5–10 минут).",
     "music": "Сочиняю музыку (MusicGen) на бесплатной видеокарте Kaggle (запущу её сам, первый раз 5–10 минут).",
     "upscale": "Увеличиваю в 4 раза (Real-ESRGAN) на видеокарте Kaggle.",
@@ -48,6 +50,14 @@ def start_work(s, chat_id: int, kind: str, text: str, priority: int = 2, project
                              priority=priority)
         s.tasks.checkpoint(tid, {"project": pid})
         msg = f"🕓 #{tid}: правка проекта #{pid}. {ACCEPTED['project_edit']}"
+    elif kind == "edit":
+        from .editor import bin_clear, bin_files
+        files = bin_files(s.db, chat_id)
+        tid = s.tasks.create(text, kind="edit", goal=f"Монтаж: {text[:140]}", chat_id=chat_id, priority=priority)
+        s.tasks.checkpoint(tid, {"files": files})
+        bin_clear(s.db, chat_id)
+        msg = (f"🕓 #{tid} принята: монтаж из {len(files)} файлов"
+               + (" и ссылок из текста" if "http" in text else "") + f". {ACCEPTED['edit']}")
     else:
         tid = s.tasks.create(text, kind=kind, goal=text[:150], chat_id=chat_id, priority=priority, dedupe=True)
         msg = f"🕓 #{tid} принята. {ACCEPTED.get(kind, '')}".rstrip()
