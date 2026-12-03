@@ -48,6 +48,21 @@ async def test_stranger_is_ignored_and_audited(make_services):
     assert s.db.one("SELECT COUNT(*) n FROM audit_log WHERE outcome LIKE 'denied%'")["n"] == 2
 
 
+async def test_ping_replies_pong_to_owner(make_services):
+    s, _ = make_services([spec("p", "p")])
+    bot, dp = RecordingBot(), build_dispatcher(s)
+    await dp.feed_update(bot, update("/ping", OWNER))
+    assert bot.sent == ["pong"]
+
+
+async def test_ping_is_denied_to_stranger(make_services):
+    s, _ = make_services([spec("p", "p")])
+    bot, dp = RecordingBot(), build_dispatcher(s)
+    await dp.feed_update(bot, update("/ping", 999))
+    assert bot.sent == []
+    assert s.db.one("SELECT COUNT(*) n FROM audit_log WHERE outcome LIKE 'denied%'")["n"] == 1
+
+
 async def test_commands(make_services):
     s, _ = make_services([spec("p", "p")])
     bot, dp = RecordingBot(), build_dispatcher(s)
