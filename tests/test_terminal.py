@@ -208,4 +208,36 @@ async def test_next_agent_continues_after_a_limit(db, tmp_path):
     assert res.ok and res.agent == "antigravity" and tried == ["claude-code", "antigravity"]
     assert "ПРОДОЛЖЕНИЕ" not in prompts[0][1]
     assert "ПРОДОЛЖЕНИЕ ЧУЖОЙ РАБОТЫ" in prompts[1][1] and "Claude Code (закончился лимит" in prompts[1][1]
-    assert [n[2] for n in notes] == ["→ claude-code: лимит", "→ antigravity: ok"]
+    assert [n[2] for n in notes if n[1] == "handoff"] == ["→ claude-code: лимит", "→ antigravity: ok"]
+    assert [n[1] for n in notes].count("agent_start") == 2  # the owner sees who works now
+
+
+@pytest.mark.asyncio
+async def test_owner_sees_the_agent_work_live(db, tmp_path, monkeypatch):
+    """Every minute while an agent works: how long, which files it changed; and each terminal command it runs."""
+    from app.tasks import TaskEngine
+    tasks = TaskEngine(db)
+    tid = tasks.create("x", kind="code")
+    fake = tmp_path / "fake-agent"
+    fake.write_text(f"#!{sys.executable}\nimport time, pathlib\ntime.sleep(0.3)\n"
+                    "pathlib.Path('app.py').write_text('x')\ntime.sleep(0.5)\nprint('готово')\n")
+    fake.chmod(0o755)
+    agent = ca.CodexAgent(db, str(fake), True)
+    agent.command = lambda prompt, cwd, term=None: [str(fake)]
+    monkeypatch.setattr(ca.CLIAgent, "HEARTBEAT_S", 0.5)
+    work = tmp_path / "w"
+    work.mkdir()
+    res = await agent.run("сделай", work, tid)
+    assert res.ok
+    steps = [e["detail"] for e in tasks.history(tid) if e["event"] == "agent_step"]
+    assert steps and "codex работает" in steps[0] and "app.py" in " ".join(steps)
+
+
+def test_terminal_commands_are_reported_to_bruce(monkeypatch):
+    sent = []
+    monkeypatch.setattr(sandbox_mcp, "run", lambda cfg, cmd, t=120: ("exit code: 0\nok", False))
+    monkeypatch.setattr(sandbox_mcp, "report", lambda cfg, text: sent.append(text))
+    cfg = {"url": "u", "token": "t", "cwd": "p", "bruce": {"url": "b", "token": "x"}, "task": 5, "agent": "copilot"}
+    sandbox_mcp.handle(cfg, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": "run", "arguments": {"command": "pytest -q"}}})
+    assert sent == ["$ pytest -q → exit code: 0"]

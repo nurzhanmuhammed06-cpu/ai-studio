@@ -71,7 +71,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     memory = Memory(db)
     manager = AIManager(router, claude, tasks, memory)
     projects = ProjectBuilder(manager, tasks, settings.data_dir / "projects")
-    videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
+    videos = VideoBuilder(manager, tasks, settings.data_dir / "videos", stock_key=settings.pixabay_api_key)
     web = WebAgent(manager, tasks, settings.data_dir / "web")
     codex = CodexAgent(db, settings.codex_cli_path, settings.codex_enabled)
     antigravity = AntigravityAgent(db, settings.antigravity_cli_path, settings.antigravity_enabled,

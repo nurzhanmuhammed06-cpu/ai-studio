@@ -207,6 +207,14 @@ def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
     v["deferred_reason"] = cp.get("deferred_reason")
     v["media"] = _media(s, cp)
     v["stage"] = cp.get("stage") or cp.get("step")
+    if t.get("status") in ("pending", "running", "waiting", "paused"):  # what it is doing right now
+        last = s.db.one("SELECT event, detail, at FROM task_events WHERE task_id=? AND detail IS NOT NULL "
+                        "AND detail != '' ORDER BY id DESC LIMIT 1", (t["id"],))
+        kid = s.db.one("SELECT e.detail, e.at FROM task_events e JOIN tasks k ON k.id=e.task_id WHERE k.parent_id=? "
+                       "AND e.detail IS NOT NULL AND e.detail != '' ORDER BY e.id DESC LIMIT 1", (t["id"],))
+        if kid and (not last or kid["at"] > last["at"]):
+            last = {"event": "sub", "detail": kid["detail"], "at": kid["at"]}
+        v["last_step"] = {"text": str(last["detail"])[:300], "at": last["at"]} if last else None
     if events:
         v["events"] = s.db.all("SELECT id, event, detail, at FROM task_events WHERE task_id=? ORDER BY id DESC "
                                "LIMIT 80", (t["id"],))[::-1]
@@ -1028,11 +1036,15 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
         return ("🔄 Проверяю обновления. Результат пришлю сюда, в «Уведомления» и в Telegram (Bruce может "
                 "перезапуститься на пару минут)." if ok else "Обновление уже идёт.", None)
     if word == "upgrade":
-        w, _, r = rest.partition(" ")
+        w, r = (rest.split(None, 1) + ["", ""])[:2]  # a new line after "now" separates too
         w = w.lower()
         if w in ("on", "off"):
             up.set_enabled(s.db, d, w == "on")
             s.db.audit(actor, f"upgrade_{w}", "ADMIN", None, "ok")
+        elif w == "now" and r.strip() and not r.strip().isdigit():
+            # «/upgrade now сделай X»: the owner's own task — a plan item the cycle must do, not a hint
+            reply = up.improve_from_text(s, chat, r.strip())
+            return (reply, _id_in(reply))
         elif w == "now":
             tid = up.start_cycle(s, r or "внеплановое самоулучшение", asked=bool(r), chat_id=chat)
             return ((f"🧬 #{tid}: начинаю цикл самоулучшения." if tid else "Цикл уже идёт."), tid)

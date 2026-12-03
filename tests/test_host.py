@@ -100,6 +100,8 @@ async def test_owner_key_goes_to_env_only_after_yes_and_never_into_history(make_
 
 async def test_key_from_the_web_chat_is_masked(make_services):
     s, _ = make_services([spec("p", "p")])
+    (host.host_dir(s.settings.data_dir)).mkdir(parents=True)
+    (host.host_dir(s.settings.data_dir) / "installed").write_text("1")
     app = web.WebApp(s)
     cid = web.new_conv(s.db) if hasattr(web, "new_conv") else None
     if cid is None:
@@ -263,3 +265,10 @@ def test_gpu_python_op_runs_code_and_returns_out_files(tmp_path):
     res = mod._gpu_python(job, tmp_path, {"code": "print(6*7)\nopen('out/r.txt','w').write('hi')"})
     assert res["result"]["exit_code"] == 0 and "42" in res["result"]["stdout"]
     assert [f.name for f in res["files"]] == ["r.txt"] and res["result"]["outputs"] == ["r.txt"]
+
+
+def test_key_is_refused_at_once_without_the_host_service(make_services):
+    s, _ = make_services([spec("p", "p")])
+    reply = host.start_setenv(s, OWNER, "GROQ_API_KEY", KEY)
+    assert "не записан" in reply and not [t for t in s.tasks.list() if t["kind"] == "setenv"]
+    assert not (host.host_dir(s.settings.data_dir) / "pending").exists()

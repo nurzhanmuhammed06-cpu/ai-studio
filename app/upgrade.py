@@ -72,6 +72,48 @@ PROPOSE_PROMPT = (
     '"idea":"номер идеи из списка, если берёшь её, иначе пусто",'
     '"next":["до 3 других полезных улучшений на будущие циклы, коротко"]} '
     'или {"title":"","why":"почему сейчас нечего улучшать (или почему это задание из плана невыполнимо)"}.')
+def find_proposal(raw: str) -> dict[str, Any]:
+    """The proposer's JSON: {"title", ...}. Models and CLIs may wrap it (Antigravity's {"response": "..."},
+    code fences, text around it, a JSON string inside JSON): look inside until an object with "title" turns up.
+    Raises ValueError when there is none — that is a broken answer, not «nothing to improve»."""
+    def objects(text: str):
+        dec = json.JSONDecoder()
+        i = text.find("{")
+        while i != -1:
+            try:
+                obj, end = dec.raw_decode(text, i)
+                yield obj
+                i = text.find("{", end)
+            except ValueError:
+                i = text.find("{", i + 1)
+
+    def walk(x: Any, depth: int = 0) -> dict[str, Any] | None:
+        if depth > 4:
+            return None
+        if isinstance(x, dict):
+            if "title" in x:
+                return x
+            for v in x.values():
+                got = walk(v, depth + 1)
+                if got is not None:
+                    return got
+        elif isinstance(x, list):
+            for v in x[:20]:
+                got = walk(v, depth + 1)
+                if got is not None:
+                    return got
+        elif isinstance(x, str) and "{" in x:
+            for obj in objects(x):
+                got = walk(obj, depth + 1)
+                if got is not None:
+                    return got
+        return None
+    got = walk(raw)
+    if got is None:
+        raise ValueError("в ответе нет предложения (поля title): " + re.sub(r"\s+", " ", raw)[:300])
+    return got
+
+
 BUG_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА — ИСПРАВИТЬ ОШИБКУ (пункт {n} плана, отдел bug control):\n{report}\n\n"
             "Найди настоящую причину (не прячь ошибку за try/except и не ослабляй проверки), исправь её и добавь "
             "регрессионный тест, который падал бы до исправления. Если причина вне кода (сеть, лимит, настройка "
@@ -624,9 +666,10 @@ class UpgradeControl:
                                                          {"role": "user", "content": report + extra}],
                                           competency="reasoning", sensitive=False, max_tokens=3000, heavy=True)
             try:
-                prop = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))  # type: ignore[union-attr]
-            except (AttributeError, ValueError) as e:
-                raise RuntimeError(f"предложение не в JSON: {e}") from e  # retried
+                prop = find_proposal(raw)
+            except ValueError as e:
+                self.tasks.note(tid, "propose_bad", str(e)[:500])
+                raise RuntimeError(f"ответ модели не разобрать, повторю: {e}") from e  # retried
             add_bruce_ideas(self.db, prop.get("next"))
             parts = [str(p).strip() for p in (prop.get("parts") or []) if str(p).strip()][:6]
             if not str(prop.get("title") or "").strip() and planned and parts and not planned.get("bug"):
@@ -642,7 +685,14 @@ class UpgradeControl:
                 return (f"🧬 Upgrade control: задача большая — разбил на шаги ({len(parts)}), делаю их по очереди "
                         f"(каждый с тестами, выкаткой и откатом):\n{steps}")
             if not str(prop.get("title") or "").strip():
-                return self._end(task, "", "idle", str(prop.get("why") or "")[:400])
+                why = str(prop.get("why") or "").strip()[:400]
+                if planned and (planned.get("source") == "владелец" or planned.get("bug")):
+                    # the owner asked for this: never a silent "nothing to improve" — say why and what to do
+                    return self._end(task, planned["text"][:150], "failed",
+                                     (why or "модель не объяснила, почему не взялась") + "\nНапишите задачу "
+                                     "конкретнее (что должно измениться и где) — или повторите: /upgrade now "
+                                     f"{planned['n']}")
+                return self._end(task, "", "idle", why or "модель не нашла, что улучшить сейчас")
             title = str(prop["title"])[:150]
             took = planned["n"] if planned else (prop.get("idea") if item(self.db, prop.get("idea") or "") else None)
             if took:

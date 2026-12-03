@@ -83,6 +83,28 @@ class Terminal:
         return {"command": sys.executable, "args": [str(SANDBOX_MCP), str(conf)]}
 
 
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".upgrade", ".pytest_cache", "Library"}
+
+
+def files_state(root: Path, limit: int = 5000) -> dict[str, float]:
+    """Modification times of the project's files (to say which the agent changed)."""
+    out: dict[str, float] = {}
+    try:
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for f in files:
+                p = Path(dirpath) / f
+                try:
+                    out[p.relative_to(root).as_posix()] = p.stat().st_mtime
+                except OSError:
+                    continue
+                if len(out) >= limit:
+                    return out
+    except OSError:
+        pass
+    return out
+
+
 @dataclass
 class AgentResult:
     agent: str
@@ -136,6 +158,28 @@ class CLIAgent:
     def parse(self, out: str) -> str:
         return out
 
+    HEARTBEAT_S = 60
+
+    async def _heartbeat(self, cwd: Path, task_id: int, started: float) -> None:
+        """The owner sees the agent work: every minute, its time so far and the files it has changed."""
+        before = files_state(cwd)
+        reported: set[str] = set()
+        while True:
+            await asyncio.sleep(self.HEARTBEAT_S)
+            now = files_state(cwd)
+            changed = sorted(p for p, m in now.items() if before.get(p) != m)
+            new = [p for p in changed if p not in reported]
+            reported.update(changed)
+            mins = int((time.time() - started) // 60)
+            text = (f"{self.name} работает {mins} мин" + (f"; изменены: {', '.join(new[:8])}"
+                                                           + (f" и ещё {len(new) - 8}" if len(new) > 8 else "")
+                                                           if new else ""))
+            try:
+                self.db.execute("INSERT INTO task_events(task_id, event, detail, at) VALUES(?,?,?,?)",
+                                (task_id, "agent_step", text[:500], time.time()))
+            except Exception:  # noqa: BLE001 — progress notes never break the agent
+                pass
+
     def env(self) -> dict[str, str]:
         return clean_env()
 
@@ -147,6 +191,7 @@ class CLIAgent:
             prompt += TERMINAL_HINT + (BRUCE_HINT if self.terminal and self.terminal.bruce else "")
             self.attach_terminal(cwd, term)
             env["MCP_TOOL_TIMEOUT"] = "3600000"  # Claude Code: an owner's «Да» or a GPU start takes minutes
+        beat = asyncio.ensure_future(self._heartbeat(cwd, task_id, started))
         try:
             proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd, term), cwd=str(cwd), env=env,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -157,6 +202,7 @@ class CLIAgent:
                 self._log(task_id, started, False, "timeout")
                 return AgentResult(self.name, False, "таймаут")
         finally:
+            beat.cancel()
             if term:
                 self.detach_terminal(cwd)
                 term.unlink(missing_ok=True)
@@ -293,11 +339,19 @@ class AntigravityAgent(CLIAgent):
             pass
 
     def parse(self, out: str) -> str:
-        try:
-            data = json.loads(out.strip().splitlines()[-1])
-        except (json.JSONDecodeError, IndexError):
-            return out
-        return str(data.get("response") or out)
+        """`agy -p --output-format json`: the answer under "response" (or "result"/"text"), the JSON either the
+        whole output (maybe pretty-printed) or its last line."""
+        text = out.strip()
+        for cand in (text, text.splitlines()[-1] if text else ""):
+            try:
+                data = json.loads(cand)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(data, dict):
+                for k in ("response", "result", "text", "output"):
+                    if isinstance(data.get(k), str) and data[k].strip():
+                        return data[k]
+        return out
 
 
 class CopilotAgent(CLIAgent):
@@ -557,6 +611,8 @@ async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, n
                        + "; ".join(stopped) + ". Часть файлов может быть уже изменена. Сначала посмотри, что сделано "
                        "(прочитай изменённые файлы, запусти тесты), и доведи работу до конца, не начиная заново и не "
                        "ломая то, что уже сделано правильно.")
+        note(task["id"], "agent_start", f"{AGENT_LABELS.get(a.name, a.name)} начал работу"
+             + (" (продолжает за предыдущим)" if stopped else ""))
         res = await a.run(prompt + handoff, cwd, task["id"], timeout_s)
         why = "ok" if res.ok else ("лимит" if res.limited else "ошибка")
         note(task["id"], "handoff", f"→ {a.name}: {why}")

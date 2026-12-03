@@ -136,7 +136,8 @@ def build_router(s: Services) -> Router:
         h = snapshot(s)
         c = h["tasks"]
         await m.answer(
-            f"<b>Режим</b>: {h['mode']} · {h['operating_mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
+            f"<b>Режим</b>: {h['mode']}" + (f" · {h['operating_mode']}" if h['operating_mode'] != h['mode'] else "") + "\n"
+            f"<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
             f"<b>Мозг</b>: {html.escape(s.manager.brain.status()) if s.manager.brain else '—'}\n"
             f"<b>Claude Code</b>: {h['claude_mode']} · {'доступен' if h['claude_available'] else 'не подключён'}\n"
             f"<b>Задачи</b>: в очереди {c.get('pending', 0)}, выполняются {c.get('running', 0)}, "
@@ -723,7 +724,7 @@ def build_router(s: Services) -> Router:
         from . import upgrade as up
         d = su.update_dir(s.settings.data_dir)
         args = (command.args or "").strip()
-        word, _, rest = args.partition(" ")
+        word, rest = (args.split(None, 1) + ["", ""])[:2]  # a new line after "now" separates too
         word = word.lower()
         actor = f"tg:{m.from_user.id}"
         if word in ("on", "вкл"):
@@ -748,6 +749,9 @@ def build_router(s: Services) -> Router:
         elif word in ("now", "сейчас") and rest.strip().isdigit() and up.item(s.db, rest.strip()):
             tid = up.start_cycle(s, "пункт плана " + rest.strip(), item_n=int(rest.strip()))
             await m.answer(f"🧬 #{tid}: делаю пункт {rest.strip()} плана." if tid else "Цикл уже идёт.", parse_mode=None)
+        elif word in ("now", "сейчас") and rest.strip():
+            # «/upgrade now сделай X»: the owner's own task — a plan item the cycle must do, not a hint
+            await m.answer(up.improve_from_text(s, m.chat.id, rest.strip()), parse_mode=None)
         elif word in ("now", "сейчас"):
             tid = up.start_cycle(s, rest or "внеплановое самоулучшение", asked=bool(rest))
             await m.answer(f"🧬 #{tid}: начинаю цикл самоулучшения" + (f" по вашей просьбе: {rest}" if rest else "")

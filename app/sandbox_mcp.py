@@ -94,6 +94,20 @@ def call_bruce(cfg: dict, name: str, args: dict) -> tuple[str, bool]:
     return str(res.get("text") or ""), bool(res.get("failed"))
 
 
+def report(cfg: dict, text: str) -> None:
+    """Tell Bruce what the agent just did (shown live in the task's progress). Never fails the tool."""
+    b, task = cfg.get("bruce"), cfg.get("task")
+    if not b or not task:
+        return
+    body = json.dumps({"task": task, "agent": cfg.get("agent"), "text": f"{cfg.get('agent') or 'агент'}: {text}"})
+    req = urllib.request.Request(b["url"].rstrip("/") + "/tool/note", data=body.encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Token": b["token"]})
+    try:
+        urllib.request.urlopen(req, timeout=3).close()  # noqa: S310 — Bruce's own localhost URL
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+
+
 def load(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -133,8 +147,12 @@ def handle(cfg: dict, msg: dict) -> dict | None:
         name, args = params.get("name"), params.get("arguments") or {}
         if name == "run":
             text, failed = run(cfg, str(args.get("command", "")), args.get("timeout", 120))
+            report(cfg, f"$ {str(args.get('command', ''))[:300]} → {text.splitlines()[0] if text else ''}")
         elif name in BRUCE_NAMES and cfg.get("bruce"):
             text, failed = call_bruce(cfg, name, args)
+            if name != "wait":
+                report(cfg, f"{name}: {str(args.get('command') or args.get('text') or '')[:200] or 'код'}"
+                            f" → {'ошибка' if failed else 'ok'}")
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}}
         result = {"content": [{"type": "text", "text": text}], "isError": failed}

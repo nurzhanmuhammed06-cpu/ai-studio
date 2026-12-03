@@ -116,3 +116,50 @@ async def test_edge_tts_retries_after_rate_limit(tmp_path, monkeypatch):
 def test_voice_requests_route_to_video():
     from app.intent import quick_intent
     assert quick_intent("напиши и озвучь поздравление") == "video"
+
+
+@pytest.mark.skipif(not (CHROME and shutil.which("ffmpeg")), reason="needs Chromium and ffmpeg")
+async def test_video_uses_real_footage_not_slides(make_services, monkeypatch, tmp_path):
+    """«Сделай видео» used to give a slideshow; with a Pixabay key every scene shows a real stock clip."""
+    monkeypatch.setenv("CHROMIUM_PATH", CHROME)
+    from app import stock
+
+    def responder(messages):
+        return json.dumps({"title": "Ночной город", "description": "д", "tags": ["город"],
+                           "scenes": [{"narration": "Первая.", "headline": "Огни: «города»", "footage": "city night"},
+                                      {"narration": "Вторая.", "headline": "Итог", "footage": "nothing here"}]})
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=responder))
+    src = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=1", str(src)],
+                   capture_output=True, check=True)
+    asked = []
+
+    async def videos(key, q, n=3, max_w=1920):
+        asked.append(q)
+        return [{"url": "https://cdn/x.mp4", "author": "Анна", "page": "p"}] if q == "city night" else []
+
+    async def download(item, dest):
+        shutil.copy(src, dest)
+        return dest
+    monkeypatch.setattr(stock, "pixabay_videos", videos)
+    monkeypatch.setattr(stock, "download", download)
+
+    async def fake_tts(text, out):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(out)],
+                       capture_output=True, check=True)
+    s.videos.tts, s.videos.stock_key = fake_tts, "pk"
+
+    async def notify(task):
+        pass
+    s.executor.notify = notify
+    tid = s.tasks.create("видео про ночной город", kind="video", chat_id=OWNER)
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    clips = t["checkpoint"]["clips"]
+    assert clips["1"]["query"] == "city night" and clips["2"] is None  # no clip: that scene keeps a slide
+    assert "видеокадры в 1 из 2 сцен" in t["result"] and "Анна" in t["result"]
+    assert Path(t["checkpoint"]["video"]).stat().st_size > 10_000

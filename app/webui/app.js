@@ -9,10 +9,13 @@ const S = { view: "chat", conv: null, convs: [], commands: [], lastEvent: 0, las
 const KIND = { chat: "Чат", plan: "План", step: "Шаг", synthesize: "Итог", deep: "Большой проект", project: "Проект",
   project_edit: "Правка проекта", code: "Код", web: "Браузер", video: "Ролик", edit: "Монтаж", unity: "Unity",
   blender: "Blender", image: "GIMP", gen: "Картинка", music: "Музыка", desktop: "Экран", remote: "PowerShell",
-  trailer: "Трейлер", upgrade: "Самоулучшение", milestone: "Этап" };
+  trailer: "Трейлер", upgrade: "Самоулучшение", milestone: "Этап", improve: "Улучшение", setenv: "Ключ",
+  agent_host: "Сервер", agent_gpu: "Видеокарта", fix: "Исправление" };
 const STATUS = { pending: "в очереди", running: "работает", waiting: "ждёт вас", paused: "пауза", completed: "готово",
   failed: "ошибка", cancelled: "отменено", deferred: "отложено" };
 const ACTIVE = ["pending", "running", "waiting", "paused"];
+const STAGE = { sync: "свежий код с GitHub", propose: "выбираю, что улучшить", prepare: "готовлю копию кода",
+  code: "агент пишет код", exam: "экзамен: все тесты", review: "ревью правки", deploy: "выкатка", canary: "наблюдение" };
 
 // ---------- api ----------
 async function api(path, opts = {}) {
@@ -170,6 +173,8 @@ function taskCard(t) {
     : t.status === "failed" ? `<div class="result" style="color:var(--bad)">${esc(t.error || "")}</div>` : "";
   return `<div class="tcard" data-task="${t.id}"><div class="head"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="goal">${esc(t.goal || "")}</span>${pill(t.status)}</div>
     ${t.deferred_reason && live ? `<div class="muted small" style="margin-top:6px">⏳ ${esc(t.deferred_reason)}</div>` : ""}
+    ${live && t.last_step ? `<div class="small step" style="margin-top:6px">▶ ${esc(t.last_step.text)} <span class="muted">· ${ago(t.last_step.at)}</span></div>` : ""}
+    ${live && t.stage ? `<div class="muted small">этап: ${esc(STAGE[t.stage] || t.stage)}</div>` : ""}
     ${askBox(t)}${res}${mediaBox(t.media)}
     ${live ? '<div class="progress-bar"><i></i></div>' : ""}
     <div style="margin-top:8px;display:flex;gap:8px"><a data-open-task="${t.id}">Подробнее и ход работы</a>${live ? `<a data-cancel="${t.id}" style="color:var(--bad);margin-left:auto">Отменить</a>` : ""}</div></div>`;

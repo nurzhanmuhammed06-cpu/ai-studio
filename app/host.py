@@ -145,12 +145,17 @@ def start_setenv(s, chat_id: int, name: str, value: str) -> str:
     """The owner sent a key: park it (never in the task or the chat) and ask «Да» with buttons."""
     if not ENV_NAME.match(name) or not value or any(c.isspace() for c in value):
         return "Не понял ключ. Формат: /setenv ИМЯ значение (например: /setenv GROQ_API_KEY gsk_…)"
+    if not available(s.settings.data_dir):  # say it now, not after a useless «Да»; the value is not kept
+        return (f"🔑 {name} не записан: служба сервера ещё не установлена. На сервере один раз выполните\n"
+                "sudo bash scripts/install_updater.sh\nи пришлите ключ снова. Значение я нигде не сохранил.")
     tid = s.tasks.create(f"записать {name} в .env на сервере", kind="setenv", goal=f"Ключ {name}",
                          chat_id=chat_id, priority=0)
     s.tasks.checkpoint(tid, {"name": name})
     stash_secret(s.settings.data_dir, tid, value)
     s.executor.wake()
-    return (f"🔑 Получил {name} (сообщение с ключом удалено, в память и журналы он не попадёт). "
+    from .web import is_web_chat
+    where = "в истории чата видно только имя" if is_web_chat(chat_id) else "сообщение с ключом удалено"
+    return (f"🔑 Получил {name} ({where}, в память и журналы значение не попадёт). "
             f"Сейчас спрошу «Да» — после него запишу в .env и перезапущусь (задача #{tid}).")
 
 

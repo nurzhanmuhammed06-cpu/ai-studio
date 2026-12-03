@@ -68,3 +68,44 @@ async def test_a_big_request_is_split_into_steps(make_services, tmp_path):
     steps = [i for i in items if i.get("parent") == orig["n"]]
     assert orig["status"] == "split" and len(steps) == 3 and all(i["now"] and i["status"] == "queued" for i in steps)
     assert "шаг 1/3: модель данных и тесты" in up.due_owner_item(s.db)["text"]  # the steps go one after another
+
+
+def test_upgrade_now_with_text_is_the_owners_task_not_a_hint(make_services):
+    """«/upgrade now\\nтекст» (the web chip, then a new line) used to start a free cycle that ignored the text and
+    ended with «нечего улучшать»; now the text becomes the owner's plan item that the cycle must do."""
+    from app.web import service_command
+    s, _ = make_services([spec("p", "p")])
+    s.upgrade.sandbox = types.SimpleNamespace(enabled=True)
+    reply, tid = service_command(s, OWNER, "upgrade", "now \nдобавь команду /weather", "web:test")
+    assert tid and f"#{tid}" in reply
+    it = next(i for i in up.plan(s.db) if "weather" in i["text"])
+    assert it["source"] == "владелец" and it["task"] == tid
+    assert (s.tasks.get(tid)["checkpoint"] or {}).get("item") == it["n"]
+
+
+@pytest.mark.asyncio
+async def test_owner_item_the_model_refuses_is_reported_with_a_reason(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p", comps=("reasoning",))], FakeLLM(responder=lambda m: '{"title":"","why":""}'))
+    projects = s.settings.data_dir / "projects"
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, FakeSandbox(projects), projects,
+                         src_root=fake_src(tmp_path / "src"))
+    n = up.add_idea(s.db, "сделай что-то неясное", source="владелец", priority="high")
+    tid = s.tasks.create("x", kind="upgrade")
+    s.tasks.checkpoint(tid, {"stage": "propose", "item": n})
+    res = await ctl.handle(s.tasks.get(tid))
+    assert "не вышло" in res and "конкретнее" in res and f"/upgrade now {n}" in res
+
+
+def test_proposal_is_found_inside_wrappers_and_garbage_is_not_nothing_to_improve():
+    """Antigravity wraps its answer ({"response": "...json..."}): Bruce used to read the wrapper, find no title
+    and end every cycle — owner's tasks and bug fixes too — with «нечего улучшать» and no reason."""
+    inner = {"title": "Починить X", "plan": "…"}
+    wrapped = json.dumps({"response": "Вот план:\n```json\n" + json.dumps(inner, ensure_ascii=False) + "\n```",
+                          "stats": {"tokens": 5}}, ensure_ascii=False)
+    assert up.find_proposal(wrapped)["title"] == "Починить X"
+    assert up.find_proposal('текст {"title":"", "why":"всё хорошо"} ещё')["why"] == "всё хорошо"
+    with pytest.raises(ValueError):
+        up.find_proposal('{"response": "не могу", "stats": {}}')
+    from app.cli_agents import AntigravityAgent
+    pretty = json.dumps({"response": '{"title":"Y"}', "x": 1}, indent=2)
+    assert AntigravityAgent.parse(None, pretty) == '{"title":"Y"}'

@@ -86,6 +86,11 @@ class AgentTools:
         except ValueError:
             args = {}
         name = request.match_info["name"]
+        if name == "note":  # the agent's terminal reports what it runs: the owner watches it live
+            tid = int(args.get("task") or 0) if str(args.get("task") or "").isdigit() else 0
+            if tid and self.s.tasks.get(tid):
+                self.s.tasks.note(tid, "agent_step", host.mask(self.s, str(args.get("text") or ""))[:500])
+            return web.json_response({"ok": True})
         fn = {"server": self.server, "windows": self.windows, "gpu_python": self.gpu_python,
               "bruce_chat": self.bruce_chat, "wait": self.wait}.get(name)
         if fn is None:
