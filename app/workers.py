@@ -69,6 +69,11 @@ class WorkerHub:
     def heartbeat(self, name: str, capabilities: list[str], info: dict | None = None,
                   now: float | None = None) -> None:
         now = now or time.time()
+        prev = self.db.one("SELECT last_seen FROM workers WHERE name=?", (name,))
+        if not prev or now - prev["last_seen"] > self.online_s:
+            # a worker just came up (e.g. the VM finished booting): tasks waiting for it re-check now
+            self.db.execute("UPDATE tasks SET not_before=0 WHERE status='pending' AND kind IN "
+                            "('remote','unity','blender','image')")
         self.db.execute(
             "INSERT INTO workers(name, capabilities, info, last_seen) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE "
             "SET capabilities=excluded.capabilities, info=excluded.info, last_seen=excluded.last_seen",

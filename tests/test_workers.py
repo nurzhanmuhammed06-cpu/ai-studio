@@ -433,3 +433,11 @@ async def test_unity_build_screenshot_review_asks_for_one_more_round(make_servic
     finally:
         await s.executor.stop()
     assert fixes and "добавь цвет и свет" in fixes[0]
+
+
+def test_worker_coming_online_wakes_waiting_tasks(make_services):
+    s, _ = make_services([spec("p", "p")])
+    tid = s.tasks.create("x", kind="unity")
+    s.tasks.defer(tid, time.time() + 600, "жду рабочего")
+    s.workers.heartbeat("w", ["unity"])
+    assert s.db.one("SELECT not_before FROM tasks WHERE id=?", (tid,))["not_before"] == 0
