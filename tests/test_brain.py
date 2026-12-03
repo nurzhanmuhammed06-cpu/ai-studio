@@ -83,3 +83,12 @@ async def test_sensitive_and_switched_off_stay_on_free_models(brain_services, co
 def test_without_codex_installed_brain_says_why(make_services):
     s, _ = make_services([spec("a", "alpha")])
     assert not s.manager.brain.active() and "не установлен" in s.manager.brain.status()
+
+
+async def test_without_chatgpt_thinking_goes_to_the_strongest_free_model(make_services):
+    s, fake = make_services([spec("weak", "weak", quality=5), spec("strong", "strong", quality=8)])
+    t = await run_chat(s, "объясни рекурсию")
+    assert "answer from strong" in t["result"]
+    fake.behaviour["strong"] = "quota"
+    t = await run_chat(s, "а теперь хвостовую рекурсию")
+    assert t["status"] == "completed" and "answer from weak" in t["result"]

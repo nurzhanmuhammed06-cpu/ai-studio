@@ -88,6 +88,38 @@ models:
     rpd: 50
     trains_on_data: false
     cost_per_mtok_usd: 0
+  # "ChatGPT-class" for free: GPT-4.1 on GitHub Models (any GitHub account; low daily limit) and OpenAI's
+  # open gpt-oss-120b on Groq and Cerebras. Limits are estimates; the router learns real ones from 429s.
+  - id: github-gpt-4.1
+    provider: github
+    model: openai/gpt-4.1
+    quality: 8
+    context: 128000
+    competencies: [writing, reasoning, coding, review, research]
+    rpm: 10
+    rpd: 50
+    trains_on_data: false
+    cost_per_mtok_usd: 0
+  - id: groq-gpt-oss-120b
+    provider: groq
+    model: openai/gpt-oss-120b
+    quality: 8
+    context: 128000
+    competencies: [reasoning, coding, math, writing, fast]
+    rpm: 30
+    rpd: 1000
+    trains_on_data: false
+    cost_per_mtok_usd: 0
+  - id: cerebras-gpt-oss-120b
+    provider: cerebras
+    model: gpt-oss-120b
+    quality: 8
+    context: 64000
+    competencies: [reasoning, coding, math, writing, fast]
+    rpm: 30
+    rpd: 14400
+    trains_on_data: false
+    cost_per_mtok_usd: 0
   - id: github-gpt-mini
     provider: github
     model: openai/gpt-4.1-mini

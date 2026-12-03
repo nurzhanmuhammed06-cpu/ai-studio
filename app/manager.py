@@ -52,6 +52,7 @@ COMPETENCY_HINTS = {
 }
 
 MAX_STEPS = 6
+STRONG_QUALITY = 8  # "thinking" calls prefer models at least this good (data/models.yaml quality)
 # Planning a task graph needs a reasonably strong model; a weak local model would produce a bad plan,
 # so in local-only mode planning waits for a cloud model instead (audit §11.3: safe deferral).
 PLAN_MIN_QUALITY = 6
@@ -155,6 +156,14 @@ class AIManager:
                 return text, "chatgpt"
             if self.tasks:
                 self.tasks.note(task["id"], "handoff", "chatgpt → бесплатные модели")
+        if strong and min_quality < STRONG_QUALITY:
+            # thinking without ChatGPT: the strongest free model that is available now, else the usual pick
+            try:
+                return await self._ask(task, messages, competency=competency, sensitive=sensitive,
+                                       max_tokens=max_tokens, min_quality=STRONG_QUALITY, timeout_s=timeout_s,
+                                       allow_claude=False)
+            except (Deferred, PermanentError):
+                pass
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
                                          task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality,

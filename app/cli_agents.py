@@ -154,14 +154,15 @@ class GPTBrain:
         return self.wanted() and self.codex.is_on() and time.time() >= self.cooling_until()
 
     def status(self) -> str:
+        strongest = "сильнейшие бесплатные модели (GPT-4.1, gpt-oss-120b, Gemini — какие есть ключи)"
         if not self.wanted():
-            return "бесплатные модели (/brain gpt — включить ChatGPT)"
+            return strongest
         if not self.codex.available():
-            return "ChatGPT выбран, но Codex CLI не установлен на сервере — пока бесплатные модели"
+            return strongest + "; Codex не установлен"
         if not self.codex.is_on():
-            return "ChatGPT выбран, но выключен командой /gpt off — пока бесплатные модели"
+            return strongest + "; Codex выключен (/gpt on)"
         if time.time() < self.cooling_until():
-            return "ChatGPT отдыхает после лимита, временно бесплатные модели"
+            return strongest + "; ChatGPT отдыхает после лимита"
         return "ChatGPT (ваша подписка)"
 
     @staticmethod
