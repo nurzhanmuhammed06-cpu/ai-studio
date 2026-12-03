@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from . import approvals, critic
+from .manager import pin_of
 from .cli_agents import delegate
 from .executor import PermanentError
 from .projects import detect_and_plan, make_zip, safe_path, strip_fences
@@ -125,9 +126,17 @@ class CodeAgent:
             # below then runs it in the sandbox, reads the errors and fixes them. If every CLI fails or hits a
             # limit, the free models do the whole job.
             prefer = cp.get("prefer_agent")
+            skip = set(cp.get("skip_agents") or ())
+            pin = pin_of(self.tasks, task)  # a model the owner chose in advance (scheduled task)
+            if pin in ("claude-code", "antigravity", "codex", "chatgpt"):
+                prefer = "codex" if pin == "chatgpt" else pin
+                if pin == "claude-code":
+                    self.m.claude.approve(tid)
+            elif pin:  # the free models (or one of them): no subscription agents
+                skip |= {a.name for a in self.agents}
             agents = sorted(self.agents, key=lambda a: a.name != prefer) if prefer else self.agents
             res, tried = await delegate(agents, DELEGATE_PROMPT.format(request=task["request"]), root, task,
-                                        self.tasks.note, skip=set(cp.get("skip_agents") or ()))
+                                        self.tasks.note, skip=skip)
             if res:
                 log.append(f"{res.agent}: написал код")
                 last_obs = (f"{res.agent} уже выполнил задачу в этой папке и сообщает:\n{res.text[:OBS_LIMIT]}\n\n"

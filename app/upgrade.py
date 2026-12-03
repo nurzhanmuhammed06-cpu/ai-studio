@@ -64,8 +64,12 @@ PROPOSE_PROMPT = (
     'Ответь ТОЛЬКО JSON: {"title":"коротко, по-русски","kind":"fix|quality|simplify|feature",'
     '"why":"почему это важнее всего сейчас, с цифрами из отчёта","plan":"что именно изменить, по шагам",'
     '"files":["app/…"],"test":"какой тест докажет, что стало лучше","risk":"low|medium|high",'
-    '"idea":"номер идеи из списка, если берёшь её, иначе пусто"} '
-    'или {"title":"","why":"почему сейчас нечего улучшать"}.')
+    '"idea":"номер идеи из списка, если берёшь её, иначе пусто",'
+    '"next":["до 3 других полезных улучшений на будущие циклы, коротко"]} '
+    'или {"title":"","why":"почему сейчас нечего улучшать (или почему это задание из плана невыполнимо)"}.')
+PLAN_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт {n}): {text}\n"
+             "Составь предложение именно для этого пункта (в idea укажи {n}). Если его нельзя сделать безопасно и "
+             "проверяемо одной правкой — верни title пустым и объясни в why, что мешает и как его разбить.")
 
 CODE_PROMPT = (
     "Ты улучшаешь собственный код ИИ-студии Bruce. В этой папке — копия его исходников: app (код), tests "
@@ -131,23 +135,127 @@ def log_entry(db, task_id: int, title: str, status: str, detail: str = "") -> No
     db.set_setting("upgrade_journal", j[-JOURNAL_MAX:])
 
 
+# --- the plan of improvements ----------------------------------------------------------------------------------
+# Items: {n, text, source (владелец | bruce | качество), priority (high | normal | low), order, status, at,
+#         not_before, task (the cycle that took it), result}. Status: queued → working → deployed → kept | reverted,
+#         or failed | rejected | idle (could not be done), or dismissed (the owner removed it).
+# Cycles take the owner's plan first, in its order (priority, then position); with nothing due they choose
+# themselves and add what they took (and up to NEXT_MAX ideas for later) as Bruce's items the owner can dismiss.
+PLAN_KEY = "upgrade_plan"
+PRIORITIES = {"high": 0, "normal": 1, "low": 2}
+OPEN = ("queued", "working")
+FINISHED_KEEP = 80
+NEXT_MAX, BRUCE_QUEUED_MAX = 3, 10
+
+
+def plan(db) -> list[dict[str, Any]]:
+    items = db.get_setting(PLAN_KEY)
+    if items is None:  # the older flat list of ideas becomes the plan
+        items = [{**i, "status": "queued", "priority": "normal", "order": k}
+                 for k, i in enumerate(db.get_setting("upgrade_ideas", []) or [])]
+        db.set_setting(PLAN_KEY, items)
+    return [dict(i) for i in items]
+
+
+def _save(db, items: list[dict[str, Any]]) -> None:
+    open_ = [i for i in items if i.get("status") in OPEN]
+    done = [i for i in items if i.get("status") not in OPEN][-FINISHED_KEEP:]
+    db.set_setting(PLAN_KEY, open_ + done)
+
+
+def _sort_key(i: dict[str, Any]) -> tuple:
+    return PRIORITIES.get(i.get("priority") or "normal", 1), float(i.get("order") or 0), int(i["n"])
+
+
 def ideas(db) -> list[dict[str, Any]]:
-    return list(db.get_setting("upgrade_ideas", []) or [])
+    """The queue: items still to do, in the order cycles will take them."""
+    return sorted((i for i in plan(db) if i.get("status") == "queued"), key=_sort_key)
 
 
-def add_idea(db, text: str, source: str = "владелец") -> int:
-    items = ideas(db)
+def add_idea(db, text: str, source: str = "владелец", priority: str = "normal",
+             not_before: float | None = None, status: str = "queued") -> int:
+    items = plan(db)
     n = max([int(i["n"]) for i in items] or [0]) + 1
-    items.append({"n": n, "text": text.strip()[:1000], "source": source, "at": time.time()})
-    db.set_setting("upgrade_ideas", items[-50:])
+    order = max([float(i.get("order") or 0) for i in items if i.get("status") in OPEN] or [0]) + 1
+    items.append({"n": n, "text": text.strip()[:1000], "source": source, "at": time.time(), "status": status,
+                  "priority": priority if priority in PRIORITIES else "normal", "order": order,
+                  "not_before": not_before or None, "task": None, "result": ""})
+    _save(db, items)
     return n
 
 
+def item(db, n: Any) -> dict[str, Any] | None:
+    return next((i for i in plan(db) if str(i["n"]) == str(n).strip()), None)
+
+
+def update_item(db, n: Any, **fields: Any) -> dict[str, Any] | None:
+    items = plan(db)
+    for i in items:
+        if str(i["n"]) == str(n).strip():
+            if "priority" in fields and fields["priority"] not in PRIORITIES:
+                fields.pop("priority")
+            if "text" in fields:
+                fields["text"] = str(fields["text"]).strip()[:1000]
+            i.update(fields)
+            _save(db, items)
+            return i
+    return None
+
+
 def drop_idea(db, n: Any) -> None:
-    db.set_setting("upgrade_ideas", [i for i in ideas(db) if str(i["n"]) != str(n).strip()])
+    """The owner removes an item from the plan (it stays in the history as dismissed)."""
+    it = item(db, n)
+    if it and it.get("status") == "queued":
+        update_item(db, n, status="dismissed")
 
 
-STATUS_RU = {"deployed": "✅ выкачено", "kept": "🟢 прижилось", "reverted": "↩️ откачено", "rejected": "🚫 отклонено",
+def reorder(db, ns: list[Any]) -> None:
+    """New order of the queued items (the owner dragged them): positions 1, 2, 3 …"""
+    pos = {str(n): k for k, n in enumerate(ns, 1)}
+    items = plan(db)
+    for i in items:
+        if str(i["n"]) in pos:
+            i["order"] = pos[str(i["n"])]
+    _save(db, items)
+
+
+def next_item(db, now: float | None = None) -> dict[str, Any] | None:
+    now = now or time.time()
+    return next((i for i in ideas(db) if float(i.get("not_before") or 0) <= now), None)
+
+
+def due_owner_item(db, now: float | None = None) -> dict[str, Any] | None:
+    """An item the owner timed ("не раньше …") that is now due: it starts a cycle without waiting for the schedule."""
+    now = now or time.time()
+    return next((i for i in ideas(db) if i.get("not_before") and float(i["not_before"]) <= now), None)
+
+
+def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
+    items = plan(db)
+    for i in items:
+        if i.get("task") == task_id and i.get("status") in (*OPEN, "deployed"):
+            i["status"], i["result"] = status, detail[:500]
+            i["finished_at"] = time.time()
+    _save(db, items)
+
+
+def add_bruce_ideas(db, texts: Any) -> list[int]:
+    """Ideas the cycle found for later: queued at the end, marked as Bruce's (the owner sees and may dismiss them)."""
+    if not isinstance(texts, list):
+        return []
+    have = {i["text"].strip().lower() for i in plan(db)}
+    queued = sum(1 for i in ideas(db) if i.get("source") == "bruce")
+    out = []
+    for t in texts[:NEXT_MAX]:
+        t = str(t or "").strip()
+        if not t or t.lower() in have or queued >= BRUCE_QUEUED_MAX:
+            continue
+        out.append(add_idea(db, t, source="bruce", priority="low"))
+        queued += 1
+    return out
+
+
+STATUS_RU = {"queued": "🕓 в очереди", "working": "⚙️ в работе", "dismissed": "✕ убрано", "deployed": "✅ выкачено", "kept": "🟢 прижилось", "reverted": "↩️ откачено", "rejected": "🚫 отклонено",
              "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать"}
 
 
@@ -200,9 +308,11 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
                          + (f"\n   {e['detail'][:200]}" if e.get("detail") else ""))
     ii = ideas(db)
     if ii:
-        lines.append("\nИдеи в очереди: " + "; ".join(f"{i['n']}. {i['text'][:60]}" for i in ii[-5:]))
-    lines.append("\n/upgrade on|off · /upgrade now · /upgrade idea текст · /upgrade every 12 · "
-                 "/upgrade agent auto|claude|agy|gpt|free")
+        lines.append("\nПлан улучшений (по порядку):")
+        lines += [f"{i['n']}. {'❗' if i.get('priority') == 'high' else ''}{i['text'][:80]}"
+                  + (" (Bruce)" if i.get("source") == "bruce" else "") for i in ii[:8]]
+    lines.append("\n/upgrade on|off · /upgrade now [N или текст] · /upgrade idea текст · /upgrade drop N · "
+                 "/upgrade top N · /upgrade every 12 · /upgrade agent auto|claude|agy|gpt|free")
     return "\n".join(lines)
 
 
@@ -416,6 +526,7 @@ class UpgradeControl:
 
     def _end(self, task: dict[str, Any], title: str, status: str, detail: str) -> str:
         log_entry(self.db, task["id"], title or "цикл самоулучшения", status, detail)
+        finish_item(self.db, task["id"], status, detail)
         shutil.rmtree(self._work(task["id"]), ignore_errors=True)
         shutil.rmtree(self._base(task["id"]).parent, ignore_errors=True)
         icon = STATUS_RU.get(status, status)
@@ -434,6 +545,14 @@ class UpgradeControl:
                 raise PermanentError("Для самоулучшения нужна песочница для тестов: SANDBOX_TOKEN в .env.")
             report = observe(self.db, self.src)
             extra = f"\n\nПросьба владельца на этот цикл: {task['request']}" if cp.get("asked") else ""
+            planned = item(self.db, cp["item"]) if cp.get("item") else (None if cp.get("asked")
+                                                                       else next_item(self.db))
+            if planned and planned.get("status") in ("queued", "working"):
+                update_item(self.db, planned["n"], status="working", task=tid)
+                self.tasks.update_checkpoint(tid, item=planned["n"])
+                extra += PLAN_TASK.format(n=planned["n"], text=planned["text"])
+            else:
+                planned = None
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": PROPOSE_PROMPT},
                                                          {"role": "user", "content": report + extra}],
                                           competency="reasoning", sensitive=False, max_tokens=3000, heavy=True)
@@ -441,11 +560,15 @@ class UpgradeControl:
                 prop = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))  # type: ignore[union-attr]
             except (AttributeError, ValueError) as e:
                 raise RuntimeError(f"предложение не в JSON: {e}") from e  # retried
+            add_bruce_ideas(self.db, prop.get("next"))
             if not str(prop.get("title") or "").strip():
                 return self._end(task, "", "idle", str(prop.get("why") or "")[:400])
-            if prop.get("idea"):
-                drop_idea(self.db, prop["idea"])
             title = str(prop["title"])[:150]
+            took = planned["n"] if planned else (prop.get("idea") if item(self.db, prop.get("idea") or "") else None)
+            if took:
+                update_item(self.db, took, status="working", task=tid)
+            else:  # Bruce's own choice: it goes into the plan too, so the owner sees what is being done
+                update_item(self.db, add_idea(self.db, title, source="bruce"), status="working", task=tid)
             cp = self.tasks.update_checkpoint(tid, proposal=prop, stage="prepare")
             stage = "prepare"
 
@@ -551,13 +674,14 @@ class UpgradeControl:
 
 
 # --- the schedule and the canary -------------------------------------------------------------------------------
-def start_cycle(s, request: str = "плановое самоулучшение", asked: bool = False) -> int | None:
+def start_cycle(s, request: str = "плановое самоулучшение", asked: bool = False,
+                item_n: int | None = None) -> int | None:
     active = s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')")
     if active:
         return None
     owner = s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else None
     tid = s.tasks.create(request, kind="upgrade", goal="Самоулучшение", priority=3, chat_id=owner)
-    s.tasks.checkpoint(tid, {"asked": asked})
+    s.tasks.checkpoint(tid, {"asked": asked, **({"item": item_n} if item_n else {})})
     s.db.set_setting("upgrade_last_start", time.time())
     s.executor.wake()
     return tid
@@ -568,6 +692,7 @@ def tick(s, now: float | None = None) -> str | None:
     now = now or time.time()
     db = s.db
     d = su.update_dir(s.settings.data_dir)
+    reconcile(db)
     can = db.get_setting("upgrade_canary")
     if can and now - float(can["since"]) >= CANARY_S:
         n, rate = failure_rate(db, float(can["since"]), now)
@@ -578,16 +703,34 @@ def tick(s, now: float | None = None) -> str | None:
             db.set_setting("upgrade_canary", None)
             log_entry(db, can["task"], can["title"], "reverted",
                       f"после правки провалилось {rate:.0%} задач (было {float(can['base_rate']):.0%}) — откатываю")
+            finish_item(db, can["task"], "reverted", f"провалов {rate:.0%} — откачено")
             return f"↩️ Upgrade control: «{can['title']}» ухудшило работу ({rate:.0%} провалов) — откатываю."
         db.set_setting("upgrade_canary", None)
         log_entry(db, can["task"], can["title"], "kept", f"задач после правки: {n}, провалов {rate:.0%}")
+        finish_item(db, can["task"], "kept", f"прижилось: задач {n}, провалов {rate:.0%}")
         return None
     if not enabled(db) or can:
         return None
-    if now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
+    timed = due_owner_item(db, now)
+    if not timed and now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
         return None
     busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")
     if busy and busy["n"]:
         return None  # the owner's work first
-    start_cycle(s)
+    start_cycle(s, item_n=timed["n"] if timed else None)
     return None
+
+
+def reconcile(db) -> None:
+    """A cycle that died with an error (or was cancelled) leaves its plan item "working": give it its outcome."""
+    for i in plan(db):
+        if i.get("status") == "working" and i.get("task"):
+            t = db.one("SELECT status, error FROM tasks WHERE id=?", (i["task"],))
+            if t is None or t["status"] in ("failed", "cancelled"):
+                finish_item(db, i["task"], "failed", (t or {}).get("error") or "цикл прерван")
+
+
+def next_cycle_at(db) -> float | None:
+    if not enabled(db):
+        return None
+    return float(db.get_setting("upgrade_last_start", 0) or 0) + every_h(db) * 3600

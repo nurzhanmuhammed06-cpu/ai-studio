@@ -114,10 +114,10 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
         system = messages[0]["content"]
         if "upgrade control, отдел самоулучшения" in system:
             assert "## Задачи за 7 дн." in messages[1]["content"] and "app/calc.py" in messages[1]["content"]
-            assert "1. (владелец) умножение" in messages[1]["content"]
+            assert "ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт 1): умножение" in messages[1]["content"]
             return json.dumps({"title": "Умножение в калькуляторе", "kind": "feature", "why": "просил владелец",
                                "plan": "добавить mul", "files": ["app/calc.py"], "test": "test_mul",
-                               "risk": "low", "idea": "1"})
+                               "risk": "low", "idea": "1", "next": ["деление в калькуляторе"]})
         if "строгий ревьюер изменений" in system:
             assert "def mul" in messages[1]["content"]
             return '{"verdict":"ship","notes":"аккуратно"}'
@@ -177,7 +177,9 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
     assert "выкачено" in t["result"] and "Умножение" in t["result"]
     assert codes == [("claude-code", True), ("claude-code", True)]  # exam failed once → one fix round
     assert sum("exam.sh install" in c for c in sandbox.calls) == 1
-    assert up.ideas(s.db) == [] and up.journal(s.db)[-1]["status"] == "deployed"
+    assert [i["text"] for i in up.ideas(s.db)] == ["деление в калькуляторе"]  # Bruce's idea for later
+    assert up.ideas(s.db)[0]["source"] == "bruce" and up.journal(s.db)[-1]["status"] == "deployed"
+    assert up.item(s.db, 1)["status"] == "deployed" and up.item(s.db, 1)["task"] == tid
     assert not (projects / f"upgrade-{tid}").exists()
     assert "Самоулучшение выкачено" in su.format_result(su.read_result(d))
 
@@ -192,6 +194,7 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
     req = json.loads((d / "request.json").read_text())
     assert req["action"] == "revert" and req["rev"] == "bbbbbbb"
     assert up.journal(s.db)[-1]["status"] == "reverted" and s.db.get_setting("upgrade_canary") is None
+    assert up.item(s.db, 1)["status"] == "reverted"
     assert "Upgrade control: включён" in up.status_text(s.db, d)
 
 
@@ -255,3 +258,25 @@ def test_claude_off_hands_its_work_to_the_next_strongest(tmp_path):
     reserve.set_mode(ClaudeMode.BALANCED)  # switching on again clears the rest
     assert successor(agents) == ("claude-code", [])
     assert successor(agents, "free")[0] == "free" and successor(agents, "codex")[0] == "claude-code"
+
+
+def test_plan_order_priority_time_and_outcomes(db):
+    a = up.add_idea(db, "a")
+    b = up.add_idea(db, "b", priority="high")
+    c = up.add_idea(db, "c", not_before=time.time() + 3600)
+    d = up.add_idea(db, "d")
+    assert [i["n"] for i in up.ideas(db)] == [b, a, c, d]  # urgent first, then the owner's order
+    assert up.next_item(db)["n"] == b and up.due_owner_item(db) is None
+    up.reorder(db, [d, a, c])
+    assert [i["n"] for i in up.ideas(db)] == [b, d, a, c]
+    assert up.next_item(db, time.time() + 7200)["n"] == b and up.due_owner_item(db, time.time() + 7200)["n"] == c
+    up.drop_idea(db, b)
+    assert up.item(db, b)["status"] == "dismissed" and up.next_item(db)["n"] == d
+    up.update_item(db, d, status="working", task=99)
+    up.reconcile(db)  # task 99 does not exist: the cycle died → the item gets its outcome
+    assert up.item(db, d)["status"] == "failed"
+    assert up.add_bruce_ideas(db, ["x", "a", "y", "z", "w"]) == [d + 1, d + 2]  # at most 3 looked at, dupes skipped
+    assert up.item(db, d + 1)["source"] == "bruce" and up.item(db, d + 1)["priority"] == "low"
+    db.set_setting(up.PLAN_KEY, None)
+    db.set_setting("upgrade_ideas", [{"n": 5, "text": "old", "source": "владелец", "at": 1}])
+    assert up.ideas(db)[0]["text"] == "old"  # the older list moves into the plan

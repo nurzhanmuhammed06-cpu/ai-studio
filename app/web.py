@@ -77,7 +77,7 @@ COMMANDS = [  # shown in the command palette of the web app
     ("trailer", "Трейлер Unity-игры: /trailer ID"), ("unity", "Игра на Unity"), ("blender", "3D в Blender"),
     ("image", "Картинка в GIMP"), ("gen", "Генерация картинки"), ("music", "Музыка"),
     ("pc", "Управлять экраном (VM или ноутбук)"), ("win", "Команда PowerShell на Windows"),
-    ("plan", "Разбить на план и выполнить"), ("cancel", "Отменить задачу: /cancel ID"),
+    ("plan", "Разбить на план и выполнить"), ("schedule", "По расписанию: /schedule каждый день 9:00 …"), ("cancel", "Отменить задачу: /cancel ID"),
     ("answer", "Ответить задаче: /answer ID текст"), ("bin", "Монтажная корзина (/bin clear)"),
     ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить Bruce с GitHub"),
     ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"),
@@ -101,6 +101,16 @@ def conv_of(chat_id: int) -> int:
 def init(db) -> None:
     with db._lock:
         db.conn.executescript(SCHEMA)
+
+
+def say_in_chat(db, chat_id: int, text: str, task_id: int | None = None) -> None:
+    """A message from Bruce into a web conversation (e.g. a scheduled task started)."""
+    init(db)
+    cid, now = conv_of(chat_id), time.time()
+    if db.one("SELECT id FROM web_convs WHERE id=?", (cid,)):
+        db.execute("INSERT INTO web_messages(conv_id, role, text, task_id, files, at) VALUES(?,?,?,?,?,?)",
+                   (cid, "bruce", text, task_id, "[]", now))
+        db.execute("UPDATE web_convs SET updated_at=? WHERE id=?", (now, cid))
 
 
 def on_notify(s, task: dict[str, Any]) -> None:
@@ -356,140 +366,7 @@ class WebApp:
         return bin_files(self.db, chat_of(cid))
 
     def route(self, cid: int, text: str, ip: str) -> tuple[str, int | None]:
-        """A message from the web chat, as the Telegram bot would take it. Returns (reply, task id)."""
-        s = self.s
-        chat = chat_of(cid)
-        actor = f"web:{ip}"
-        from .bot import HELP, parse_priority
-        if text.startswith("/"):
-            word, _, rest = text[1:].partition(" ")
-            word, rest = word.lower().split("@")[0], rest.strip()
-            res = self.command(chat, word, rest, actor)
-            if res is not None:
-                return res
-            if word not in SLASH:
-                return (re.sub(r"<[^>]+>", "", HELP), None)
-            kind, text = SLASH[word], rest
-            if not text:
-                return ("Напишите, что сделать, после команды. Например: /" + word + " …", None)
-        else:
-            kind = None
-        if not s.security.accepts_new_work():
-            return (f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.", None)
-        prio, text = parse_priority(text)
-        if kind is None:
-            kind, text = classify(text)
-            if kind == "chat":
-                kind = quick_intent(text) or "chat"
-        if kind == "remote":
-            tid = s.tasks.create(text, kind="remote", goal=f"PowerShell: {text[:120]}", chat_id=chat)
-            s.db.audit(actor, "remote_command", "EXECUTE", str(tid), "ok")
-            s.executor.wake()
-            return (f"🕓 #{tid}: выполню на Windows-машине (если выключена — включу).", tid)
-        if kind in START_KINDS:
-            before = self.db.one("SELECT COALESCE(MAX(id), 0) AS id FROM tasks")["id"]
-            reply = start_work(s, chat, kind, text, prio, actor=actor)
-            s.executor.wake()
-            row = self.db.one("SELECT MIN(id) AS id FROM tasks WHERE id>? AND chat_id=?", (before, chat))
-            return reply, (row["id"] if row and row["id"] else _id_in(reply))
-        tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=chat, dedupe=True)
-        s.db.audit(actor, "task_create", "WRITE", str(tid), "ok")
-        s.executor.wake()
-        if kind == "chat":
-            return ("", tid)  # the answer itself appears in place of this message
-        return (f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята." + (" Сначала составлю план." if kind == "plan"
-                                                                        else ""), tid)
-
-    def command(self, chat: int, word: str, rest: str, actor: str) -> tuple[str, int | None] | None:
-        """Service commands of the web chat; None = not one of them (a work command or unknown)."""
-        s = self.s
-        from . import self_update as su
-        from . import upgrade as up
-        d = su.update_dir(s.settings.data_dir)
-        if word == "help":
-            return None
-        if word == "cancel" and rest.lstrip("#").isdigit():
-            tid = int(rest.lstrip("#"))
-            ok = s.tasks.cancel(tid)
-            if ok and s.workers:
-                s.workers.cancel_task_jobs(tid)
-            return (f"⏹ #{tid} отменена." if ok else f"#{tid} уже не выполняется.", None)
-        if word == "answer":
-            parts = rest.split(maxsplit=1)
-            if len(parts) == 2 and parts[0].lstrip("#").isdigit():
-                tid = int(parts[0].lstrip("#"))
-                ok = approvals.provide(s.tasks, tid, parts[1]) is not None
-                return (f"Передал задаче #{tid}." if ok else f"Задача #{tid} сейчас ничего не спрашивает.", None)
-            return ("Формат: /answer ID текст", None)
-        if word == "bin":
-            from .editor import bin_clear, bin_files
-            if rest.lower() in ("clear", "очисти", "очистить"):
-                bin_clear(s.db, chat)
-                return ("🗑 Монтажная корзина очищена.", None)
-            files = bin_files(s.db, chat)
-            return (("🎞 В корзине:\n" + "\n".join(f"• {Path(f).name}" for f in files)) if files
-                    else "Корзина пуста: прикрепите видео, фото или музыку (скрепка).", None)
-        if word in ("stop", "resume"):
-            s.security.set_mode(SystemMode.MAINTENANCE if word == "stop" else SystemMode.FULL_AUTONOMY, actor)
-            s.executor.wake()
-            return ("⏸ Новые задачи не берутся." if word == "stop" else "▶️ Система работает.", None)
-        if word == "update":
-            if not su.installed(d):
-                return (su.INSTALL_HELP, None)
-            ok = su.request(d, s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else 0)
-            s.db.audit(actor, "update", "ADMIN", None, "requested")
-            return ("🔄 Проверяю обновления, результат пришлю в Telegram." if ok else "Обновление уже идёт.", None)
-        if word == "upgrade":
-            w, _, r = rest.partition(" ")
-            w = w.lower()
-            if w in ("on", "off"):
-                up.set_enabled(s.db, d, w == "on")
-                s.db.audit(actor, f"upgrade_{w}", "ADMIN", None, "ok")
-            elif w == "now":
-                tid = up.start_cycle(s, r or "внеплановое самоулучшение", asked=bool(r))
-                return ((f"🧬 #{tid}: начинаю цикл самоулучшения." if tid else "Цикл уже идёт."), tid)
-            elif w == "idea" and r:
-                return (f"💡 Идея {up.add_idea(s.db, r)} в очереди.", None)
-            elif w == "agent" and r:
-                if not up.set_agent_choice(s.db, r.lower()):
-                    return ("Использование: /upgrade agent auto|claude|agy|gpt|free", None)
-            elif w == "every" and r.replace(".", "", 1).isdigit():
-                s.db.set_setting("upgrade_every_h", max(1.0, float(r)))
-            return (up.status_text(s.db, d, _agents(s)), None)
-        if word == "laptop":
-            names = list(settings_view(s)["laptops"]) or ["laptop"]
-            if rest in ("on", "ask", "off"):
-                for n in names:
-                    s.workers.set_policy(n, rest)
-            return (f"💻 Ноутбук: {rest or ', '.join(f'{n}: {s.workers.policy(n)}' for n in names)}", None)
-        if word in ("claude", "agy", "gpt"):
-            a = {"claude": s.claude_agent, "agy": s.antigravity, "gpt": s.codex}[word]
-            if a is None:
-                return ("Этот агент не настроен.", None)
-            if rest in ("on", "off"):
-                a.set_on(rest == "on")
-                s.db.audit(actor, f"{word}_{rest}", "EXECUTE", word, "ok")
-            st = "включён" if a.is_on() else "выключен"
-            return (f"{word}: {st}" + (f" · {s.claude.status()}" if word == "claude" else "")
-                    + ("" if a.available() else " (не установлен на сервере)"), None)
-        if word == "recut":
-            parts = rest.split(maxsplit=1)
-            base = s.tasks.get(int(parts[0].lstrip("#"))) if parts and parts[0].lstrip("#").isdigit() else None
-            if len(parts) < 2 or not base or base["kind"] != "edit":
-                return ("Формат: /recut ID что поменять (ID — задача монтажа)", None)
-            tid = s.tasks.create(parts[1], kind="edit", goal=f"Перемонтаж #{base['id']}: {parts[1][:120]}", chat_id=chat)
-            s.tasks.checkpoint(tid, {"base": base["id"]})
-            s.executor.wake()
-            return (f"🕓 #{tid}: перемонтирую.", tid)
-        if word == "trailer":
-            parts = rest.split(maxsplit=1)
-            game = s.tasks.get(int(parts[0].lstrip("#"))) if parts and parts[0].lstrip("#").isdigit() else None
-            if not game or game["kind"] != "unity" or game["status"] != "completed":
-                return ("Формат: /trailer ID готовой Unity-игры [пожелания]", None)
-            tid = s.remote.start_trailer({"chat_id": chat}, game["id"], parts[1] if len(parts) > 1 else "")
-            s.executor.wake()
-            return (f"🕓 #{tid}: запишу геймплей и смонтирую трейлер.", tid)
-        return None
+        return handle_text(self.s, chat_of(cid), text, f"web:{ip}")
 
     # ---- uploads and files ----
     async def upload(self, request: web.Request):
@@ -714,6 +591,10 @@ class WebApp:
             pass
         elif key.startswith("laptop:") and val in ("on", "ask", "off") and s.workers:
             s.workers.set_policy(key.split(":", 1)[1], val)
+        elif key == "owner_tz" and isinstance(val, str):
+            from . import schedule as sc
+            if not sc.set_tz(s.db, val):
+                raise web.HTTPBadRequest(text="unknown time zone")
         elif key == "mode" and val in ("FULL_AUTONOMY", "MAINTENANCE"):
             s.security.set_mode(SystemMode(val), "web")
             s.executor.wake()
@@ -721,6 +602,129 @@ class WebApp:
             raise web.HTTPBadRequest(text="unknown setting")
         self.db.audit("web", f"set_{key}", "ADMIN", str(val)[:40], "ok")
         return web.json_response(settings_view(s))
+
+    # ---- planner: the plan of improvements and scheduled tasks ----
+    async def plan(self, _request: web.Request):
+        from . import schedule as sc
+        from . import upgrade as up
+        s = self.s
+        items = up.plan(self.db)
+        open_ = up.ideas(self.db) + [i for i in items if i.get("status") == "working"]
+        done = sorted((i for i in items if i.get("status") not in ("queued", "working")),
+                      key=lambda i: -float(i.get("finished_at") or i.get("at") or 0))[:40]
+        cycle = self.db.one("SELECT id, status FROM tasks WHERE kind='upgrade' AND status IN "
+                            "('pending','running','waiting') ORDER BY id DESC LIMIT 1")
+        zone = sc.tz(self.db)
+        rows = []
+        for r in sc.all_(self.db):
+            r["describe"] = sc.describe(r, zone)
+            r["where"] = "веб-чат" if is_web_chat(r["chat_id"]) else "Telegram"
+            if r["last_task"]:
+                t = self.db.one("SELECT status FROM tasks WHERE id=?", (r["last_task"],))
+                r["last_status"] = t["status"] if t else None
+            rows.append(r)
+        return web.json_response({
+            "upgrade": {"enabled": up.enabled(self.db), "every_h": up.every_h(self.db),
+                        "next_cycle_at": up.next_cycle_at(self.db), "agent_line": up.agent_line(self.db, _agents(s)),
+                        "cycle": cycle, "queue": open_, "history": done},
+            "schedules": rows, "tz": zone.key, "now": time.time(), "models": sc.model_choices(s)})
+
+    async def plan_add(self, request: web.Request):
+        from . import upgrade as up
+        d = await _json(request)
+        text = str(d.get("text") or "").strip()
+        if not text:
+            raise web.HTTPBadRequest(text="пусто")
+        n = up.add_idea(self.db, text, priority=str(d.get("priority") or "normal"),
+                        not_before=float(d["not_before"]) if d.get("not_before") else None)
+        self.db.audit("web", "upgrade_idea", "WRITE", str(n), "ok")
+        return web.json_response({"n": n})
+
+    async def plan_edit(self, request: web.Request):
+        from . import upgrade as up
+        d = await _json(request)
+        n = request.match_info["n"]
+        it = up.item(self.db, n)
+        if not it:
+            raise web.HTTPNotFound()
+        fields = {k: d[k] for k in ("text", "priority") if k in d}
+        if "not_before" in d:
+            fields["not_before"] = float(d["not_before"]) if d["not_before"] else None
+        if d.get("status") in ("queued", "dismissed"):
+            if d["status"] == "queued" and it.get("status") == "working":
+                raise web.HTTPConflict(text="пункт сейчас в работе")
+            fields["status"] = d["status"]
+            if d["status"] == "queued":
+                fields["task"] = None
+        up.update_item(self.db, n, **fields)
+        return web.json_response({"ok": True})
+
+    async def plan_reorder(self, request: web.Request):
+        from . import upgrade as up
+        d = await _json(request)
+        up.reorder(self.db, [str(x) for x in (d.get("order") or [])][:200])
+        return web.json_response({"ok": True})
+
+    async def plan_now(self, request: web.Request):
+        from . import upgrade as up
+        n = request.match_info["n"]
+        it = up.item(self.db, n)
+        if not it or it.get("status") != "queued":
+            raise web.HTTPConflict(text="этот пункт не в очереди")
+        tid = up.start_cycle(self.s, "пункт плана " + str(n), item_n=int(n))
+        if not tid:
+            raise web.HTTPConflict(text="цикл самоулучшения уже идёт")
+        self.db.audit("web", "upgrade_now", "ADMIN", str(n), "ok")
+        return web.json_response({"task_id": tid})
+
+    async def sched_add(self, request: web.Request):
+        from . import schedule as sc
+        d = await _json(request)
+        target = d.get("conv")
+        chat = chat_of(int(target)) if target and self.db.one("SELECT id FROM web_convs WHERE id=?", (int(target),)) \
+            else (self.s.settings.owner_telegram_ids[0] if self.s.settings.owner_telegram_ids else None)
+        try:
+            if d.get("phrase"):
+                p = sc.parse(str(d["phrase"]), time.time(), sc.tz(self.db))
+                text, model = p.pop("text"), sc.resolve_model(self.s, str(d.get("model") or ""))
+                sid = sc.create(self.db, text, chat_id=chat, model=model or "", **p)
+            else:
+                sid = sc.create(self.db, str(d.get("text") or ""), chat_id=chat, repeat=str(d.get("repeat") or "once"),
+                                next_at=float(d["next_at"]) if d.get("next_at") else None,
+                                every_h=float(d.get("every_h") or 0), days=[int(x) for x in d.get("days") or []],
+                                at=str(d.get("at") or ""), title=str(d.get("title") or ""),
+                                model=sc.resolve_model(self.s, str(d.get("model") or "")) or "")
+        except (ValueError, TypeError) as e:
+            return web.json_response({"error": str(e)}, status=400)
+        self.db.audit("web", "schedule_add", "WRITE", str(sid), "ok")
+        return web.json_response({"id": sid})
+
+    async def sched_edit(self, request: web.Request):
+        from . import schedule as sc
+        sid = int(request.match_info["id"])
+        if not sc.get(self.db, sid):
+            raise web.HTTPNotFound()
+        d = await _json(request)
+        fields = {k: d[k] for k in ("enabled", "title", "text") if k in d}
+        if "model" in d:
+            model = sc.resolve_model(self.s, str(d["model"] or ""))
+            if model is None:
+                raise web.HTTPBadRequest(text="unknown model")
+            fields["model"] = model or None
+        return web.json_response(sc.update(self.db, sid, **fields))
+
+    async def sched_delete(self, request: web.Request):
+        from . import schedule as sc
+        return web.json_response({"ok": sc.delete(self.db, int(request.match_info["id"]))})
+
+    async def sched_run(self, request: web.Request):
+        from . import schedule as sc
+        row = sc.get(self.db, int(request.match_info["id"]))
+        if not row:
+            raise web.HTTPNotFound()
+        reply, tid = sc.run(self.s, row, manual=True)
+        self.s.executor.wake()
+        return web.json_response({"reply": reply, "task_id": tid})
 
     def routes(self) -> list:
         return [
@@ -738,7 +742,149 @@ class WebApp:
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),
             web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
+            web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),
+            web.post("/api/plan/items/reorder", self.plan_reorder), web.patch("/api/plan/items/{n}", self.plan_edit),
+            web.post("/api/plan/items/{n}/now", self.plan_now), web.post("/api/schedules", self.sched_add),
+            web.patch("/api/schedules/{id}", self.sched_edit), web.delete("/api/schedules/{id}", self.sched_delete),
+            web.post("/api/schedules/{id}/run", self.sched_run),
         ]
+
+
+def handle_text(s, chat: int, text: str, actor: str) -> tuple[str, int | None]:
+    """A message as the Telegram bot would take it (web chat, scheduled task). Returns (reply, task id)."""
+    from .bot import HELP, parse_priority
+    if text.startswith("/"):
+        word, _, rest = text[1:].partition(" ")
+        word, rest = word.lower().split("@")[0], rest.strip()
+        res = service_command(s, chat, word, rest, actor)
+        if res is not None:
+            return res
+        if word not in SLASH:
+            return (re.sub(r"<[^>]+>", "", HELP), None)
+        kind, text = SLASH[word], rest
+        if not text:
+            return ("Напишите, что сделать, после команды. Например: /" + word + " …", None)
+    else:
+        kind = None
+    if not s.security.accepts_new_work():
+        return (f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.", None)
+    prio, text = parse_priority(text)
+    if kind is None:
+        kind, text = classify(text)
+        if kind == "chat":
+            kind = quick_intent(text) or "chat"
+    if kind == "remote":
+        tid = s.tasks.create(text, kind="remote", goal=f"PowerShell: {text[:120]}", chat_id=chat)
+        s.db.audit(actor, "remote_command", "EXECUTE", str(tid), "ok")
+        s.executor.wake()
+        return (f"🕓 #{tid}: выполню на Windows-машине (если выключена — включу).", tid)
+    if kind in START_KINDS:
+        before = s.db.one("SELECT COALESCE(MAX(id), 0) AS id FROM tasks")["id"]
+        reply = start_work(s, chat, kind, text, prio, actor=actor)
+        s.executor.wake()
+        row = s.db.one("SELECT MIN(id) AS id FROM tasks WHERE id>? AND chat_id=?", (before, chat))
+        return reply, (row["id"] if row and row["id"] else _id_in(reply))
+    tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=chat, dedupe=True)
+    s.db.audit(actor, "task_create", "WRITE", str(tid), "ok")
+    s.executor.wake()
+    if kind == "chat":
+        return ("", tid)  # the answer itself appears in place of this message
+    return (f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята." + (" Сначала составлю план." if kind == "plan"
+                                                                    else ""), tid)
+
+
+def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str, int | None] | None:
+    """Service commands (web chat, scheduled tasks); None = not one of them (a work command or unknown)."""
+    from . import self_update as su
+    from . import upgrade as up
+    d = su.update_dir(s.settings.data_dir)
+    if word == "help":
+        return None
+    if word in ("schedule", "расписание"):
+        from . import schedule
+        return schedule.command(s, chat, rest)
+    if word == "cancel" and rest.lstrip("#").isdigit():
+        tid = int(rest.lstrip("#"))
+        ok = s.tasks.cancel(tid)
+        if ok and s.workers:
+            s.workers.cancel_task_jobs(tid)
+        return (f"⏹ #{tid} отменена." if ok else f"#{tid} уже не выполняется.", None)
+    if word == "answer":
+        parts = rest.split(maxsplit=1)
+        if len(parts) == 2 and parts[0].lstrip("#").isdigit():
+            tid = int(parts[0].lstrip("#"))
+            ok = approvals.provide(s.tasks, tid, parts[1]) is not None
+            return (f"Передал задаче #{tid}." if ok else f"Задача #{tid} сейчас ничего не спрашивает.", None)
+        return ("Формат: /answer ID текст", None)
+    if word == "bin":
+        from .editor import bin_clear, bin_files
+        if rest.lower() in ("clear", "очисти", "очистить"):
+            bin_clear(s.db, chat)
+            return ("🗑 Монтажная корзина очищена.", None)
+        files = bin_files(s.db, chat)
+        return (("🎞 В корзине:\n" + "\n".join(f"• {Path(f).name}" for f in files)) if files
+                else "Корзина пуста: прикрепите видео, фото или музыку (скрепка).", None)
+    if word in ("stop", "resume"):
+        s.security.set_mode(SystemMode.MAINTENANCE if word == "stop" else SystemMode.FULL_AUTONOMY, actor)
+        s.executor.wake()
+        return ("⏸ Новые задачи не берутся." if word == "stop" else "▶️ Система работает.", None)
+    if word == "update":
+        if not su.installed(d):
+            return (su.INSTALL_HELP, None)
+        ok = su.request(d, s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else 0)
+        s.db.audit(actor, "update", "ADMIN", None, "requested")
+        return ("🔄 Проверяю обновления, результат пришлю в Telegram." if ok else "Обновление уже идёт.", None)
+    if word == "upgrade":
+        w, _, r = rest.partition(" ")
+        w = w.lower()
+        if w in ("on", "off"):
+            up.set_enabled(s.db, d, w == "on")
+            s.db.audit(actor, f"upgrade_{w}", "ADMIN", None, "ok")
+        elif w == "now":
+            tid = up.start_cycle(s, r or "внеплановое самоулучшение", asked=bool(r))
+            return ((f"🧬 #{tid}: начинаю цикл самоулучшения." if tid else "Цикл уже идёт."), tid)
+        elif w == "idea" and r:
+            return (f"💡 Идея {up.add_idea(s.db, r)} в очереди.", None)
+        elif w == "agent" and r:
+            if not up.set_agent_choice(s.db, r.lower()):
+                return ("Использование: /upgrade agent auto|claude|agy|gpt|free", None)
+        elif w == "every" and r.replace(".", "", 1).isdigit():
+            s.db.set_setting("upgrade_every_h", max(1.0, float(r)))
+        return (up.status_text(s.db, d, _agents(s)), None)
+    if word == "laptop":
+        names = list(settings_view(s)["laptops"]) or ["laptop"]
+        if rest in ("on", "ask", "off"):
+            for n in names:
+                s.workers.set_policy(n, rest)
+        return (f"💻 Ноутбук: {rest or ', '.join(f'{n}: {s.workers.policy(n)}' for n in names)}", None)
+    if word in ("claude", "agy", "gpt"):
+        a = {"claude": s.claude_agent, "agy": s.antigravity, "gpt": s.codex}[word]
+        if a is None:
+            return ("Этот агент не настроен.", None)
+        if rest in ("on", "off"):
+            a.set_on(rest == "on")
+            s.db.audit(actor, f"{word}_{rest}", "EXECUTE", word, "ok")
+        st = "включён" if a.is_on() else "выключен"
+        return (f"{word}: {st}" + (f" · {s.claude.status()}" if word == "claude" else "")
+                + ("" if a.available() else " (не установлен на сервере)"), None)
+    if word == "recut":
+        parts = rest.split(maxsplit=1)
+        base = s.tasks.get(int(parts[0].lstrip("#"))) if parts and parts[0].lstrip("#").isdigit() else None
+        if len(parts) < 2 or not base or base["kind"] != "edit":
+            return ("Формат: /recut ID что поменять (ID — задача монтажа)", None)
+        tid = s.tasks.create(parts[1], kind="edit", goal=f"Перемонтаж #{base['id']}: {parts[1][:120]}", chat_id=chat)
+        s.tasks.checkpoint(tid, {"base": base["id"]})
+        s.executor.wake()
+        return (f"🕓 #{tid}: перемонтирую.", tid)
+    if word == "trailer":
+        parts = rest.split(maxsplit=1)
+        game = s.tasks.get(int(parts[0].lstrip("#"))) if parts and parts[0].lstrip("#").isdigit() else None
+        if not game or game["kind"] != "unity" or game["status"] != "completed":
+            return ("Формат: /trailer ID готовой Unity-игры [пожелания]", None)
+        tid = s.remote.start_trailer({"chat_id": chat}, game["id"], parts[1] if len(parts) > 1 else "")
+        s.executor.wake()
+        return (f"🕓 #{tid}: запишу геймплей и смонтирую трейлер.", tid)
+    return None
 
 
 async def _json(request: web.Request) -> dict[str, Any]:

@@ -45,7 +45,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop · /update (обновить Wayne с GitHub) · /upgrade — самоулучшение (on/off, now, idea)
-<b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
+<b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID · /schedule — по расписанию (каждый день 9:00 …)
 <b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
 <b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
@@ -74,7 +74,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+    ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
 
@@ -730,6 +730,17 @@ def build_router(s: Services) -> Router:
             s.db.audit(actor, "upgrade_off", Permission.ADMIN, None, "ok")
             await m.answer("⏹ Upgrade control выключен. Стоп-флаг записан и для сторожа на сервере: правки не "
                            "примутся, даже если цикл уже идёт.", parse_mode=None)
+        elif word in ("drop", "убрать") and rest.strip().isdigit():
+            up.drop_idea(s.db, rest.strip())
+            await m.answer(f"Пункт {rest.strip()} убран из плана.", parse_mode=None)
+        elif word in ("top", "первым") and rest.strip().isdigit():
+            ns = [i["n"] for i in up.ideas(s.db)]
+            n = int(rest.strip())
+            up.reorder(s.db, [n] + [x for x in ns if x != n])
+            await m.answer(f"Пункт {n} — следующий в плане.", parse_mode=None)
+        elif word in ("now", "сейчас") and rest.strip().isdigit() and up.item(s.db, rest.strip()):
+            tid = up.start_cycle(s, "пункт плана " + rest.strip(), item_n=int(rest.strip()))
+            await m.answer(f"🧬 #{tid}: делаю пункт {rest.strip()} плана." if tid else "Цикл уже идёт.", parse_mode=None)
         elif word in ("now", "сейчас"):
             tid = up.start_cycle(s, rest or "внеплановое самоулучшение", asked=bool(rest))
             await m.answer(f"🧬 #{tid}: начинаю цикл самоулучшения" + (f" по вашей просьбе: {rest}" if rest else "")
@@ -751,6 +762,13 @@ def build_router(s: Services) -> Router:
             await m.answer(f"Цикл самоулучшения — раз в {max(1.0, float(rest)):g} ч.", parse_mode=None)
         else:
             await m.answer(up.status_text(s.db, d, upgrade_agents()), parse_mode=None)
+
+    @r.message(Command("schedule"))
+    async def schedule_cmd(m: Message, command: CommandObject):
+        from . import schedule
+        reply, _ = schedule.command(s, m.chat.id, command.args or "")
+        s.executor.wake()
+        await m.answer(reply, parse_mode=None)
 
     @r.message(Command("answer"))
     async def answer_cmd(m: Message, command: CommandObject):

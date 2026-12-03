@@ -87,12 +87,13 @@ async function boot() {
   if (saved && S.convs.some((c) => c.id === saved)) openConv(saved); else if (S.convs[0]) openConv(S.convs[0].id); else renderEmpty();
   go(localStorageGet("bruce.view") || "chat");
   startFeed();
+  try { const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tzName) api("/api/settings", { method: "POST", body: { key: "owner_tz", value: tzName } }).catch(() => {}); } catch { /* old browser */ }
 }
 function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", monitor: "Монитор", models: "Модели", settings: "Настройки" };
+const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", models: "Модели", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -105,7 +106,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, monitor: loadMonitor, models: loadModels, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, models: loadModels, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -437,6 +438,117 @@ $("#settingsBox").addEventListener("click", async (e) => {
 });
 function setTheme(t) { if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; localStorageSet("bruce.theme", t); }
 setTheme(localStorageGet("bruce.theme") || "auto");
+
+// ---------- planner: the plan of improvements and scheduled tasks ----------
+const UP_ST = { queued: "в очереди", working: "в работе", deployed: "выкачено", kept: "прижилось", reverted: "откачено", rejected: "отклонено", failed: "не вышло", idle: "нечего делать", dismissed: "убрано" };
+const UP_PILL = { queued: "pending", working: "running", deployed: "completed", kept: "completed", reverted: "failed", rejected: "failed", failed: "failed", idle: "paused", dismissed: "cancelled" };
+const PRIO_RU = { high: "❗ срочно", normal: "", low: "потом" };
+const fmtDT = (t) => t ? new Date(t * 1000).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+const toLocalInput = (t) => { const d = new Date(t * 1000 - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+const fromLocalInput = (v) => v ? new Date(v).getTime() / 1000 : null;
+let planData = null;
+async function loadPlan() {
+  const d = planData = await api("/api/plan");
+  const u = d.upgrade;
+  $("#upStatus").innerHTML = `${u.enabled ? "🟢 Самоулучшение включено" : "⚪ Самоулучшение выключено (включить — Настройки)"}${u.enabled && u.next_cycle_at ? ` · следующий цикл ≈ ${fmtDT(Math.max(u.next_cycle_at, d.now))}` : ""}${u.cycle ? ` · сейчас идёт цикл <a data-open-task="${u.cycle.id}">#${u.cycle.id}</a>` : ""}<br>${esc(u.agent_line)}`;
+  $("#planList").innerHTML = u.queue.map((i, k) => `<div class="pitem ${i.status}" draggable="${i.status === "queued"}" data-n="${i.n}">
+      <span class="handle" title="перетащите">${i.status === "queued" ? "⋮⋮" : "⚙️"}</span>
+      <div class="txt"><b>${k + 1}.</b> ${esc(i.text)}<div class="meta">${i.source === "bruce" ? '<span class="pill bruce">предложил Bruce</span>' : i.source !== "владелец" ? `<span class="pill">${esc(i.source)}</span>` : ""}${PRIO_RU[i.priority] ? `<span class="pill ${i.priority}">${PRIO_RU[i.priority]}</span>` : ""}${i.not_before ? `<span class="pill">не раньше ${fmtDT(i.not_before)}</span>` : ""}<span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status]}</span>${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}</div></div>
+      <div class="acts">${i.status === "queued" ? `<button data-pa="up" title="выше">↑</button><button data-pa="down" title="ниже">↓</button><button data-pa="now" title="сделать сейчас">▶</button><button data-pa="edit" title="изменить">✎</button><button data-pa="drop" title="убрать">✕</button>` : ""}</div></div>`).join("") || '<div class="muted card">План пуст. Добавьте, что улучшить, — или Bruce сам выберет по журналу качества.</div>';
+  $("#planHist").innerHTML = u.history.map((i) => `<div class="pitem"><span class="handle">${{ deployed: "✅", kept: "🟢", reverted: "↩️", rejected: "🚫", failed: "⚠️", idle: "💤", dismissed: "✕" }[i.status] || "•"}</span>
+      <div class="txt">${esc(i.text)}<div class="meta"><span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status] || i.status}</span>${i.source === "bruce" ? '<span class="pill bruce">Bruce</span>' : ""}${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}<span class="small muted">${fmtDT(i.finished_at || i.at)}</span></div>${i.result ? `<div class="small muted">${esc(i.result)}</div>` : ""}</div>
+      <div class="acts"><button data-pa="again" data-n="${i.n}" title="в план снова">↻</button></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
+  const opts = d.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
+  $$(".schModel").forEach((sel) => { const v = sel.value; sel.innerHTML = opts; sel.value = v || ""; });
+  if (!$("#schWhen").value) $("#schWhen").value = toLocalInput(d.now + 3600);
+  const label = (id) => (d.models.find((m) => m.id === id) || { label: id }).label;
+  $("#schedList").innerHTML = d.schedules.map((r) => `<div class="sitem ${r.enabled ? "" : "off"}" data-sid="${r.id}">
+      <div class="top"><span class="pill">${r.id}</span><b title="${esc(r.text)}">${esc(r.title)}</b><label class="switch"><input type="checkbox" data-sa="toggle" ${r.enabled ? "checked" : ""}><span></span></label></div>
+      <div class="small">${esc(r.describe)} · ${r.enabled ? "следующий: <b>" + fmtDT(r.next_at) + "</b>" : "выключено"} · ${esc(r.where)}</div>
+      <div class="small muted">🧠 ${esc(r.model ? label(r.model) : "Авто")}${r.runs ? ` · запусков: ${r.runs}` : ""}${r.last_task ? ` · последний <a data-open-task="${r.last_task}">#${r.last_task}</a> ${r.last_status ? pill(r.last_status) : ""}` : ""}${r.last_note && !r.last_task ? " · " + esc(r.last_note) : ""}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><select data-sa="model" class="small">${d.models.map((m) => `<option value="${esc(m.id)}" ${m.id === (r.model || "") ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select><button class="btn small" data-sa="run">▶ Сейчас</button><button class="btn small danger" data-sa="del">Удалить</button></div></div>`).join("") || `<div class="muted card">Заданий по расписанию нет. Время — ${esc(d.tz)}.</div>`;
+}
+$("#ideaForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await api("/api/plan/items", { method: "POST", body: { text: $("#ideaText").value, priority: $("#ideaPrio").value, not_before: fromLocalInput($("#ideaWhen").value) } });
+  $("#ideaText").value = ""; $("#ideaWhen").value = ""; toast("Добавлено в план"); loadPlan();
+});
+$("#planList").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-pa]"); if (!b) return;
+  const it = b.closest("[data-n]"), n = it.dataset.n, act = b.dataset.pa;
+  try {
+    if (act === "up" || act === "down") {
+      const ns = $$("#planList .pitem.queued").map((x) => x.dataset.n), k = ns.indexOf(n), j = act === "up" ? k - 1 : k + 1;
+      if (j < 0 || j >= ns.length) return; [ns[k], ns[j]] = [ns[j], ns[k]];
+      await api("/api/plan/items/reorder", { method: "POST", body: { order: ns } });
+    } else if (act === "now") {
+      if (!confirm("Начать цикл самоулучшения с этим пунктом сейчас?")) return;
+      const r = await api(`/api/plan/items/${n}/now`, { method: "POST" }); toast("Начал цикл #" + r.task_id);
+    } else if (act === "edit") {
+      const cur = planData.upgrade.queue.find((i) => String(i.n) === n);
+      const t = prompt("Что улучшить:", cur?.text || ""); if (t === null || !t.trim()) return;
+      const p = prompt("Приоритет: high (срочно), normal или low (потом)", cur?.priority || "normal");
+      await api(`/api/plan/items/${n}`, { method: "PATCH", body: { text: t, ...(p ? { priority: p.trim() } : {}) } });
+    } else if (act === "drop") {
+      if (!confirm("Убрать этот пункт из плана?")) return;
+      await api(`/api/plan/items/${n}`, { method: "PATCH", body: { status: "dismissed" } });
+    }
+  } catch (err) { toast(err.message); }
+  loadPlan();
+});
+$("#planHist").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-pa=again]"); if (!b) return;
+  try { await api(`/api/plan/items/${b.dataset.n}`, { method: "PATCH", body: { status: "queued" } }); toast("Снова в плане"); } catch (err) { toast(err.message); }
+  loadPlan();
+});
+// drag and drop (mouse; on phones the ↑↓ buttons)
+let dragN = null;
+$("#planList").addEventListener("dragstart", (e) => { const it = e.target.closest(".pitem.queued"); if (!it) return; dragN = it.dataset.n; it.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
+$("#planList").addEventListener("dragend", (e) => { e.target.closest(".pitem")?.classList.remove("dragging"); $$("#planList .over").forEach((x) => x.classList.remove("over")); });
+$("#planList").addEventListener("dragover", (e) => { const it = e.target.closest(".pitem.queued"); if (!it || !dragN) return; e.preventDefault(); $$("#planList .over").forEach((x) => x.classList.remove("over")); it.classList.add("over"); });
+$("#planList").addEventListener("drop", async (e) => {
+  e.preventDefault(); const it = e.target.closest(".pitem.queued"); if (!it || !dragN || it.dataset.n === dragN) return;
+  const ns = $$("#planList .pitem.queued").map((x) => x.dataset.n).filter((x) => x !== dragN);
+  ns.splice(ns.indexOf(it.dataset.n), 0, dragN); dragN = null;
+  await api("/api/plan/items/reorder", { method: "POST", body: { order: ns } }); loadPlan();
+});
+$("#schRepeat").addEventListener("change", () => {
+  const v = $("#schRepeat").value;
+  $("#schWhen").classList.toggle("hidden", v !== "once"); $("#schAt").classList.toggle("hidden", v === "once" || v === "hours");
+  $("#schHoursBox").classList.toggle("hidden", v !== "hours"); $("#schDays").classList.toggle("hidden", v !== "custom");
+});
+const DAYSETS = { daily: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
+function schTarget() { return $("#schWhere").value === "chat" && S.conv ? S.conv : null; }
+$("#schedForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const v = $("#schRepeat").value, body = { text: $("#schText").value, model: $("#schModel").value, conv: schTarget() };
+  if (v === "once") Object.assign(body, { repeat: "once", next_at: fromLocalInput($("#schWhen").value) });
+  else if (v === "hours") Object.assign(body, { repeat: "hours", every_h: +$("#schHours").value });
+  else Object.assign(body, { repeat: "days", at: $("#schAt").value, days: v === "custom" ? $$("#schDays input:checked").map((x) => +x.value) : DAYSETS[v] });
+  try { await api("/api/schedules", { method: "POST", body }); $("#schText").value = ""; toast("Запланировано"); loadPlan(); } catch (err) { toast(err.message); }
+});
+$("#quickSched").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try { await api("/api/schedules", { method: "POST", body: { phrase: $("#quickText").value, model: $("#quickModel").value, conv: schTarget() } }); $("#quickText").value = ""; toast("Запланировано"); loadPlan(); }
+  catch (err) { toast(err.message); }
+});
+$("#schedList").addEventListener("change", async (e) => {
+  const sid = e.target.closest("[data-sid]")?.dataset.sid, act = e.target.dataset.sa; if (!sid) return;
+  try {
+    if (act === "toggle") await api("/api/schedules/" + sid, { method: "PATCH", body: { enabled: e.target.checked } });
+    if (act === "model") { await api("/api/schedules/" + sid, { method: "PATCH", body: { model: e.target.value } }); toast("Модель сохранена"); }
+  } catch (err) { toast(err.message); }
+  loadPlan();
+});
+$("#schedList").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-sa]"); if (!b) return;
+  const sid = b.closest("[data-sid]").dataset.sid;
+  try {
+    if (b.dataset.sa === "run") { const r = await api(`/api/schedules/${sid}/run`, { method: "POST" }); toast(r.task_id ? "Запущено: #" + r.task_id : r.reply); }
+    if (b.dataset.sa === "del") { if (!confirm("Удалить задание из расписания?")) return; await api("/api/schedules/" + sid, { method: "DELETE" }); }
+  } catch (err) { toast(err.message); }
+  loadPlan();
+});
 
 // ---------- live feed (polling) ----------
 const EV_RU = { created: "создана", running: "начала работу", completed: "готово", failed: "ошибка", cancelled: "отменена", waiting: "ждёт вас", pending: "в очереди", handoff: "передача", progress: "ход работы", approval: "решение", deferred: "отложена", paused: "пауза" };

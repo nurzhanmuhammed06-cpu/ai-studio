@@ -91,6 +91,13 @@
   заголовок X-Bruce на изменениях, файлы только из data_dir. Веб-чат = отдельный chat_id (WEB_CHAT_BASE − id),
   маршрутизация как в any_text; notify_owner для веб-чатов пишет прогресс в task_events и шлёт вопросы в Telegram.
   Журнал вызовов моделей — `app/monitor.py` (обёртка AIManager._ask → _ask_impl, CLIAgent.run), маскирует секреты.
+- **План улучшений** (`upgrade.plan`: setting upgrade_plan, пункты n/text/source/priority/order/status/not_before/task):
+  цикл берёт next_item (или checkpoint item), PLAN_TASK в промпт; свой выбор и "next" — пункты source=bruce;
+  finish_item в _end и канарейке, reconcile для умерших циклов, due_owner_item запускает цикл по времени.
+- **Расписание** (`app/schedule.py`, таблица schedules, main.schedule_watch каждые 20 с): repeat once|hours|days,
+  owner_tz (zoneinfo + пакет tzdata), запуск через web.handle_text / service_command; пропуск, если прошлый
+  ещё идёт. Модель заранее: checkpoint "model" → `manager.pin_of` (задача и родители) → AIManager._pinned
+  (chatgpt|antigravity|claude-code) или router.chat(prefer=id) / free; coder: prefer/skip агентов.
 - **Claude Code выкл/лимит**: `/claude off` или лимит подписки (отдых 5 ч, `claude_rest_until`) → `cli_agents.successor`
   отдаёт работу Antigravity → Codex → бесплатным; `/upgrade agent auto|claude|agy|gpt|free`.
 - **Ноутбук владельца** (docs/13-laptop.md, `worker/install-laptop.ps1`, `agent.py --laptop`): info.personal;
@@ -99,7 +106,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (156 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (162 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

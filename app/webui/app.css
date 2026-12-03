@@ -259,3 +259,31 @@ pre.block { background: var(--code); border: 1px solid var(--line); border-radiu
   .set:has(select) { flex-wrap: wrap; }
   .set:has(select) select { width: 100%; max-width: none; }
 }
+
+/* planner */
+.plan-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.addform { display: grid; gap: 8px; margin-bottom: 10px; }
+.addform textarea { resize: vertical; }
+.addform .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.addform .row input:not([type=checkbox]) { flex: 1; min-width: 150px; }
+.days label { display: inline-flex; gap: 4px; align-items: center; background: var(--bg3); padding: 4px 9px; border-radius: 99px; font-size: 13px; cursor: pointer; }
+.hint { margin: 4px 2px 10px; }
+.pitem { background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; }
+.pitem.dragging { opacity: .4; }
+.pitem.over { border-color: var(--accent); box-shadow: 0 -3px 0 var(--accent); }
+.pitem .handle { cursor: grab; color: var(--muted); user-select: none; font-size: 18px; line-height: 1; padding-top: 2px; }
+.pitem .txt { min-width: 0; word-wrap: break-word; }
+.pitem .meta { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+.pitem .acts { display: flex; gap: 2px; }
+.pitem .acts button { border: 0; background: none; cursor: pointer; padding: 4px 6px; border-radius: 8px; color: var(--muted); font-size: 15px; }
+.pitem .acts button:hover { background: var(--bg3); color: var(--text); }
+.pitem.working { border-color: var(--accent); }
+.pill.bruce { background: color-mix(in srgb, var(--accent2) 18%, transparent); color: var(--accent2); }
+.pill.high { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); }
+.hist summary { cursor: pointer; color: var(--muted); margin: 14px 0 8px; }
+.sitem { background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: grid; gap: 4px; }
+.sitem .top { display: flex; gap: 8px; align-items: center; }
+.sitem .top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sitem.off { opacity: .6; }
+@media (max-width: 1100px) { .plan-cols { grid-template-columns: 1fr; } }
+#upStatus { margin-bottom: 10px; }

@@ -164,3 +164,43 @@ def test_monitor_masks_secrets_and_vision(db):
         assert json.loads(monitor.as_json(row))["model"] == "m"
     finally:
         monitor.SECRETS[:] = []
+
+
+@pytest.mark.asyncio
+async def test_planner_api_plan_and_schedules(client):
+    c, s, _ = client
+    await login(c)
+    from app import schedule as sc
+    from app import upgrade as up
+    for text, prio in (("быстрее монтаж", "normal"), ("смешнее шутки", "high")):
+        assert (await c.post("/api/plan/items", json={"text": text, "priority": prio}, headers=H)).status == 200
+    d = await (await c.get("/api/plan")).json()
+    assert [i["text"] for i in d["upgrade"]["queue"]] == ["смешнее шутки", "быстрее монтаж"]
+    await c.post("/api/plan/items/reorder", json={"order": ["1", "2"]}, headers=H)
+    await c.patch("/api/plan/items/2", json={"priority": "normal", "text": "смешнее шутки в роликах"}, headers=H)
+    assert [i["text"] for i in up.ideas(s.db)] == ["быстрее монтаж", "смешнее шутки в роликах"]
+    await c.patch("/api/plan/items/1", json={"status": "dismissed"}, headers=H)
+    r = await (await c.post("/api/plan/items/2/now", headers=H)).json()
+    assert s.tasks.get(r["task_id"])["kind"] == "upgrade"
+    assert (await c.post("/api/plan/items/1/now", headers=H)).status == 409  # dismissed
+    await c.patch("/api/plan/items/1", json={"status": "queued"}, headers=H)
+    assert up.item(s.db, 1)["status"] == "queued"
+    # schedules: the form, a phrase, a model chosen in advance, the web chat as the place for results
+    cid = (await (await c.post("/api/convs", json={}, headers=H)).json())["id"]
+    await c.post("/api/settings", json={"key": "owner_tz", "value": "Asia/Almaty"}, headers=H)
+    r = await c.post("/api/schedules", json={"text": "новости про ИИ", "repeat": "days", "days": [0, 1, 2, 3, 4],
+                                             "at": "9:00", "model": "p", "conv": cid}, headers=H)
+    sid = (await r.json())["id"]
+    row = sc.get(s.db, sid)
+    assert row["model"] == "p" and row["at"] == "09:00" and web.is_web_chat(row["chat_id"])
+    r = await c.post("/api/schedules", json={"phrase": "каждые 3 ч проверь сайт", "model": "free"}, headers=H)
+    assert sc.get(s.db, (await r.json())["id"])["model"] == "free"
+    assert (await c.post("/api/schedules", json={"phrase": "когда-нибудь"}, headers=H)).status == 400
+    assert (await c.patch(f"/api/schedules/{sid}", json={"model": "nonsense"}, headers=H)).status == 400
+    d = await (await c.get("/api/plan")).json()
+    assert d["tz"] == "Asia/Almaty" and len(d["schedules"]) == 2 and any(m["id"] == "free" for m in d["models"])
+    r = await (await c.post(f"/api/schedules/{sid}/run", headers=H)).json()
+    t = s.tasks.get(r["task_id"])
+    assert t["checkpoint"]["model"] == "p" and t["chat_id"] == web.chat_of(cid)
+    await c.delete(f"/api/schedules/{sid}", headers=H)
+    assert sc.get(s.db, sid) is None

@@ -187,10 +187,10 @@ class ModelRouter:
 
     # ---- selection ------------------------------------------------------
     def candidates(self, competency: str | None = None, *, sensitive: bool = False,
-                   min_quality: int = 0, minute_window: bool = True) -> list[ModelSpec]:
+                   min_quality: int = 0, minute_window: bool = True, prefer: str | None = None) -> list[ModelSpec]:
         now = time.time()
         out = []
-        pref = self.preferred
+        pref = prefer if any(m.id == prefer for m in self.models) else self.preferred
         for m in self.models:
             if sensitive and m.trains_on_data:
                 continue
@@ -250,10 +250,11 @@ class ModelRouter:
         max_tokens: int = 2048,
         min_quality: int = 0,
         timeout_s: float | None = None,
+        prefer: str | None = None,
     ) -> ChatResult:
         tried: list[str] = []
         failures: list[str] = []
-        for m in self.candidates(competency, sensitive=sensitive, min_quality=min_quality):
+        for m in self.candidates(competency, sensitive=sensitive, min_quality=min_quality, prefer=prefer):
             tried.append(m.id)
             try:
                 res = await self._call(m, messages, max_tokens, task_id, timeout_s)

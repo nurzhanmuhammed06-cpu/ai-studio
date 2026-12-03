@@ -108,6 +108,23 @@ async def update_watch(s, bot: Bot, interval_s: float = 10) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def schedule_watch(s, bot: Bot, interval_s: float = 20) -> None:
+    """Scheduled tasks (app/schedule.py): start what is due; say so where the schedule was made."""
+    from . import schedule, web
+    owner = s.settings.owner_telegram_ids[0]
+    while True:
+        try:
+            for sch, reply, tid in schedule.tick(s):
+                note = f"🗓 По расписанию «{sch['title'][:80]}»" + (f"\n{reply}" if reply else f" → #{tid}")
+                if web.is_web_chat(sch["chat_id"]):
+                    web.say_in_chat(s.db, sch["chat_id"], note, tid)
+                elif reply:
+                    await bot.send_message(sch["chat_id"] or owner, note, parse_mode=None)
+        except Exception:  # noqa: BLE001
+            log.exception("schedule tick failed")
+        await asyncio.sleep(interval_s)
+
+
 async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
     """Upgrade control's schedule and the canary of its last change."""
     from . import upgrade
@@ -142,7 +159,7 @@ async def run() -> None:
     mark_booted(update_dir(settings.data_dir))  # the host updater waits for this before calling an update good
     s.executor.start()
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
-                        upgrade_watch(s, bot))
+                        upgrade_watch(s, bot), schedule_watch(s, bot))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve

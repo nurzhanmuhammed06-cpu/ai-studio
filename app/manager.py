@@ -117,6 +117,28 @@ def parse_plan(raw: str) -> list[dict[str, Any]]:
     return out
 
 
+SUBSCRIPTION_PINS = ("chatgpt", "antigravity", "claude-code", "codex", "free")
+
+
+def pin_of(tasks, task: dict[str, Any]) -> str | None:
+    """The model the owner chose in advance for this task (e.g. for a scheduled task): checkpoint "model" of the
+    task or of its parents. A router model id, or chatgpt | antigravity | claude-code | codex | free."""
+    t = task
+    for _ in range(5):
+        cp = t.get("checkpoint") or {}
+        if isinstance(cp, str):
+            try:
+                cp = json.loads(cp)
+            except ValueError:
+                cp = {}
+        if cp.get("model"):
+            return str(cp["model"])
+        if not t.get("parent_id") or tasks is None:
+            return None
+        t = tasks.get(t["parent_id"]) or {}
+    return None
+
+
 class AIManager:
     def __init__(self, router: ModelRouter, claude: ClaudeCodeReserve, tasks: TaskEngine | None = None,
                  memory: Memory | None = None):
@@ -169,7 +191,21 @@ class AIManager:
         switching to another model or retrying after a restart needs no conversation replay.
 
         strong=True marks a "thinking" call (understanding, chat answer, plan, summary, review): it goes to
-        the brain (ChatGPT) first when that is on, and to the free models if ChatGPT is off or fails."""
+        the brain (ChatGPT) first when that is on, and to the free models if ChatGPT is off or fails.
+        A model chosen in advance for the task (pin_of: scheduled tasks) goes first; if it is unavailable the usual
+        order takes over, so the task still gets done."""
+        prefer = None
+        pin = pin_of(self.tasks, task) if self.tasks is not None else None
+        if pin and not sensitive:
+            got = await self._pinned(task, pin, messages)
+            if got:
+                return got
+        if pin == "free" or (pin and pin not in SUBSCRIPTION_PINS):
+            heavy = False  # the owner chose the free models (or one of them) for this task: no subscriptions
+            allow_claude = False
+            prefer = None if pin == "free" else pin
+            if prefer:
+                strong, min_quality = False, 0  # exactly the chosen model, not "the strongest available"
         # heavy=True: the hardest thinking (designs, game code, plans) goes to Antigravity first
         if heavy and not sensitive and self.heavy_brain is not None and self.heavy_brain.active():
             text = await self.heavy_brain.ask(messages, task["id"])
@@ -179,7 +215,8 @@ class AIManager:
                 self.tasks.note(task["id"], "handoff", "antigravity → другие модели")
         strong = strong or heavy
         # personal topics (money, health…) stay off services that may train on chats, as for the router
-        if strong and not sensitive and self.brain is not None and self.brain.active():
+        if strong and not sensitive and pin != "free" and not prefer and self.brain is not None \
+                and self.brain.active():
             text = await self.brain.ask(messages, task["id"])
             if text:
                 return text, "chatgpt"
@@ -196,7 +233,7 @@ class AIManager:
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
                                          task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality,
-                                         timeout_s=timeout_s)
+                                         timeout_s=timeout_s, prefer=prefer)
             if self.tasks and len(res.attempts) > 1:
                 self.tasks.note(task["id"], "handoff", " → ".join(res.attempts))
             return res.text, res.model_id
@@ -212,6 +249,26 @@ class AIManager:
                     f"/claude_approve {task['id']}"
                 ) from e
             raise Deferred(str(e), e.retry_at) from e
+
+    async def _pinned(self, task: dict[str, Any], pin: str, messages: list[dict[str, str]]) -> tuple[str, str] | None:
+        """A subscription chosen for this task answers every call of it (None: unavailable now → usual order)."""
+        if pin in ("chatgpt", "codex") and self.brain is not None and self.brain.codex.is_on() \
+                and time.time() >= self.brain.cooling_until():
+            text = await self.brain.ask(messages, task["id"])
+            return (text, "chatgpt") if text else None
+        if pin == "antigravity" and self.heavy_brain is not None and self.heavy_brain.agy.is_on():
+            text = await self.heavy_brain.ask(messages, task["id"])
+            return (text, "antigravity") if text else None
+        if pin == "claude-code" and self.claude.available() and self.claude.mode.value != "OFF" \
+                and not self.claude.resting():
+            self.claude.approve(task["id"])  # the owner chose Claude for this task
+            prompt = "\n\n".join(f"{m['role'].upper()}: {monitor._content(m['content'])}" for m in messages)
+            try:
+                return await self.claude.run(prompt, task["id"]), "claude-code"
+            except Exception:  # noqa: BLE001 — Claude failed: the usual order does the call
+                if self.tasks:
+                    self.tasks.note(task["id"], "handoff", "claude-code → другие модели")
+        return None
 
     # ---- handlers ---------------------------------------------------------
     async def handle_chat(self, task: dict[str, Any]) -> str:
