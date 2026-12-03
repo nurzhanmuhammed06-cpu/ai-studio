@@ -35,6 +35,13 @@ TERMINAL_HINT = (
     "заработает. Каждый вызов — новая оболочка в той же папке (файлы сохраняются, `cd` и переменные — нет). "
     "Не запускай интерактивные программы; серверы — только с `timeout N` или в фоне. Не говори, что проверил, "
     "если не запускал.")
+BRUCE_HINT = (
+    "\n\nЕщё у тебя есть инструменты Bruce (тот же MCP-сервер `sandbox`): `server` — команда на самом сервере "
+    "Bruce (docker compose, логи, диск, git; всё, что меняет сервер, сначала спрашивает «Да» у владельца), "
+    "`windows` — PowerShell на Windows-машине, `gpu_python` — Python на видеокарте, `bruce_chat` — написать "
+    "живому Bruce как владелец и проверить ответ, `wait` — дождаться долгой задачи. Ключи и .env не читай и не "
+    "печатай. Если «Да» не дали — сделай иначе или напиши в отчёте, что нужно от владельца.")
+BRUCE_TOOL_NAMES = ("server", "windows", "gpu_python", "bruce_chat", "wait")
 SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")
 
 
@@ -47,6 +54,7 @@ class Terminal:
     def __init__(self, projects_dir: Path, url: str, token: str, conf_dir: Path):
         self.projects = Path(projects_dir).resolve()
         self.url, self.token, self.conf_dir = url, token, Path(conf_dir)
+        self.bruce: dict | None = None  # {"url", "token"} of app/agent_tools.py, set at start-up
 
     @property
     def enabled(self) -> bool:
@@ -58,15 +66,16 @@ class Terminal:
         except ValueError:
             return f"scratch/{task_id}"
 
-    def config(self, cwd: Path, task_id: int) -> Path | None:
+    def config(self, cwd: Path, task_id: int, agent: str = "") -> Path | None:
         """Write the MCP server's config (0600), or None when there is no sandbox."""
         if not self.enabled:
             return None
+        extra = {"bruce": self.bruce, "task": task_id, "agent": agent} if self.bruce else {}
         self.conf_dir.mkdir(parents=True, exist_ok=True)
         path = self.conf_dir / f"term-{task_id}-{time.time_ns()}.json"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"url": self.url, "token": self.token, "cwd": self.sandbox_cwd(cwd, task_id)}, f)
+            json.dump({"url": self.url, "token": self.token, "cwd": self.sandbox_cwd(cwd, task_id), **extra}, f)
         return path
 
     @staticmethod
@@ -116,7 +125,7 @@ class CLIAgent:
         raise NotImplementedError
 
     def term_config(self, cwd: Path, task_id: int) -> Path | None:
-        return self.terminal.config(cwd, task_id) if self.terminal is not None else None
+        return self.terminal.config(cwd, task_id, self.name) if self.terminal is not None else None
 
     def attach_terminal(self, cwd: Path, term: Path) -> None:
         """Agents that read MCP servers from a file in the project (Antigravity) put it there."""
@@ -133,11 +142,13 @@ class CLIAgent:
     async def run(self, prompt: str, cwd: Path, task_id: int, timeout_s: int = 1800) -> AgentResult:
         started = time.time()
         term = self.term_config(cwd, task_id)
+        env = self.env()
         if term:
-            prompt += TERMINAL_HINT
+            prompt += TERMINAL_HINT + (BRUCE_HINT if self.terminal and self.terminal.bruce else "")
             self.attach_terminal(cwd, term)
+            env["MCP_TOOL_TIMEOUT"] = "3600000"  # Claude Code: an owner's «Да» or a GPU start takes minutes
         try:
-            proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd, term), cwd=str(cwd), env=self.env(),
+            proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd, term), cwd=str(cwd), env=env,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
@@ -198,7 +209,8 @@ class ClaudeCodeAgent(CLIAgent):
 
     def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
         cmd = [self.path, "-p", prompt, "--output-format", "json", "--permission-mode", "acceptEdits",
-               "--allowedTools", self.TOOLS + (",mcp__sandbox__run" if term else "")]
+               "--allowedTools", self.TOOLS + (",mcp__sandbox__run" + "".join(
+                   f",mcp__sandbox__{t}" for t in BRUCE_TOOL_NAMES) if term else "")]
         if term:  # its own Bash stays off: commands go to the isolated sandbox, not the bot's container
             cmd += ["--mcp-config", json.dumps({"mcpServers": {"sandbox": Terminal.server(term)}}),
                     "--strict-mcp-config", "--disallowedTools", "Bash"]
@@ -226,7 +238,8 @@ def codex_terminal_args(term: Path | None) -> list[str]:
         return []
     srv = Terminal.server(term)
     return ["-c", f"mcp_servers.sandbox.command={json.dumps(srv['command'])}",
-            "-c", f"mcp_servers.sandbox.args={json.dumps(srv['args'])}"]
+            "-c", f"mcp_servers.sandbox.args={json.dumps(srv['args'])}",
+            "-c", "mcp_servers.sandbox.tool_timeout_sec=3600"]  # an owner's «Да» or a GPU start takes minutes
 
 
 class AntigravityAgent(CLIAgent):

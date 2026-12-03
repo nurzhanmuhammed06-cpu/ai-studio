@@ -55,6 +55,44 @@ def pending(tasks: TaskEngine) -> list[dict[str, Any]]:
     return out
 
 
+# --- the question is in Telegram and in the web app; an answer in one place removes it in both -----------------
+def remember(db, task_id: int, key: str, *, tg: tuple[int, int] | None = None,
+             web: list[int] | None = None) -> None:
+    """Where a question was shown: Telegram (chat, message) and web chat message ids."""
+    refs = dict(db.get_setting("approval_msgs", {}) or {})
+    r = refs.setdefault(f"{task_id}:{key}", {"tg": [], "web": []})
+    if tg:
+        r["tg"].append(list(tg))
+    r["web"] += list(web or [])
+    db.set_setting("approval_msgs", dict(list(refs.items())[-200:]))
+
+
+def forget(db, task_id: int, key: str) -> dict[str, list]:
+    refs = dict(db.get_setting("approval_msgs", {}) or {})
+    r = refs.pop(f"{task_id}:{key}", None) or {"tg": [], "web": []}
+    db.set_setting("approval_msgs", refs)
+    return r
+
+
+async def clear_everywhere(s, task_id: int, key: str) -> None:
+    """The owner answered (in Telegram or in the web app): the question disappears from both."""
+    r = forget(s.db, task_id, key)
+    if r["web"]:
+        marks = ",".join("?" * len(r["web"]))
+        s.db.execute(f"DELETE FROM web_messages WHERE id IN ({marks})", tuple(int(i) for i in r["web"]))
+    bot = getattr(s, "bot", None)
+    for chat, msg in r["tg"]:
+        if bot is None:
+            break
+        try:
+            await bot.delete_message(chat, msg)
+        except Exception:  # noqa: BLE001 — too old to delete (48 h): at least take the buttons away
+            try:
+                await bot.edit_message_text("✔️ Решено", chat_id=chat, message_id=msg)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def stamp(question: str, key: str) -> dict[str, Any]:
     return {"key": key, "question": question, "asked_at": time.time()}
 

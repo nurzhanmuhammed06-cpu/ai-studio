@@ -7,6 +7,9 @@ keys stay out of reach.
 
     python sandbox_mcp.py <config.json>     # {"url": ..., "token": ..., "cwd": "<folder under projects>"}
 
+With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers Bruce's own tools
+(app/agent_tools.py): `server`, `windows`, `gpu_python`, `bruce_chat` and `wait`.
+
 The config file is written per run with mode 0600 and deleted afterwards (app/cli_agents.Terminal).
 """
 from __future__ import annotations
@@ -37,6 +40,58 @@ TOOL = {
         "required": ["command"],
     },
 }
+
+
+BRUCE_TOOLS = [
+    {"name": "server", "description": (
+        "Run a bash command on Bruce's SERVER itself (outside Docker, as the server's user, in the repository "
+        "folder): docker compose ps/logs/restart, disk, git, systemctl, apt via sudo. Looking (logs, status, disk) "
+        "runs at once; anything that changes the server first asks the owner «Да» in Telegram and the web app "
+        "(may take minutes; if it is not answered in time you get a task id for `wait`). Keys in the output are "
+        "masked. Never print or copy .env or keys. Prefer `run` (sandbox) for code and tests."),
+     "inputSchema": {"type": "object", "properties": {
+         "command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 120"}},
+         "required": ["command"]}},
+    {"name": "windows", "description": (
+        "Run a PowerShell command on the Windows machine (Azure VM or the owner's allowed laptop): Unity, "
+        "Blender, Windows tests. The VM is switched on if needed (a few minutes)."),
+     "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
+    {"name": "gpu_python", "description": (
+        "Run Python 3 code on a GPU (Kaggle T4/P100, CUDA, torch preinstalled; pip install allowed). Files the "
+        "code writes into ./out are returned and saved. Starting the GPU takes 3-8 minutes."),
+     "inputSchema": {"type": "object", "properties": {
+         "code": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 1800"}},
+         "required": ["code"]}},
+    {"name": "bruce_chat", "description": (
+        "Write a message to the LIVE running Bruce, as the owner would in chat (commands like /status, /tasks, "
+        "/help or a normal request), and get his answer: use it to check that a change works in the real bot. "
+        "Tasks it starts really run. Commands that change permissions, keys or Bruce's settings are refused. "
+        "`wait` (seconds) waits for the task it started."),
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string"}, "wait": {"type": "number"}}, "required": ["text"]}},
+    {"name": "wait", "description": "Wait for a task id returned by server/windows/gpu_python/bruce_chat.",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "integer"}, "timeout": {"type": "number", "description": "seconds, default 600"}},
+         "required": ["id"]}},
+]
+BRUCE_NAMES = {t["name"] for t in BRUCE_TOOLS}
+
+
+def tools(cfg: dict) -> list[dict]:
+    return [TOOL] + (BRUCE_TOOLS if cfg.get("bruce") else [])
+
+
+def call_bruce(cfg: dict, name: str, args: dict) -> tuple[str, bool]:
+    b = cfg["bruce"]
+    body = json.dumps({**args, "task": cfg.get("task"), "agent": cfg.get("agent")}).encode()
+    req = urllib.request.Request(b["url"].rstrip("/") + "/tool/" + name, data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "X-Token": b["token"]})
+    try:
+        with urllib.request.urlopen(req, timeout=3600) as r:  # noqa: S310 — Bruce's own localhost URL
+            res = json.loads(r.read() or b"{}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return f"Bruce недоступен: {e}", True
+    return str(res.get("text") or ""), bool(res.get("failed"))
 
 
 def load(path: str) -> dict:
@@ -73,12 +128,15 @@ def handle(cfg: dict, msg: dict) -> dict | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": [TOOL]}
+        result = {"tools": tools(cfg)}
     elif method == "tools/call":
-        if params.get("name") != "run":
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name == "run":
+            text, failed = run(cfg, str(args.get("command", "")), args.get("timeout", 120))
+        elif name in BRUCE_NAMES and cfg.get("bruce"):
+            text, failed = call_bruce(cfg, name, args)
+        else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}}
-        args = params.get("arguments") or {}
-        text, failed = run(cfg, str(args.get("command", "")), args.get("timeout", 120))
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
     elif method in ("resources/list", "prompts/list"):
         result = {method.split("/")[0]: []}

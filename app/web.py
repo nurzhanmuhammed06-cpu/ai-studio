@@ -82,6 +82,7 @@ COMMANDS = [  # shown in the command palette of the web app
     ("answer", "Ответить задаче: /answer ID текст"), ("bin", "Монтажная корзина (/bin clear)"),
     ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить Bruce с GitHub"),
     ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"), ("copilot", "GitHub Copilot: on|off"),
+    ("agents", "Агенты на сервере: server ask|trust|off"), ("setenv", "Ключ в .env: /setenv ИМЯ значение"),
     ("gpt", "ChatGPT: on|off"), ("stop", "Не брать новые задачи"), ("resume", "Снова работать"),
     ("help", "Что я умею"),
 ]
@@ -120,25 +121,39 @@ def system_conv(db) -> int:
     return cid
 
 
-def broadcast(s, text: str, *, task_id: int | None = None, chat: int | None = None) -> None:
-    """A message for the owner in the web app: into the notifications chat, and into the web chat it concerns."""
+def broadcast(s, text: str, *, task_id: int | None = None, chat: int | None = None) -> list[int]:
+    """A message for the owner in the web app: into the notifications chat, and into the web chat it concerns.
+    Returns the ids of the messages written (an answered question is removed by them)."""
+    ids: list[int] = []
     try:
         sys_chat = chat_of(system_conv(s.db))
-        say_in_chat(s.db, sys_chat, text, task_id)
+        ids.append(say_in_chat(s.db, sys_chat, text, task_id))
         if is_web_chat(chat) and chat != sys_chat:
-            say_in_chat(s.db, chat, text, task_id)
+            ids.append(say_in_chat(s.db, chat, text, task_id))
     except Exception:  # noqa: BLE001 — the web copy must never break the Telegram message
         log.exception("web broadcast failed")
+    return [i for i in ids if i]
 
 
-def say_in_chat(db, chat_id: int, text: str, task_id: int | None = None) -> None:
+def say_as(db, cid: int, role: str, text: str, task_id: int | None = None) -> int:
+    """A message in a web conversation by id (the agents' checks chat)."""
+    init(db)
+    now = time.time()
+    db.execute("UPDATE web_convs SET updated_at=? WHERE id=?", (now, cid))
+    return db.execute("INSERT INTO web_messages(conv_id, role, text, task_id, files, at) VALUES(?,?,?,?,?,?)",
+                      (cid, role, text, task_id, "[]", now)).lastrowid
+
+
+def say_in_chat(db, chat_id: int, text: str, task_id: int | None = None) -> int | None:
     """A message from Bruce into a web conversation (e.g. a scheduled task started)."""
     init(db)
     cid, now = conv_of(chat_id), time.time()
-    if db.one("SELECT id FROM web_convs WHERE id=?", (cid,)):
-        db.execute("INSERT INTO web_messages(conv_id, role, text, task_id, files, at) VALUES(?,?,?,?,?,?)",
-                   (cid, "bruce", text, task_id, "[]", now))
-        db.execute("UPDATE web_convs SET updated_at=? WHERE id=?", (now, cid))
+    if not db.one("SELECT id FROM web_convs WHERE id=?", (cid,)):
+        return None
+    mid = db.execute("INSERT INTO web_messages(conv_id, role, text, task_id, files, at) VALUES(?,?,?,?,?,?)",
+                     (cid, "bruce", text, task_id, "[]", now)).lastrowid
+    db.execute("UPDATE web_convs SET updated_at=? WHERE id=?", (now, cid))
+    return mid
 
 
 def on_notify(s, task: dict[str, Any]) -> None:
@@ -378,6 +393,14 @@ class WebApp:
         files = [f for f in (data.get("files") or []) if isinstance(f, str) and _inside(self.s, f)]
         if not text and not files:
             raise web.HTTPBadRequest(text="empty")
+        from . import host
+        key = host.parse_env(text) if text else None
+        if key:  # the owner's key: never stored as written — only its name, the value goes to .env after «Да»
+            self._say(c["id"], "user", f"🔑 {key[0]}=•••")
+            reply = host.start_setenv(self.s, chat_of(c["id"]), *key)
+            self.db.audit(f"web:{request.remote or '?'}", "setenv", "EXECUTE", key[0], "asked")
+            self._say(c["id"], "bruce", reply, task_id=_id_in(reply))
+            return web.json_response({"ok": True, "task_id": _id_in(reply)})
         self._say(c["id"], "user", text or "(файлы)", files=files)
         if c["title"] == "Новый чат" and text:
             self.db.execute("UPDATE web_convs SET title=? WHERE id=?", (re.sub(r"\s+", " ", text)[:60], c["id"]))
@@ -478,10 +501,12 @@ class WebApp:
     async def task_approve(self, request: web.Request):
         t = self._task(request)
         data = await _json(request)
-        q = approvals.decide(self.s.tasks, t["id"], str(data.get("key") or ""), bool(data.get("yes")))
+        key = str(data.get("key") or "")
+        q = approvals.decide(self.s.tasks, t["id"], key, bool(data.get("yes")))
         if q:
             self.db.audit("web", "approval_" + ("yes" if data.get("yes") else "no"), "EXECUTE", str(t["id"]), "ok")
             self.s.executor.wake()
+            await approvals.clear_everywhere(self.s, t["id"], key)  # gone from Telegram and the web app
         return web.json_response({"ok": q is not None})
 
     async def task_answer(self, request: web.Request):
@@ -846,6 +871,21 @@ class WebApp:
 TG_ONLY = "\x00telegram-command"
 
 
+def agents_command(s, rest: str, actor: str) -> str:
+    """/agents server ask|trust|off — what the coding agents may do on the server itself."""
+    from . import host
+    parts = rest.lower().split()
+    if len(parts) == 2 and parts[0] in ("server", "сервер") and host.set_mode(s.db, parts[1]):
+        s.db.audit(actor, "agents_server_" + parts[1], "EXECUTE", "agents", "ok")
+    m = host.mode(s.db)
+    inst = "" if host.available(s.settings.data_dir) else (
+        "\n⚠️ Служба сервера не установлена: на сервере один раз выполните sudo bash scripts/install_updater.sh")
+    return (f"🛠 Агенты на сервере: {m} — {host.MODE_RU[m]}.{inst}\n"
+            "Просмотр (логи, диск, статус) — всегда без вопросов (кроме режима off).\n"
+            "/agents server ask — спрашивать «Да» · /agents server trust — без вопросов · /agents server off — запретить\n"
+            "Ещё у агентов: Windows-машина (PowerShell), видеокарта (Python на Kaggle), живой чат с Bruce.")
+
+
 def telegram_commands() -> set[str]:
     """Every slash command the Telegram bot handles (/vm, /task, /memory, /models …)."""
     import inspect
@@ -1010,6 +1050,8 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
             for n in names:
                 s.workers.set_policy(n, rest)
         return (f"💻 Ноутбук: {rest or ', '.join(f'{n}: {s.workers.policy(n)}' for n in names)}", None)
+    if word in ("agents", "агенты"):
+        return agents_command(s, rest, actor), None
     if word in ("claude", "agy", "gpt", "copilot"):
         a = {"claude": s.claude_agent, "agy": s.antigravity, "gpt": s.codex, "copilot": s.copilot}[word]
         if a is None:

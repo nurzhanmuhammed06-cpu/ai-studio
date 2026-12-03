@@ -195,11 +195,16 @@ async def run() -> None:
 
     bot = Bot(settings.telegram_bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     s.executor.notify = lambda task: notify_owner(bot, s, task)
+    s.bot = bot
     dp = build_dispatcher(s)
 
     from .self_update import mark_booted, update_dir
     mark_booted(update_dir(settings.data_dir))  # the host updater waits for this before calling an update good
     s.executor.start()
+    try:
+        await s.agent_tools.start()  # the agents' server / Windows / GPU / live-chat tools (127.0.0.1 only)
+    except OSError as e:
+        log.warning("agent tools not started: %s", e)
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
                         upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot))
     api = None

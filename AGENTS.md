@@ -31,6 +31,10 @@ The owner speaks Russian: every text the owner sees (bot replies, web UI, notifi
    `bash .upgrade/exam.sh tests/test_x.py` for the tests you touched, then `bash .upgrade/exam.sh` for all.
    Fix and repeat until everything passes. Never claim tests passed if you did not run them.
 5. Keep the change focused: one improvement, not a rewrite. Do not touch `.upgrade/`.
+6. Bruce's tools (same MCP server): `server` runs a command on the real server (looking is free, changes ask
+   the owner «Да»), `windows` (PowerShell), `gpu_python` (Python on a GPU), `bruce_chat` (talk to the live bot
+   to check your change), `wait` (wait for a task they started). Use `run` (sandbox) for code and tests;
+   use `server` only for what needs the real server, and never read or print `.env` or keys (docs/19-hands.md).
 
 ## Rules (the reviewer rejects changes that break them)
 - Never weaken, skip or delete existing tests to make them pass; fix the code.

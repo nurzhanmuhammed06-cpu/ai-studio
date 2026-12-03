@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     # Remote workers (worker/agent.py on the Windows VM): API over Tailscale, see docs/09-worker.md
     worker_token: str = ""      # empty = Worker API off
     worker_api_port: int = 8787
+    agent_tools_port: int = 8790  # Bruce's tools for the coding agents (app/agent_tools.py), 127.0.0.1 only
     web_password: str = ""      # the web app (same port, over Tailscale); empty = web app off
 
     # Free GPU: a private Kaggle notebook joins Tailscale and runs the worker with --gpu (docs/10-gpu.md)

@@ -113,6 +113,11 @@
 - **GitHub Copilot** (`cli_agents.CopilotAgent`, /copilot, setting copilot_on): третий в SUCCESSION
   (claude-code → antigravity → copilot → codex). HOME=var/copilot-home; COPILOT_GITHUB_TOKEN передаётся только ему.
   Сборка: INSTALL_COPILOT=1 (npm @github/copilot).
+- **Руки Bruce** (docs/19-hands.md): `app/host.py` + `scripts/bruce_host.sh` (служба wayne-host на сервере)
+  выполняют команды агентов на сервере (`/agents server ask|trust|off`) и пишут ключи владельца в .env после «Да»
+  (`/setenv`, строка `ИМЯ=значение`; значение не попадает в историю). `app/agent_tools.py` — HTTP на 127.0.0.1:8790
+  с инструментами server/windows/gpu_python/bruce_chat/wait для MCP-сервера агентов. Вопросы «Да/Нет» приходят
+  в Telegram и в веб, ответ в одном месте удаляет их в обоих (`approvals.remember/clear_everywhere`).
 - **Терминал у всех моделей** (docs/18-terminal.md): `app/sandbox_mcp.py` — MCP-сервер (stdio, stdlib),
   инструмент `run` → POST /run песочницы. `cli_agents.Terminal` пишет конфиг на запуск (0600, удаляется):
   Claude `--mcp-config` + `mcp__sandbox__run` (Bash запрещён), Codex `-c mcp_servers.sandbox.*`, Antigravity

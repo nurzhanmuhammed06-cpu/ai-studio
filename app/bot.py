@@ -1,6 +1,7 @@
 """Telegram Control Center (§20). Only the owner(s) listed in OWNER_TELEGRAM_IDS can use it."""
 from __future__ import annotations
 
+import contextlib
 import html
 import re
 import time
@@ -14,7 +15,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import (BotCommand, CallbackQuery, ForceReply, FSInputFile, InlineKeyboardButton,
                            InlineKeyboardMarkup, Message, TelegramObject)
 
-from . import approvals
+from . import approvals, host
 from .azure_vm import POWER_RU, AzureVMError, remember_power
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
@@ -49,6 +50,8 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
 <b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /copilot on|off (GitHub Copilot) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
+Кто пишет код при самоулучшении: /upgrade agent auto|claude|agy|copilot|gpt|free
+Агенты на сервере: /agents server ask|trust|off · ключ в .env: /setenv ИМЯ значение (или строкой ИМЯ=значение)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Игра как студия</b> (этапы, плейтест, часы работы): /deep описание — или просто «сделай игру …»
@@ -74,6 +77,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
+    ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"),
     ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
@@ -516,7 +520,9 @@ def build_router(s: Services) -> Router:
             await m.answer("Нет вопросов, ждущих вашего «Да».")
             return
         for a in items:
-            await send_approval(m.bot, m.chat.id, a["task"], a)
+            msg = await send_approval(m.bot, m.chat.id, a["task"], a)
+            if getattr(msg, "message_id", None):
+                approvals.remember(s.db, a["task"], a["key"], tg=(msg.chat.id, msg.message_id))
 
     @r.message(Command("import"))
     async def import_project(m: Message, command: CommandObject):
@@ -794,8 +800,32 @@ def build_router(s: Services) -> Router:
         s.db.audit(f"tg:{m.from_user.id}", "task_input", Permission.EXECUTE, str(tid), "ok")
         await m.answer(f"Принял, передал задаче #{tid}.")
 
+    async def _setenv(m: Message, key: tuple[str, str] | None) -> None:
+        with contextlib.suppress(Exception):  # the key must not stay in the chat
+            await m.delete()
+        if key is None:
+            await m.answer("Формат: /setenv ИМЯ значение (например: /setenv GROQ_API_KEY gsk_…). "
+                           "Сообщение с ключом я удалю, в память и журналы он не попадёт.", parse_mode=None)
+            return
+        s.db.audit(f"tg:{m.from_user.id}", "setenv", Permission.EXECUTE, key[0], "asked")
+        await m.answer(host.start_setenv(s, m.chat.id, *key), parse_mode=None)
+
+    @r.message(Command("setenv"))
+    async def setenv_cmd(m: Message):
+        from . import host as _h
+        await _setenv(m, _h.parse_env(m.text or ""))
+
+    @r.message(Command("agents"))
+    async def agents_cmd(m: Message, command: CommandObject):
+        from .web import agents_command
+        await m.answer(agents_command(s, (command.args or "").strip(), f"tg:{m.from_user.id}"), parse_mode=None)
+
     @r.message(F.text & ~F.text.startswith("/"))
     async def any_text(m: Message):
+        key = host.parse_env(m.text or "")
+        if key:  # NAME=value: the owner's key into .env (after «Да»), never into a task or memory
+            await _setenv(m, key)
+            return
         replied = m.reply_to_message
         if replied is not None and replied.from_user and replied.from_user.is_bot:
             mt = re.search(r"#(\d+)", (replied.text or replied.caption or ""))
@@ -956,9 +986,10 @@ def build_router(s: Services) -> Router:
             return
         s.db.audit(f"tg:{cb.from_user.id}", "approval", Permission.EXECUTE, f"{tid}:{key}", "yes" if yes else "no")
         s.executor.wake()
-        await cb.answer("Принято")
-        if cb.message:
-            await cb.message.edit_text(f"{'✅ Да' if yes else '❌ Нет'} · #{tid}\n\n{question}", parse_mode=None)
+        await cb.answer("✅ Да" if yes else "❌ Нет")
+        if cb.message:  # this message too, if it was not tracked (an older one)
+            approvals.remember(s.db, tid_i, key, tg=(cb.message.chat.id, cb.message.message_id))
+        await approvals.clear_everywhere(s, tid_i, key)  # the question disappears here and in the web app
 
     return r
 
@@ -970,8 +1001,8 @@ def approval_keyboard(task_id: int, key: str) -> InlineKeyboardMarkup:
     ]])
 
 
-async def send_approval(bot: Bot, chat_id: int, task_id: int, approval: dict[str, Any]) -> None:
-    await bot.send_message(chat_id, f"❓ #{task_id} просит подтверждения:\n\n{approval['question']}",
+async def send_approval(bot: Bot, chat_id: int, task_id: int, approval: dict[str, Any]) -> Message:
+    return await bot.send_message(chat_id, f"❓ #{task_id} просит подтверждения:\n\n{approval['question']}",
                            reply_markup=approval_keyboard(task_id, approval["key"]), parse_mode=None)
 
 
@@ -1002,9 +1033,17 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
             return
         chat_id = s.settings.owner_telegram_ids[0]
     if task.get("approval"):
-        await send_approval(bot, chat_id, task["id"], task["approval"])
-        web.broadcast(s, f"❓ #{task['id']} ждёт вашего «Да»: {task['approval'].get('question', '')}"[:3000]
-                      + "\nОтветить — на карточке задачи или в Мониторе.", task_id=task["id"])
+        # the question goes to Telegram and to the web app; an answer in either removes it from both
+        key = task["approval"]["key"]
+        try:
+            msg = await send_approval(bot, chat_id, task["id"], task["approval"])
+            if s is not None and getattr(msg, "message_id", None):
+                approvals.remember(s.db, task["id"], key, tg=(msg.chat.id, msg.message_id))
+        finally:
+            if s is not None:
+                ids = web.broadcast(s, f"❓ #{task['id']} ждёт вашего «Да»: {task['approval'].get('question', '')}"[:3000]
+                                    + "\nОтветить — кнопками «Да/Нет» здесь или в Telegram.", task_id=task["id"])
+                approvals.remember(s.db, task["id"], key, web=ids)
         return
     if task.get("input_request"):
         req = task["input_request"]

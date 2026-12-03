@@ -11,6 +11,10 @@ chown 10001:10001 "$REPO/var/update" "$REPO/var/update/patches"   # the bot (uid
 # The watchdog runs from a copy outside the repository: upgrade control may rewrite any file of the bot,
 # this script included, but the running safety net changes only when the owner runs this installer again.
 install -D -m 0755 "$REPO/scripts/wayne_updater.sh" /usr/local/lib/wayne/wayne_updater.sh
+install -D -m 0755 "$REPO/scripts/bruce_host.sh" /usr/local/lib/wayne/bruce_host.sh
+mkdir -p "$REPO/var/host/pending"
+chown 10001:10001 "$REPO/var/host" "$REPO/var/host/pending"
+chmod 0700 "$REPO/var/host/pending"
 
 cat > /etc/systemd/system/wayne-update.service <<EOF
 [Unit]
@@ -34,8 +38,35 @@ PathExists=$REPO/var/update/request.json
 WantedBy=multi-user.target
 EOF
 
+# Bruce's hands on the server: commands of the coding agents (after the owner's «Да» where needed) and the
+# owner's keys into .env (scripts/bruce_host.sh, app/host.py)
+cat > /etc/systemd/system/wayne-host.service <<EOF
+[Unit]
+Description=Bruce host requests (agent commands, owner's keys)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/wayne/bruce_host.sh $REPO $OWNER
+TimeoutStartSec=3600
+EOF
+
+cat > /etc/systemd/system/wayne-host.path <<EOF
+[Unit]
+Description=Watch for Bruce host requests
+
+[Path]
+PathExistsGlob=$REPO/var/host/*.req.json
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
 systemctl enable --now wayne-update.path >/dev/null
+systemctl enable --now wayne-host.path >/dev/null
+date +%s > "$REPO/var/host/installed"
+chown 10001:10001 "$REPO/var/host/installed"
 runuser -u "$OWNER" -- git -C "$REPO" log -1 --format='{"rev":"%H","subject":"%s","date":"%cI"}' \
   > "$REPO/var/update/version.json"
 date +%s > "$REPO/var/update/installed"

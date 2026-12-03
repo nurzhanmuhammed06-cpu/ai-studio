@@ -52,6 +52,9 @@ class Services:
     remote: RemoteRunner | None = None
     gpu: Any = None
     upgrade: Any = None  # UpgradeControl
+    bot: Any = None  # the Telegram bot (set in main): approvals delete their messages in both places
+    terminal: Any = None  # the agents' terminal (app/cli_agents.Terminal)
+    agent_tools: Any = None  # Bruce's tools for the agents (app/agent_tools.py; its server starts in main)
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -115,7 +118,15 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,
-                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, copilot=copilot, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade)
+                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, copilot=copilot, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade,
+                    terminal=terminal)
+    # Bruce's hands for the agents and the owner: commands on the server, keys into .env (app/host.py),
+    # Windows / GPU / live chat tools for the coding agents (app/agent_tools.py)
+    from .agent_tools import AgentGpu, AgentTools
+    from .host import HostTasks
+    executor.handlers.update({**HostTasks(svc).handlers(), **AgentGpu(svc).handlers()})
+    svc.agent_tools = AgentTools(svc, settings.agent_tools_port)
+    terminal.bruce = svc.agent_tools.conf()
     from .dispatch import start_work
     from .awareness import system_state
     manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)

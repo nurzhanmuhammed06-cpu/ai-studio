@@ -891,6 +891,27 @@ def _gpu_music(job: Job, out: Path, p: dict) -> dict:
     return {"files": [f], "result": {"outputs": [f.name], "seconds": seconds}}
 
 
+def _gpu_python(job: Job, out: Path, p: dict) -> dict:
+    """A coding agent's Python on the GPU (app/agent_tools.py, tool gpu_python): files in ./out come back."""
+    import subprocess
+    import sys
+    run_dir = out / "run"
+    (run_dir / "out").mkdir(parents=True, exist_ok=True)
+    (run_dir / "main.py").write_text(str(p.get("code") or ""), encoding="utf-8")
+    timeout = max(10, min(int(p.get("timeout") or 1800), 3 * 3600))
+    job.say("выполняю Python агента")
+    try:
+        r = subprocess.run([sys.executable, "main.py"], cwd=run_dir, capture_output=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        code, so, se = r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired as e:
+        code, so, se = -9, e.stdout or b"", (e.stderr or b"") + f"\n(остановлено: дольше {timeout} с)".encode()
+    files = [f for f in sorted((run_dir / "out").iterdir()) if f.is_file()][:20]
+    return {"files": files, "result": {"exit_code": code, "stdout": so.decode("utf-8", "replace")[-20000:],
+                                       "stderr": se.decode("utf-8", "replace")[-8000:],
+                                       "outputs": [f.name for f in files]}}
+
+
 def job_gpu(job: Job, work: Path, tools: dict) -> dict:
     p = job.payload
     op = p.get("op")
@@ -908,6 +929,8 @@ def job_gpu(job: Job, work: Path, tools: dict) -> dict:
         res = _gpu_subs(job, out, p, inputs)
     elif op == "music":
         res = _gpu_music(job, out, p)
+    elif op == "python":
+        res = _gpu_python(job, out, p)
     else:
         return {"ok": False, "error": f"неизвестная операция: {op}"}
     return {"ok": True, **res}
