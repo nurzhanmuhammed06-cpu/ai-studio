@@ -158,3 +158,22 @@ case "$*" in *"команды и инструменты сейчас недос�
     brain = AgyBrain(s.db, AntigravityAgent(s.db, agy, True), tmp_path / "brain", daily=5)
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
     assert await brain.ask(msgs, s.tasks.create("x", kind="deep")) == '{"title":"x"}'
+
+
+def test_antigravity_headless_allows_only_brucess_terminal_server(db, tmp_path):
+    from app.cli_agents import AntigravityAgent
+    agy = AntigravityAgent(db, "agy", True)
+    cmd = agy.command("x", tmp_path, tmp_path / "c.json")
+    assert json.loads(cmd[cmd.index("--settings") + 1]) == {"permissions": {"allow": ["mcp(sandbox/*)"]}}
+    assert "--settings" not in agy.command("x", tmp_path)  # no terminal: nothing is opened up
+    assert "dangerously" not in " ".join(cmd)
+
+
+async def test_antigravity_denied_without_an_answer_is_a_failure_so_the_next_agent_takes_over(make_services, tmp_path):
+    from app.cli_agents import AntigravityAgent
+    s, _ = make_services([spec("p", "p")])
+    agy = fake_cli(tmp_path, "agy", """echo '{"status":"SUCCESS","response":"","denied_actions":[{"action":"mcp"}]}'\n""")
+    root = tmp_path / "p"
+    root.mkdir()
+    res = await AntigravityAgent(s.db, agy, True).run("x", root, 1)
+    assert not res.ok and "отклонён" in res.text

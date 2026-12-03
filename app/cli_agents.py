@@ -215,6 +215,8 @@ class CLIAgent:
         if not ok:
             blob = (text + errs).lower()
             return AgentResult(self.name, False, (errs or text)[-500:], any(h in blob for h in LIMIT_HINTS))
+        if self.name == "antigravity" and denied_without_answer(text):
+            return AgentResult(self.name, False, "agy: инструмент отклонён в headless-режиме, ответа нет")
         return AgentResult(self.name, True, self.parse(text)[-6000:])
 
     def _log(self, task_id: int, started: float, ok: bool, err: str | None) -> None:
@@ -309,7 +311,10 @@ class AntigravityAgent(CLIAgent):
         return env
 
     def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
-        return [self.path, "-p", prompt, "--output-format", "json", "--mode", "accept-edits"]
+        cmd = [self.path, "-p", prompt, "--output-format", "json", "--mode", "accept-edits"]
+        if term:  # headless agy auto-denies MCP tools unless allowed; only Bruce's own server, its own shell stays denied
+            cmd += ["--settings", json.dumps({"permissions": {"allow": ["mcp(sandbox/*)"]}})]
+        return cmd
 
     def attach_terminal(self, cwd: Path, term: Path) -> None:
         conf = Path(cwd) / ".agents" / "mcp_config.json"
