@@ -13,7 +13,7 @@ from aiogram.enums import ParseMode
 
 from .bot import build_dispatcher, notify_owner, set_commands
 from .config import get_settings
-from .azure_vm import running_too_long
+from .azure_vm import remember_power, running_too_long
 from .health import make_backup, problems, problems_to_report, snapshot
 from .security import SecretMaskingFilter
 from .services import build_services
@@ -42,6 +42,7 @@ async def periodic(s, bot: Bot) -> None:
             if s.vm is not None:
                 try:
                     st = await s.vm.status()
+                    remember_power(s.db, st.power)
                     note = running_too_long(s.db, time.time(), st.power, s.settings.azure_vm_reminder_h)
                     if note:
                         await bot.send_message(owner, note, parse_mode=None)

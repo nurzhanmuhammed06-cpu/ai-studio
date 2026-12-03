@@ -12,6 +12,7 @@ import logging
 import re
 from typing import Any
 
+from .awareness import STATE_RULES
 from .claude_reserve import ClaudeCodeReserve
 from .executor import Deferred, PermanentError
 from .intent import ROUTER_PROMPT, looks_like_action, parse_route
@@ -119,6 +120,8 @@ class AIManager:
         self.memory = memory
         # set by build_services: start_work(chat_id, kind, text, priority, project_hint) -> message
         self.dispatch = None
+        # set by build_services: state(exclude_task_id) -> live system snapshot for chat answers
+        self.state = None
 
     @property
     def handlers(self):
@@ -171,7 +174,13 @@ class AIManager:
             if route["kind"] != "chat":
                 return self.dispatch(task["chat_id"], route["kind"], text, task["priority"], route["project"])
         history = self.memory.recent_dialog(task["chat_id"]) if (self.memory and task.get("chat_id")) else []
-        messages = [{"role": "system", "content": self._system(text, sensitive)}, *history,
+        system = self._system(text, sensitive)
+        if self.state:
+            try:
+                system += f"\n\n{STATE_RULES}\n\nСостояние системы:\n{self.state(task['id'])}"
+            except Exception:  # noqa: BLE001 — a broken snapshot must not break the answer
+                log.exception("system state snapshot failed")
+        messages = [{"role": "system", "content": system}, *history,
                     {"role": "user", "content": text}]
         answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=sensitive)
         if self.memory and task.get("chat_id"):

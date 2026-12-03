@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import re
 from pathlib import Path
 import logging
 from collections.abc import Awaitable, Callable
@@ -9,11 +10,11 @@ from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
-                           Message, TelegramObject)
+from aiogram.types import (BotCommand, CallbackQuery, ForceReply, FSInputFile, InlineKeyboardButton,
+                           InlineKeyboardMarkup, Message, TelegramObject)
 
 from . import approvals
-from .azure_vm import POWER_RU, AzureVMError
+from .azure_vm import POWER_RU, AzureVMError, remember_power
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
 from .dispatch import start_work
@@ -52,7 +53,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
 <b>Программист</b>: /code задача (пишет, запускает, тестирует, исправляет)
 <b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
-<b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет»)
+<b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
@@ -470,16 +471,19 @@ def build_router(s: Services) -> Router:
         try:
             if arg in ("start", "on", "запуск"):
                 await s.vm.start()
+                remember_power(s.db, "starting")
                 s.db.audit(f"tg:{m.from_user.id}", "azure_vm_start", Permission.EXECUTE, s.vm.name, "ok")
                 await m.answer("▶️ Запускаю машину, через 1–2 мин можно подключаться"
                                + (f": <code>mstsc /v:{s.vm.ip}</code>" if s.vm.ip else ".")
                                + "\nНе забудьте потом /vm stop.")
             elif arg in ("stop", "off", "стоп"):
                 await s.vm.stop()
+                remember_power(s.db, "deallocating")
                 s.db.audit(f"tg:{m.from_user.id}", "azure_vm_stop", Permission.EXECUTE, s.vm.name, "ok")
                 await m.answer("⏹ Останавливаю машину (deallocate), кредит больше не тратится.")
             else:
                 st = await s.vm.status()
+                remember_power(s.db, st.power)
                 await m.answer(f"<b>{s.vm.name}</b>: {POWER_RU.get(st.power, st.power)}"
                                + (f"\nIP: <code>{st.ip}</code>" if st.ip else ""))
         except AzureVMError as e:
@@ -558,8 +562,29 @@ def build_router(s: Services) -> Router:
                      f"{'CLI доступен' if s.claude.available() else 'не подключён'}")
         await m.answer("\n".join(lines) + "\n\n🟢 — ключ задан; работоспособность видна в /usage.")
 
+    @r.message(Command("answer"))
+    async def answer_cmd(m: Message, command: CommandObject):
+        parts = (command.args or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[0].lstrip("#").isdigit():
+            await m.answer("Формат: /answer ID текст (например, буквы с капчи).")
+            return
+        await _give_input(m, int(parts[0].lstrip("#")), parts[1])
+
+    async def _give_input(m: Message, tid: int, text: str) -> None:
+        if approvals.provide(s.tasks, tid, text) is None:
+            await m.answer(f"Задача #{tid} сейчас ничего у вас не спрашивает.")
+            return
+        s.db.audit(f"tg:{m.from_user.id}", "task_input", Permission.EXECUTE, str(tid), "ok")
+        await m.answer(f"Принял, передал задаче #{tid}.")
+
     @r.message(F.text & ~F.text.startswith("/"))
     async def any_text(m: Message):
+        replied = m.reply_to_message
+        if replied is not None and replied.from_user and replied.from_user.is_bot:
+            mt = re.search(r"#(\d+)", (replied.text or replied.caption or ""))
+            if mt and ((s.tasks.get(int(mt.group(1))) or {}).get("checkpoint") or {}).get("input_request"):
+                await _give_input(m, int(mt.group(1)), m.text)
+                return
         if not s.security.accepts_new_work():
             await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
             return
@@ -630,6 +655,17 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
     if task.get("approval"):
         await send_approval(bot, chat_id, task["id"], task["approval"])
         return
+    if task.get("input_request"):
+        req = task["input_request"]
+        text = f"🔐 #{task['id']}: {req['question']}\nИли /answer {task['id']} текст · /cancel {task['id']}"
+        img = req.get("image")
+        if img and Path(img).exists():
+            await bot.send_photo(chat_id, FSInputFile(img), caption=text, parse_mode=None,
+                                 reply_markup=ForceReply(input_field_placeholder="текст с картинки"))
+        else:
+            await bot.send_message(chat_id, text, parse_mode=None, reply_markup=ForceReply())
+        return
+    remember_outcome(s, chat_id, task)
     icon = STATUS_ICON.get(task["status"], "")
     if task.get("deferred"):
         reason = (task.get("checkpoint") or {}).get("deferred_reason", "")
@@ -648,6 +684,22 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
     zip_path = (task.get("checkpoint") or {}).get("zip") if task["status"] == "completed" else None
     if zip_path and Path(zip_path).exists():
         await bot.send_document(chat_id, FSInputFile(zip_path), caption=f"Проект #{task['id']}")
+
+
+def remember_outcome(s: Services, chat_id: int, task: dict[str, Any]) -> None:
+    """Put a finished pipeline task (project, video, code…) into the chat history: "добавь туда звук"
+    right after a finished game must know what "туда" is. Chat answers record themselves."""
+    if task["kind"] in ("chat", "step") or task.get("deferred") or task.get("approval") or not task.get("chat_id"):
+        return
+    if task["status"] not in ("completed", "failed"):
+        return
+    outcome = task["result"] if task["status"] == "completed" else f"ошибка: {task['error'] or ''}"
+    try:
+        s.memory.add_turn(chat_id, "assistant", f"[Задача #{task['id']} ({task['kind']}) "
+                                                f"{'готова' if task['status'] == 'completed' else 'не выполнена'}: "
+                                                f"{task['goal']}]\n{(outcome or '')[:1500]}")
+    except Exception:  # noqa: BLE001
+        log.exception("could not record task outcome in dialog")
 
 
 def build_dispatcher(s: Services) -> Dispatcher:

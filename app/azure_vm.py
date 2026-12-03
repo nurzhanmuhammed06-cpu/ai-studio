@@ -118,6 +118,12 @@ POWER_RU = {"running": "🟢 работает", "deallocated": "⚪ остано
             "unknown": "❔ неизвестно"}
 
 
+def remember_power(db, power: str, now: float | None = None) -> None:
+    """Last known VM state, so chat answers can mention it without calling Azure."""
+    db.set_setting("azure_vm_last_power", power)
+    db.set_setting("azure_vm_last_power_at", now or time.time())
+
+
 def running_too_long(db, now: float, power: str, limit_h: float = 3) -> str | None:
     """Track when the VM was seen running; return a reminder once per `limit_h` hours of running."""
     if power not in ("running", "starting"):

@@ -6,13 +6,18 @@ and the model answers with one JSON action: goto, click, type, press, scroll, ba
 - a click or Enter that looks like an important action (send, publish, buy, pay, delete, confirm, register …)
   first asks the owner "Да / Нет" in Telegram (approvals.py); a "Нет" is told to the model, which continues
   another way;
-- at most MAX_STEPS steps per task; the final page is sent as a screenshot.
+- at most MAX_STEPS steps per task; the final page is sent as a screenshot;
+- captchas are never solved or bypassed by Wayne. A captcha picture with letters is sent to the owner, who
+  types the answer in Telegram (the page stays open meanwhile, so the answer still fits); an interactive
+  captcha (reCAPTCHA, hCaptcha, Cloudflare) stops the task with a link and the remaining steps for the owner.
 Progress (actions so far, current URL, pending action) is kept in the checkpoint, so after an approval or
 a restart the agent reopens the last page and continues.
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import time
 import json
 import os
 import re
@@ -24,6 +29,8 @@ from . import approvals
 from .executor import PermanentError
 
 MAX_STEPS = 20
+CAPTCHA_WAIT_S = 600
+CAPTCHA_POLL_S = 2.0
 MIN_QUALITY = 6
 RISKY = re.compile(
     r"отправ|опубликов|публик|купи|покуп|оплат|заказ|удал|подтверд|подпис|регистр|зарегистр|перевод|перевест|"
@@ -97,12 +104,35 @@ def describe(action: dict[str, Any], el: dict[str, Any] | None, url: str) -> str
         (f"\nЗачем: {action['why']}" if action.get("why") else "")
 
 
+CAPTCHA_JS = """() => {
+  const vis = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && st.visibility !== 'hidden' && st.display !== 'none'; };
+  const frames = [...document.querySelectorAll('iframe')].map(f => (f.src || '') + ' ' + (f.title || ''));
+  const widget = document.querySelector('.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], #challenge-form, #cf-challenge-running');
+  const body = (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase();
+  if (widget || frames.some(f => /recaptcha|hcaptcha|turnstile|challenges\\.cloudflare|arkoselabs|funcaptcha|geetest/i.test(f))
+      || /just a moment|verify you are human|i'm not a robot|я не робот|подтвердите, что вы (не робот|человек)/.test(document.title.toLowerCase() + ' ' + body))
+    return {kind: 'interactive'};
+  const img = [...document.querySelectorAll('img, canvas')].find(el => vis(el) &&
+      /captcha|капч/i.test((el.id || '') + ' ' + (el.className || '') + ' ' + (el.getAttribute('src') || '') + ' ' + (el.getAttribute('alt') || '')));
+  if (!img) return null;
+  const input = [...document.querySelectorAll('input')].find(el => vis(el) && el.type !== 'hidden' &&
+      /captcha|капч|code|код/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')));
+  if (!input) return {kind: 'interactive'};
+  if (input.value) return null;  // already typed in: let the model press the button
+  const r = img.getBoundingClientRect();
+  return {kind: 'text', input: input.getAttribute('data-wayne'),
+          clip: {x: Math.max(0, r.x - 20), y: Math.max(0, r.y - 20), width: r.width + 40, height: r.height + 40}};
+}"""
+
+
 class WebAgent:
     def __init__(self, manager, tasks, base_dir: Path):
         self.m = manager
         self.tasks = tasks
         self.base = Path(base_dir)
         self.allow_file = False  # file:// would expose the server's own files; tests only
+        self.notify = None  # async fn(task) -> None, set by build_services (sends the captcha to the owner)
 
     @property
     def handlers(self):
@@ -139,6 +169,27 @@ class WebAgent:
                     action = cp.get("next")
                     if action:  # approved / rejected action from before the pause
                         cp["next"] = None
+                    elif url and (captcha := await page.evaluate(CAPTCHA_JS)):
+                        if captcha["kind"] == "interactive":
+                            log.append(f"капча на {page.url}: её проходит только человек")
+                            answer = (f"🔐 Дошёл до проверки «я не робот» на странице {page.url}. Капчи я не прохожу "
+                                      f"и не обхожу. Откройте ссылку сами, пройдите проверку и закончите задачу "
+                                      f"вручную (что я уже сделал — ниже), или дайте мне другой сайт.")
+                            break
+                        asked = sum(1 for x in log if x.startswith("капча: ввёл"))
+                        if asked >= 3:
+                            answer = f"Капча на {page.url} не принята 3 раза подряд, остановился."
+                            break
+                        solved = await self._ask_captcha(task, page, captcha, len(log))
+                        if solved is None:
+                            log.append("капча: владелец не ответил за 10 минут")
+                            answer = "Остановился на капче: ответа не было 10 минут. Повторить: /resume_task " + str(tid)
+                            break
+                        el = next((e for e in elements if str(e["i"]) == str(captcha["input"])), None)
+                        await self._do(page, {"action": "type", "text": solved}, el)
+                        log.append("капча: ввёл текст, который прислал владелец")
+                        self.tasks.update_checkpoint(tid, log=log, url=page.url)
+                        continue
                     else:
                         text = (await page.inner_text("body"))[:3500] if url else ""
                         listing = "\n".join(f"[{e['i']}] {e['tag']}{'/' + e['type'] if e['type'] else ''}: {e['text']}"
@@ -190,6 +241,35 @@ class WebAgent:
         if answer is None:
             answer = f"Остановился после {MAX_STEPS} шагов, задача не завершена."
         return f"{answer}\n\nШаги:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(log, 1))
+
+    async def _ask_captcha(self, task: dict[str, Any], page, captcha: dict[str, Any], step: int) -> str | None:
+        """Send the captcha picture to the owner and wait (page kept open) for the letters they type back."""
+        tid = task["id"]
+        img = self.base / f"{tid}-captcha-{step}.png"
+        img.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await page.screenshot(path=str(img), clip=captcha.get("clip"))
+        except Exception:  # noqa: BLE001 — a bad clip box: send the whole screen
+            await page.screenshot(path=str(img))
+        key = f"captcha-{step}"
+        question = "Капча на сайте. Ответьте на это сообщение текстом с картинки."
+        self.tasks.update_checkpoint(tid, input_request={"key": key, "question": question, "image": str(img),
+                                                         "asked_at": time.time()})
+        if self.notify:
+            t = self.tasks.get(tid)
+            t["input_request"] = t["checkpoint"]["input_request"]
+            await self.notify(t)
+        deadline = time.monotonic() + CAPTCHA_WAIT_S
+        while time.monotonic() < deadline:
+            cp = (self.tasks.get(tid) or {}).get("checkpoint") or {}
+            got = (cp.get("inputs") or {}).get(key)
+            if got:
+                return got
+            if self.tasks.is_cancelled(tid):
+                raise asyncio.CancelledError()
+            await asyncio.sleep(CAPTCHA_POLL_S)
+        self.tasks.update_checkpoint(tid, input_request=None)
+        return None
 
     async def _do(self, page, action: dict[str, Any], el: dict[str, Any] | None) -> None:
         a = action["action"]

@@ -60,7 +60,7 @@ def looks_secret(text: str) -> bool:
 
 
 class Memory:
-    def __init__(self, db: Database, dialog_turns: int = 6):
+    def __init__(self, db: Database, dialog_turns: int = 10):
         self.db = db
         self.dialog_turns = dialog_turns
         db.conn.executescript(SCHEMA)
@@ -112,7 +112,7 @@ class Memory:
     # ---- dialog context --------------------------------------------------
     def add_turn(self, chat_id: int, role: str, content: str) -> None:
         self.db.execute("INSERT INTO dialog(chat_id, role, content, at) VALUES(?,?,?,?)",
-                        (chat_id, role, content[:4000], time.time()))
+                        (chat_id, role, content[:2500], time.time()))
         self.db.execute(
             "DELETE FROM dialog WHERE chat_id=? AND id NOT IN (SELECT id FROM dialog WHERE chat_id=? ORDER BY id DESC LIMIT ?)",
             (chat_id, chat_id, self.dialog_turns * 2),

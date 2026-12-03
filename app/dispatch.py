@@ -38,5 +38,7 @@ def start_work(s, chat_id: int, kind: str, text: str, priority: int = 2, project
         tid = s.tasks.create(text, kind=kind, goal=text[:150], chat_id=chat_id, priority=priority, dedupe=True)
         msg = f"🕓 #{tid} принята. {ACCEPTED.get(kind, '')}".rstrip()
     s.db.audit(actor, "task_create", Permission.WRITE, str(tid), "ok")
+    s.memory.add_turn(chat_id, "user", text)
+    s.memory.add_turn(chat_id, "assistant", msg)
     s.executor.wake()
     return msg + "\nХод работы: /task " + str(tid)

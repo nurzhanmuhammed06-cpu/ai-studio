@@ -68,10 +68,16 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
+    async def _web_notify(task):
+        if executor.notify:
+            await executor.notify(task)
+    web.notify = _web_notify
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=AzureVM.from_settings(settings), projects=projects, videos=videos,
                     codex=codex, claude_agent=claude_agent)
     from .dispatch import start_work
+    from .awareness import system_state
+    manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)
     manager.dispatch = lambda chat_id, kind, text, prio=2, hint=None: start_work(svc, chat_id, kind, text, prio, hint)
     return svc

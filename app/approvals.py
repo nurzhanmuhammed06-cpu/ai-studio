@@ -57,3 +57,21 @@ def pending(tasks: TaskEngine) -> list[dict[str, Any]]:
 
 def stamp(question: str, key: str) -> dict[str, Any]:
     return {"key": key, "question": question, "asked_at": time.time()}
+
+
+
+def provide(tasks: TaskEngine, task_id: int, text: str) -> str | None:
+    """Store the owner's typed answer (e.g. captcha letters) for a task that is waiting for it.
+    The task keeps running (its browser page stays open) and picks the answer up. Returns the question,
+    or None if the task is not waiting for text."""
+    t = tasks.get(task_id)
+    if not t or t["status"] in ("completed", "failed", "cancelled"):
+        return None
+    req = (t["checkpoint"] or {}).get("input_request") or {}
+    if not req.get("key"):
+        return None
+    inputs = dict((t["checkpoint"] or {}).get("inputs") or {})
+    inputs[req["key"]] = text.strip()
+    tasks.update_checkpoint(task_id, inputs=inputs, input_request=None)
+    tasks.note(task_id, "input", req.get("question", "")[:200])
+    return req.get("question")
