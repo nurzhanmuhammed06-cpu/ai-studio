@@ -285,9 +285,9 @@ STATUS_RU = {"queued": "🕓 в очереди", "working": "⚙️ в рабо�
              "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать"}
 
 
-AGENT_CHOICES = ("auto", "claude-code", "antigravity", "codex", "free")
+AGENT_CHOICES = ("auto", "claude-code", "antigravity", "copilot", "codex", "free")
 AGENT_ALIASES = {"claude": "claude-code", "agy": "antigravity", "google": "antigravity", "gpt": "codex",
-                 "chatgpt": "codex", "бесплатные": "free"}
+                 "chatgpt": "codex", "github": "copilot", "бесплатные": "free"}
 
 
 def agent_choice(db) -> str:
@@ -306,7 +306,7 @@ def agent_line(db, agents: list) -> str:
     choice = agent_choice(db)
     who, _ = successor(agents, choice)
     return (f"🧠 Код самоулучшений пишет: {AGENT_LABELS.get(who, who)}"
-            + (" (авто: Claude Code, если включён и не на лимите, иначе Antigravity → ChatGPT → бесплатные)"
+            + (" (авто: Claude Code, если включён и не на лимите, иначе Antigravity → Copilot → ChatGPT → бесплатные)"
                if choice == "auto" else f" (выбран {AGENT_LABELS.get(choice, choice)}, но он сейчас недоступен)"
                if choice != who else ""))
 
@@ -341,7 +341,7 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
         lines += [f"{i['n']}. {'❗' if i.get('priority') == 'high' else ''}{i['text'][:80]}"
                   + (" (Bruce)" if i.get("source") == "bruce" else "") for i in ii[:8]]
     lines.append("\n/upgrade on|off · /upgrade now [N или текст] · /upgrade idea текст · /upgrade drop N · "
-                 "/upgrade top N · /upgrade every 12 · /upgrade agent auto|claude|agy|gpt|free")
+                 "/upgrade top N · /upgrade every 12 · /upgrade agent auto|claude|agy|copilot|gpt|free")
     return "\n".join(lines)
 
 

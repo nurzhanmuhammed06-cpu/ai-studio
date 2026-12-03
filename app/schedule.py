@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 );
 """
 MODEL_ALIASES = {"claude": "claude-code", "gpt": "chatgpt", "chatgpt": "chatgpt", "codex": "codex",
-                 "agy": "antigravity", "google": "antigravity", "gemini": "antigravity", "free": "free",
+                 "agy": "antigravity", "google": "antigravity", "gemini": "antigravity", "copilot": "copilot", "github": "copilot", "free": "free",
                  "бесплатные": "free", "auto": "", "авто": ""}
 ACTIVE = ("pending", "running", "waiting", "paused")
 DAYS_RU = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
@@ -64,6 +64,8 @@ def model_choices(s) -> list[dict[str, str]]:
         out.append({"id": "claude-code", "label": "Claude Code (ваша подписка)"})
     if s.antigravity is not None and s.antigravity.available():
         out.append({"id": "antigravity", "label": "Antigravity / Gemini (Google)"})
+    if getattr(s, "copilot", None) is not None and s.copilot.available():
+        out.append({"id": "copilot", "label": "GitHub Copilot (ваша подписка)"})
     if s.codex is not None and s.codex.available():
         out.append({"id": "chatgpt", "label": "ChatGPT (ваша подписка)"})
     out.append({"id": "free", "label": "Только бесплатные модели"})
@@ -78,7 +80,7 @@ def resolve_model(s, name: str) -> str | None:
     if name == "":
         return ""
     ids = {c["id"].lower(): c["id"] for c in model_choices(s)}
-    return ids.get(name) or (name if name in ("claude-code", "antigravity", "chatgpt", "free") else None)
+    return ids.get(name) or (name if name in ("claude-code", "antigravity", "copilot", "chatgpt", "free") else None)
 
 
 def tz(db) -> ZoneInfo:

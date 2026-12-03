@@ -92,6 +92,10 @@ def test_each_agent_is_told_about_its_terminal(db, tmp_path):
     codex = ca.CodexAgent(db, "codex", True).command("x", tmp_path / "p", conf)
     assert any(a.startswith("mcp_servers.sandbox.command=") for a in codex)
     assert f"mcp_servers.sandbox.args={json.dumps(ca.Terminal.server(conf)['args'])}" in codex
+    cop = ca.CopilotAgent(db, "copilot", True).command("x", tmp_path / "p", conf)
+    assert cop[cop.index("--deny-tool") + 1] == "shell" and "--allow-all-tools" in cop  # its own shell is off
+    srv = json.loads(cop[cop.index("--additional-mcp-config") + 1])["mcpServers"]["sandbox"]
+    assert srv["type"] == "local" and srv["args"][-1] == str(conf) and srv["tools"] == ["*"]
     # without a sandbox nobody gets a terminal and the commands stay as before
     off = ca.Terminal(tmp_path, "", "", tmp_path / "conf")
     assert off.config(tmp_path / "p", 1) is None
@@ -167,3 +171,17 @@ async def test_free_models_in_chat_use_the_terminal(make_services):
     answer2 = await s2.manager.handle_chat(s2.tasks.get(q2))
     assert "<run>" not in answer2 and len(ran) == 3
     await asyncio.sleep(0)
+
+
+def test_copilot_is_wired_third_and_switchable(make_services, monkeypatch, tmp_path):
+    s, _ = make_services([spec("p", "p")])
+    assert ca.SUCCESSION.index("copilot") == 2 and s.copilot in s.upgrade.agents
+    assert s.copilot.terminal is not None
+    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "owner-own-token")
+    assert s.copilot.env()["COPILOT_GITHUB_TOKEN"] == "owner-own-token"
+    assert "COPILOT_GITHUB_TOKEN" not in ca.clean_env()  # the other agents never see it
+    from app.web import service_command
+    from app import upgrade as up
+    reply, _ = service_command(s, OWNER, "copilot", "off", "web:test")
+    assert "выключен" in reply and not s.db.get_setting("copilot_on", True)
+    assert up.set_agent_choice(s.db, "github") == "copilot"

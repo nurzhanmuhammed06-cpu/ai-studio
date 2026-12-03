@@ -248,8 +248,8 @@ def test_claude_off_hands_its_work_to_the_next_strongest(tmp_path):
 
         def is_on(self):
             return self.on
-    agy, gpt = Agent("antigravity", True), Agent("codex", True)
-    agents = [claude, agy, gpt]
+    agy, cop, gpt = Agent("antigravity", True), Agent("copilot", True), Agent("codex", True)
+    agents = [claude, agy, cop, gpt]
     reserve.set_mode(ClaudeMode.UNRESTRICTED)
     assert successor(agents) == ("claude-code", [])
     reserve.set_mode(ClaudeMode.OFF)  # /claude off: its limits are not touched, Antigravity takes over
@@ -259,9 +259,11 @@ def test_claude_off_hands_its_work_to_the_next_strongest(tmp_path):
     reserve.rest()  # hit the plan's limit: rests, then comes back
     assert successor(agents) == ("antigravity", []) and not reserve.may_use(1, 0) and "отдыхает" in reserve.status()
     agy.on = False
+    assert successor(agents) == ("copilot", [])  # GitHub Copilot is third
+    cop.on = False
     assert successor(agents) == ("codex", [])
     gpt.on = False
-    assert successor(agents) == ("free", ["claude-code", "antigravity", "codex"])
+    assert successor(agents) == ("free", ["claude-code", "antigravity", "copilot", "codex"])
     reserve.set_mode(ClaudeMode.BALANCED)  # switching on again clears the rest
     assert successor(agents) == ("claude-code", [])
     assert successor(agents, "free")[0] == "free" and successor(agents, "codex")[0] == "claude-code"

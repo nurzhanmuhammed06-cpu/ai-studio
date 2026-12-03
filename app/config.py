@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     antigravity_enabled: bool = False
     antigravity_home: str = ""  # its own HOME (login and settings), kept under var/ so it survives rebuilds
 
+    # GitHub Copilot CLI (`copilot`, the owner's Copilot plan, e.g. Copilot Student from the GitHub Student Pack)
+    copilot_cli_path: str = "copilot"
+    copilot_enabled: bool = False
+    copilot_home: str = ""  # its own HOME (login in ~/.copilot), kept under var/ so it survives rebuilds
+
     # Azure Windows VM for Unity/Blender (optional; /vm command). Service principal scoped to that VM.
     azure_tenant_id: str = ""
     azure_client_id: str = ""

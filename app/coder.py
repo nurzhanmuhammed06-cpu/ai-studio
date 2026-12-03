@@ -128,7 +128,7 @@ class CodeAgent:
             prefer = cp.get("prefer_agent")
             skip = set(cp.get("skip_agents") or ())
             pin = pin_of(self.tasks, task)  # a model the owner chose in advance (scheduled task)
-            if pin in ("claude-code", "antigravity", "codex", "chatgpt"):
+            if pin in ("claude-code", "antigravity", "copilot", "codex", "chatgpt"):
                 prefer = "codex" if pin == "chatgpt" else pin
                 if pin == "claude-code":
                     self.m.claude.approve(tid)

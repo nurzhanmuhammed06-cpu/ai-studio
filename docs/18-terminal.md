@@ -6,6 +6,7 @@
 | Кто | Как получает терминал | Где выполняются команды |
 |---|---|---|
 | Claude Code (`claude -p`) | MCP-сервер `sandbox` (`--mcp-config`), инструмент `mcp__sandbox__run`; свой Bash выключен | папка проекта |
+| GitHub Copilot (`copilot -p`) | `--additional-mcp-config`; свой shell запрещён (`--deny-tool shell`) | папка проекта |
 | ChatGPT / Codex (`codex exec`) | `-c mcp_servers.sandbox.*` | папка проекта |
 | Antigravity (`agy -p`) | `.agents/mcp_config.json` в папке проекта, только на время работы | папка проекта |
 | ChatGPT- и Antigravity-«мозг» в чате | то же | `scratch/<задача>` |

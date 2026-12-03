@@ -18,7 +18,7 @@ from .video import VideoBuilder
 from .web_agent import WebAgent
 from .studio import DeepProject
 from .coder import CodeAgent, Sandbox
-from .cli_agents import AgyBrain, AntigravityAgent, ClaudeCodeAgent, CodexAgent, GPTBrain, Terminal
+from .cli_agents import AgyBrain, AntigravityAgent, ClaudeCodeAgent, CodexAgent, CopilotAgent, GPTBrain, Terminal
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -47,6 +47,7 @@ class Services:
     codex: CodexAgent | None = None
     claude_agent: ClaudeCodeAgent | None = None
     antigravity: AntigravityAgent | None = None
+    copilot: CopilotAgent | None = None
     workers: WorkerHub | None = None
     remote: RemoteRunner | None = None
     gpu: Any = None
@@ -72,17 +73,19 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     codex = CodexAgent(db, settings.codex_cli_path, settings.codex_enabled)
     antigravity = AntigravityAgent(db, settings.antigravity_cli_path, settings.antigravity_enabled,
                                    settings.antigravity_home)
+    copilot = CopilotAgent(db, settings.copilot_cli_path, settings.copilot_enabled,
+                           settings.copilot_home or str(settings.data_dir / "copilot-home"))
     manager.brain = GPTBrain(db, codex, settings.data_dir / "brain")
     manager.heavy_brain = AgyBrain(db, antigravity, settings.data_dir / "agy-brain")
     claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
-                      agents=[antigravity, codex, claude_agent])  # Google plan first, Claude kept in reserve
+                      agents=[antigravity, copilot, codex, claude_agent])  # Google plan first, Claude kept in reserve
     # Every model gets a terminal in the isolated sandbox: the CLI agents and brains through an MCP server,
     # the free models in chat through <run>…</run>, the free-model coder through its "run" tool.
     terminal = Terminal(settings.data_dir / "projects", settings.sandbox_url, settings.sandbox_token,
                         settings.data_dir / "terminal")
-    for agent in (codex, antigravity, claude_agent):
+    for agent in (codex, antigravity, copilot, claude_agent):
         agent.terminal = terminal
     manager.sandbox = coder.sandbox
     deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
@@ -96,7 +99,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl
     upgrade = UpgradeControl(manager, tasks, settings, coder.sandbox, settings.data_dir / "projects", claude=claude)
-    upgrade.agents = [a for a in (claude_agent, antigravity, codex) if a is not None]
+    upgrade.agents = [a for a in (claude_agent, antigravity, copilot, codex) if a is not None]
     executor = Executor(
         tasks, security, {**manager.handlers, **upgrade.handlers(), **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
                           **deep.handlers, **remote.handlers, **gpu.handlers(), **editor.handlers()},
@@ -112,7 +115,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,
-                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade)
+                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, copilot=copilot, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade)
     from .dispatch import start_work
     from .awareness import system_state
     manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)

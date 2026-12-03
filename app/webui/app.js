@@ -347,8 +347,9 @@ async function loadModels() {
   $("#agentsBox").innerHTML = `<h3 style="margin:0 0 10px">Сильные агенты (ваши подписки)</h3><div class="agents">
     ${ag("Claude Code", c.available && c.mode !== "OFF" && !c.resting_until, esc(c.status))}
     ${ag("Antigravity (Google)", st.antigravity?.on, st.antigravity ? (st.antigravity.available ? (st.antigravity.on ? "включён" : "выключен") : "не установлен") : "нет")}
+    ${ag("GitHub Copilot", st.copilot?.on, st.copilot ? (st.copilot.available ? (st.copilot.on ? "включён" : "выключен") : "не установлен") : "нет")}
     ${ag("ChatGPT / Codex", st.codex?.on, st.codex ? (st.codex.available ? (st.codex.on ? "включён" : "выключен") : "не установлен") : "нет")}
-    ${ag("Самоулучшение пишет", true, esc({ "claude-code": "Claude Code", antigravity: "Antigravity", codex: "ChatGPT/Codex", free: "бесплатные модели" }[st.upgrade.writer] || st.upgrade.writer))}</div>
+    ${ag("Самоулучшение пишет", true, esc({ "claude-code": "Claude Code", antigravity: "Antigravity", copilot: "GitHub Copilot", codex: "ChatGPT/Codex", free: "бесплатные модели" }[st.upgrade.writer] || st.upgrade.writer))}</div>
     ${d.agents.length ? `<div class="small muted" style="margin-top:10px">За сутки: ${d.agents.map((a) => `${esc(a.model)} — ${a.stats.calls} выз.`).join(" · ")}</div>` : ""}`;
   $("#modelsInfo").textContent = `Режим: ${d.mode} · ${d.intelligence} · моделей: ${d.models.length}`;
   const stateRu = { paused: "пауза", ok: "в порядке", untested: "ещё не вызывалась", rate_limit: "лимит", error: "ошибка" };
@@ -401,13 +402,14 @@ function renderSettings() {
   <div class="set-group"><h3>Сильные ИИ (ваши подписки)</h3>
     ${row("Claude Code", esc(c.status) + (c.available ? "" : " · установите на сервере (INSTALL_CLAUDE=1)"), sel("claude_mode", c.mode, [["OFF", "Выключен — лимиты не тратятся"], ["RESERVE", "Резерв: срочное и одобренное"], ["BALANCED", "Сбалансированно"], ["UNRESTRICTED", "Для любых задач"]]))}
     ${row("Antigravity (Google)", "сильнейший после Claude: берёт его задачи, когда Claude выключен", sw("agy_on", s.antigravity?.on, !s.antigravity?.available))}
+    ${row("GitHub Copilot", "третий после Claude и Antigravity (Copilot Student, небольшой месячный лимит)", sw("copilot_on", s.copilot?.on, !s.copilot?.available))}
     ${row("ChatGPT / Codex", "агент и «мозг» через вашу подписку", sw("gpt_on", s.codex?.on, !s.codex?.available))}
     ${row("Мозг — ChatGPT", "понимание запросов, ответы и планы через ChatGPT (иначе бесплатные модели)", sw("brain_gpt", s.brain_gpt))}
     ${row("Antigravity для тяжёлых задач", "дизайн-документы, код игр, большие планы", sw("agy_brain", s.agy_brain))}
   </div>
   <div class="set-group"><h3>Самоулучшение (upgrade control)</h3>
     ${row("Включено", up.watchdog ? "сам улучшает свой код, проверяет тестами, откатывает при ухудшении" : "⚠ сторож на сервере не установлен: sudo bash scripts/install_updater.sh", sw("upgrade_enabled", up.enabled))}
-    ${row("Кто пишет код", "сейчас: " + esc({ "claude-code": "Claude Code", antigravity: "Antigravity", codex: "ChatGPT/Codex", free: "бесплатные модели" }[up.writer] || up.writer), sel("upgrade_agent", up.agent, [["auto", "Авто (Claude → Antigravity → ChatGPT → бесплатные)"], ["claude-code", "Claude Code"], ["antigravity", "Antigravity"], ["codex", "ChatGPT/Codex"], ["free", "Только бесплатные"]]))}
+    ${row("Кто пишет код", "сейчас: " + esc({ "claude-code": "Claude Code", antigravity: "Antigravity", copilot: "GitHub Copilot", codex: "ChatGPT/Codex", free: "бесплатные модели" }[up.writer] || up.writer), sel("upgrade_agent", up.agent, [["auto", "Авто (Claude → Antigravity → Copilot → ChatGPT → бесплатные)"], ["claude-code", "Claude Code"], ["antigravity", "Antigravity"], ["copilot", "GitHub Copilot"], ["codex", "ChatGPT/Codex"], ["free", "Только бесплатные"]]))}
     ${row("Как часто", "цикл раз в N часов, когда нет ваших задач", sel("upgrade_every_h", String(up.every_h), [["6", "6 ч"], ["12", "12 ч"], ["24", "24 ч"], ["48", "48 ч"]].map(([v, l]) => [v, l])))}
   </div>
   ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли Bruce брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}

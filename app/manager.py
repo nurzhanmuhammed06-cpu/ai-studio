@@ -139,7 +139,7 @@ def parse_plan(raw: str) -> list[dict[str, Any]]:
     return out
 
 
-SUBSCRIPTION_PINS = ("chatgpt", "antigravity", "claude-code", "codex", "free")
+SUBSCRIPTION_PINS = ("chatgpt", "antigravity", "claude-code", "copilot", "codex", "free")
 
 
 def pin_of(tasks, task: dict[str, Any]) -> str | None:

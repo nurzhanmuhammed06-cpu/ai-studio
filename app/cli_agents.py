@@ -1,6 +1,7 @@
 """External coding agents through their official CLIs, under the owner's own logins on the server:
 
 - Claude Code (`claude -p`, the owner's Claude subscription) — /claude on|off;
+- GitHub Copilot (`copilot -p`, the owner's Copilot plan, e.g. Copilot Student) — /copilot on|off;
 - ChatGPT / Codex (`codex exec`, "Sign in with ChatGPT", the owner's ChatGPT plan) — /gpt on|off.
 
 The coding agent hands a task to the first enabled CLI; if it fails or hits a limit, the next one takes over,
@@ -286,6 +287,37 @@ class AntigravityAgent(CLIAgent):
         return str(data.get("response") or out)
 
 
+class CopilotAgent(CLIAgent):
+    """GitHub Copilot CLI (`copilot -p`) under the owner's Copilot plan (Copilot Student from the GitHub Student
+    Pack). The plan's monthly AI credits are small, so it stands third: after Claude Code and Antigravity, before
+    ChatGPT/Codex. Its own shell is denied: commands go through Bruce's terminal (`--additional-mcp-config`).
+    Login once on the server (`copilot`, then /login) with HOME=var/copilot-home, or put the owner's own
+    fine-grained token with the "Copilot Requests" permission into COPILOT_GITHUB_TOKEN. /copilot on|off."""
+    name = "copilot"
+    setting = "copilot_on"
+
+    def __init__(self, db, path: str, installed_enabled: bool, home: str = ""):
+        super().__init__(db, path, installed_enabled)
+        self.home = home
+
+    def env(self) -> dict[str, str]:
+        env = clean_env()
+        if self.home:
+            Path(self.home).mkdir(parents=True, exist_ok=True)
+            env["HOME"] = self.home
+        token = os.environ.get("COPILOT_GITHUB_TOKEN")
+        if token:  # only Copilot gets it, never the other agents
+            env["COPILOT_GITHUB_TOKEN"] = token
+        return env
+
+    def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
+        cmd = [self.path, "-p", prompt, "--allow-all-tools", "--deny-tool", "shell", "--no-ask-user"]
+        if term:
+            srv = {"type": "local", **Terminal.server(term), "tools": ["*"]}
+            cmd += ["--additional-mcp-config", json.dumps({"mcpServers": {"sandbox": srv}})]
+        return cmd
+
+
 BRAIN_COOLDOWN_S = 30 * 60
 
 
@@ -472,16 +504,16 @@ class AgyBrain:
         return text or None
 
 
-AGENT_LABELS = {"claude-code": "Claude Code", "antigravity": "Antigravity (Google)", "codex": "ChatGPT/Codex",
-                "free": "сильнейшие бесплатные модели"}
-SUCCESSION = ("claude-code", "antigravity", "codex")  # strongest first, for the hardest work (upgrade control)
+AGENT_LABELS = {"claude-code": "Claude Code", "antigravity": "Antigravity (Google)", "copilot": "GitHub Copilot",
+                "codex": "ChatGPT/Codex", "free": "сильнейшие бесплатные модели"}
+SUCCESSION = ("claude-code", "antigravity", "copilot", "codex")  # strongest first, for the hardest work (upgrade control)
 
 
 def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[str]]:
     """Who does the hardest coding now, and which agents to skip.
 
     choice: auto (Claude Code if it is on and not resting, else the next strongest that is on) or the name of one
-    agent (claude-code | antigravity | codex) or free (only the free models). Returns (name, skip)."""
+    agent (claude-code | antigravity | copilot | codex) or free (only the free models). Returns (name, skip)."""
     on = {a.name: (a.allowed_now() if hasattr(a, "allowed_now") else a.is_on()) for a in agents}
     names = [n for n in SUCCESSION if n in on]
     if choice == "free":

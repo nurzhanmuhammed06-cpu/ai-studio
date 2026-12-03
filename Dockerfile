@@ -2,13 +2,16 @@ FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /srv
 RUN useradd --create-home --uid 10001 studio
-# Optional coding CLIs under the owner's own logins: INSTALL_CLAUDE=1 (Claude Code), INSTALL_CODEX=1 (ChatGPT Codex)
+# Optional coding CLIs under the owner's own logins: INSTALL_CLAUDE=1 (Claude Code), INSTALL_CODEX=1 (ChatGPT Codex),
+# INSTALL_COPILOT=1 (GitHub Copilot CLI)
 ARG INSTALL_CLAUDE=0
 ARG INSTALL_CODEX=0
-RUN if [ "$INSTALL_CLAUDE" = "1" ] || [ "$INSTALL_CODEX" = "1" ]; then \
+ARG INSTALL_COPILOT=0
+RUN if [ "$INSTALL_CLAUDE" = "1" ] || [ "$INSTALL_CODEX" = "1" ] || [ "$INSTALL_COPILOT" = "1" ]; then \
       apt-get update && apt-get install -y --no-install-recommends nodejs npm git ca-certificates && \
       if [ "$INSTALL_CLAUDE" = "1" ]; then npm install -g @anthropic-ai/claude-code; fi && \
       if [ "$INSTALL_CODEX" = "1" ]; then npm install -g @openai/codex; fi && \
+      if [ "$INSTALL_COPILOT" = "1" ]; then npm install -g @github/copilot; fi && \
       rm -rf /var/lib/apt/lists/* /root/.npm; \
     fi
 # Google Antigravity CLI (`agy`, the owner's Google AI plan): official installer, checks the SHA-512 of the

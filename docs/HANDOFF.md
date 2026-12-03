@@ -101,6 +101,9 @@
 - **Параллельная разработка** (docs/17-parallel.md, CLAUDE.md): цикл upgrade начинается с этапа sync (/update,
   результат с task=id и action=update); конфликт → setting upgrade_blocked (пауза циклов и bug control до удачного
   /update). Сторож пушит HEAD сервера в bruce/self-upgrades после self/revert/слияния и при конфликте (share()).
+- **GitHub Copilot** (`cli_agents.CopilotAgent`, /copilot, setting copilot_on): третий в SUCCESSION
+  (claude-code → antigravity → copilot → codex). HOME=var/copilot-home; COPILOT_GITHUB_TOKEN передаётся только ему.
+  Сборка: INSTALL_COPILOT=1 (npm @github/copilot).
 - **Терминал у всех моделей** (docs/18-terminal.md): `app/sandbox_mcp.py` — MCP-сервер (stdio, stdlib),
   инструмент `run` → POST /run песочницы. `cli_agents.Terminal` пишет конфиг на запуск (0600, удаляется):
   Claude `--mcp-config` + `mcp__sandbox__run` (Bash запрещён), Codex `-c mcp_servers.sandbox.*`, Antigravity
@@ -127,7 +130,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (185 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (186 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

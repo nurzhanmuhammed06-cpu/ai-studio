@@ -144,7 +144,7 @@ Wayne может отдавать задачи `/code` сильным агент
 После внешнего агента бесплатная модель всегда запускает код в песочнице, читает ошибки и исправляет их.
 
 - `/gpt on|off`, `/claude on|off` — включить или выключить агента (`/claude off` полностью отключает Claude,
-  ваши лимиты Claude не тратятся, его задачи берёт Antigravity → ChatGPT → бесплатные). На лимите подписки Claude
+  ваши лимиты Claude не тратятся, его задачи берёт Antigravity → Copilot → ChatGPT → бесплатные). На лимите подписки Claude
   сам отдыхает 5 ч. Без аргумента — текущее состояние.
 - Агенты получают окружение без ключей бота. У каждого есть терминал Bruce — MCP-инструмент `run`, который
   выполняет команды в изолированной песочнице, в папке проекта ([docs/18-terminal.md](docs/18-terminal.md)).
@@ -176,6 +176,23 @@ Wayne может отдавать задачи `/code` сильным агент
 (`ANTIGRAVITY_ENABLED=true`). Один раз войдите своим аккаунтом Google:
 `docker compose exec -it -e HOME=/srv/var/agy-home studio agy` — вход хранится в `var/agy-home` и переживает пересборку.
 `/agy on|off` — включить или выключить.
+
+## GitHub Copilot из Student Pack (/copilot)
+
+Агент-программист GitHub Copilot CLI (`copilot -p`) под вашим тарифом Copilot (Copilot Student). В очереди он
+третий: Claude Code → Antigravity → **Copilot** → ChatGPT/Codex → бесплатные модели. Месячный лимит у студенческого
+тарифа небольшой; когда он кончается, задачу берёт следующий агент. Свой shell у Copilot запрещён
+(`--deny-tool shell`), команды он запускает через терминал Bruce в песочнице (`--additional-mcp-config`).
+
+Как включить:
+1. В `.env` поставить `INSTALL_COPILOT=1` и `COPILOT_ENABLED=true`.
+2. Пересобрать: `docker compose build studio && docker compose up -d`.
+3. Один раз войти своим аккаунтом GitHub: `docker compose exec -it -e HOME=/srv/var/copilot-home studio copilot`, внутри
+   выполнить `/login`. Вход хранится в `var/copilot-home`.
+
+Вместо входа можно положить в `.env` свой токен `COPILOT_GITHUB_TOKEN` (fine-grained, с правом «Copilot Requests»):
+его получает только Copilot. `/copilot on|off` — включить или выключить.
+В расписании модель задаётся как `@copilot`, для самоулучшения — `/upgrade agent copilot`.
 
 ## Мозг Wayne: ChatGPT (/brain)
 

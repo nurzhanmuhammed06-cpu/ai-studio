@@ -48,7 +48,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID · /schedule — по расписанию (каждый день 9:00 …)
 <b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
-<b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
+<b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /copilot on|off (GitHub Copilot) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Игра как студия</b> (этапы, плейтест, часы работы): /deep описание — или просто «сделай игру …»
@@ -74,7 +74,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+    ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
 
@@ -306,7 +306,7 @@ def build_router(s: Services) -> Router:
             for u in rows))
 
     def upgrade_agents() -> list:
-        return [a for a in (s.claude_agent, s.antigravity, s.codex) if a is not None]
+        return [a for a in (s.claude_agent, s.antigravity, s.copilot, s.codex) if a is not None]
 
     def agent_line(a, label: str) -> str:
         if a is None or not a.available():
@@ -323,7 +323,8 @@ def build_router(s: Services) -> Router:
             return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}\n{st}"
         return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}"
 
-    for cmd, attr, label in (("agy", "antigravity", "Antigravity (Google One)"), ("gpt", "codex", "ChatGPT (Codex)"),
+    for cmd, attr, label in (("agy", "antigravity", "Antigravity (Google One)"), ("copilot", "copilot", "GitHub Copilot"),
+                             ("gpt", "codex", "ChatGPT (Codex)"),
                              ("claude", "claude_agent", "Claude Code")):
         def make_toggle(attr=attr, label=label, cmd=cmd):
             async def h(m: Message, command: CommandObject):
@@ -752,11 +753,11 @@ def build_router(s: Services) -> Router:
         elif word in ("agent", "агент", "кто"):
             choice = up.set_agent_choice(s.db, rest.strip().lower()) if rest.strip() else None
             if rest.strip() and not choice:
-                await m.answer("Использование: /upgrade agent auto | claude | agy | gpt | free", parse_mode=None)
+                await m.answer("Использование: /upgrade agent auto | claude | agy | copilot | gpt | free", parse_mode=None)
                 return
             await m.answer(up.agent_line(s.db, upgrade_agents()) if choice
                            else "Кто пишет код самоулучшений: /upgrade agent auto (Claude Code, если включён, иначе "
-                                "Antigravity → ChatGPT → бесплатные) · claude · agy · gpt · free", parse_mode=None)
+                                "Antigravity → Copilot → ChatGPT → бесплатные) · claude · agy · copilot · gpt · free", parse_mode=None)
         elif word in ("every", "каждые") and rest.replace(".", "", 1).isdigit():
             s.db.set_setting("upgrade_every_h", max(1.0, float(rest)))
             await m.answer(f"Цикл самоулучшения — раз в {max(1.0, float(rest)):g} ч.", parse_mode=None)

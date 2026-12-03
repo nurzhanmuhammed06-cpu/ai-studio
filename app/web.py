@@ -81,7 +81,7 @@ COMMANDS = [  # shown in the command palette of the web app
     ("plan", "Разбить на план и выполнить"), ("schedule", "По расписанию: /schedule каждый день 9:00 …"), ("cancel", "Отменить задачу: /cancel ID"),
     ("answer", "Ответить задаче: /answer ID текст"), ("bin", "Монтажная корзина (/bin clear)"),
     ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить Bruce с GitHub"),
-    ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"),
+    ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"), ("copilot", "GitHub Copilot: on|off"),
     ("gpt", "ChatGPT: on|off"), ("stop", "Не брать новые задачи"), ("resume", "Снова работать"),
     ("help", "Что я умею"),
 ]
@@ -203,7 +203,7 @@ def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
 
 
 def _agents(s) -> list:
-    return [a for a in (s.claude_agent, s.antigravity, s.codex) if a is not None]
+    return [a for a in (s.claude_agent, s.antigravity, s.copilot, s.codex) if a is not None]
 
 
 def settings_view(s) -> dict[str, Any]:
@@ -220,7 +220,7 @@ def settings_view(s) -> dict[str, Any]:
     return {
         "claude": {"available": s.claude.available(), "mode": s.claude.mode.value, "status": s.claude.status(),
                    "resting_until": s.claude.resting_until() if s.claude.resting() else None},
-        "antigravity": agent(s.antigravity), "codex": agent(s.codex),
+        "antigravity": agent(s.antigravity), "copilot": agent(s.copilot), "codex": agent(s.codex),
         "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", True)),
         "upgrade": {"enabled": up.enabled(s.db), "every_h": up.every_h(s.db), "agent": up.agent_choice(s.db),
                     "writer": who, "watchdog": su.installed(d)},
@@ -605,8 +605,8 @@ class WebApp:
         key, val = str(data.get("key") or ""), data.get("value")
         if key == "claude_mode" and val in ClaudeMode.__members__:
             s.claude.set_mode(ClaudeMode(val))
-        elif key in ("agy_on", "gpt_on") and isinstance(val, bool):
-            a = s.antigravity if key == "agy_on" else s.codex
+        elif key in ("agy_on", "gpt_on", "copilot_on") and isinstance(val, bool):
+            a = {"agy_on": s.antigravity, "gpt_on": s.codex, "copilot_on": s.copilot}[key]
             if a is not None:
                 a.set_on(val)
         elif key == "brain_gpt" and isinstance(val, bool):
@@ -1000,7 +1000,7 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
             return (f"💡 Идея {up.add_idea(s.db, r)} в очереди.", None)
         elif w == "agent" and r:
             if not up.set_agent_choice(s.db, r.lower()):
-                return ("Использование: /upgrade agent auto|claude|agy|gpt|free", None)
+                return ("Использование: /upgrade agent auto|claude|agy|copilot|gpt|free", None)
         elif w == "every" and r.replace(".", "", 1).isdigit():
             s.db.set_setting("upgrade_every_h", max(1.0, float(r)))
         return (up.status_text(s.db, d, _agents(s)), None)
@@ -1010,8 +1010,8 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
             for n in names:
                 s.workers.set_policy(n, rest)
         return (f"💻 Ноутбук: {rest or ', '.join(f'{n}: {s.workers.policy(n)}' for n in names)}", None)
-    if word in ("claude", "agy", "gpt"):
-        a = {"claude": s.claude_agent, "agy": s.antigravity, "gpt": s.codex}[word]
+    if word in ("claude", "agy", "gpt", "copilot"):
+        a = {"claude": s.claude_agent, "agy": s.antigravity, "gpt": s.codex, "copilot": s.copilot}[word]
         if a is None:
             return ("Этот агент не настроен.", None)
         if rest in ("on", "off"):

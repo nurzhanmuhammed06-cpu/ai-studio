@@ -5,6 +5,7 @@ services:
       args:
         INSTALL_CLAUDE: ${INSTALL_CLAUDE:-0}
         INSTALL_CODEX: ${INSTALL_CODEX:-0}
+        INSTALL_COPILOT: ${INSTALL_COPILOT:-0}
         INSTALL_AGY: ${INSTALL_AGY:-1}
     restart: unless-stopped
     env_file: .env
