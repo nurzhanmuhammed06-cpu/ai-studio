@@ -108,6 +108,20 @@ async def update_watch(s, bot: Bot, interval_s: float = 10) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
+    """Upgrade control's schedule and the canary of its last change."""
+    from . import upgrade
+    owner = s.settings.owner_telegram_ids[0]
+    while True:
+        try:
+            msg = upgrade.tick(s)
+            if msg:
+                await bot.send_message(owner, msg, parse_mode=None)
+        except Exception:  # noqa: BLE001
+            log.exception("upgrade tick failed")
+        await asyncio.sleep(interval_s)
+
+
 async def run() -> None:
     settings = get_settings()
     setup_logging(settings.log_level, settings.secret_values())
@@ -127,7 +141,8 @@ async def run() -> None:
     from .self_update import mark_booted, update_dir
     mark_booted(update_dir(settings.data_dir))  # the host updater waits for this before calling an update good
     s.executor.start()
-    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot))
+    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
+                        upgrade_watch(s, bot))
     api = None
     if settings.worker_token:
         from .worker_api import serve

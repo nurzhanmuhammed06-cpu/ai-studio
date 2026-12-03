@@ -44,7 +44,7 @@ STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting
 HELP = """<b>Wayne</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
-<b>Система</b>: /status /health /stop /resume /emergency_stop · /update (обновить Wayne с GitHub)
+<b>Система</b>: /status /health /stop /resume /emergency_stop · /update (обновить Wayne с GitHub) · /upgrade — самоулучшение (on/off, now, idea)
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
 <b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
@@ -72,7 +72,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -672,6 +672,40 @@ def build_router(s: Services) -> Router:
         await m.answer(cur + "🔄 Проверяю обновления на GitHub. Если есть — соберу новую версию и перезапущусь "
                        "(2–5 минут), прерванные задачи продолжатся сами. Если новая версия не запустится, "
                        "верну старую. Пришлю результат.", parse_mode=None)
+
+    @r.message(Command("upgrade"))
+    async def upgrade_cmd(m: Message, command: CommandObject):
+        from . import self_update as su
+        from . import upgrade as up
+        d = su.update_dir(s.settings.data_dir)
+        args = (command.args or "").strip()
+        word, _, rest = args.partition(" ")
+        word = word.lower()
+        actor = f"tg:{m.from_user.id}"
+        if word in ("on", "вкл"):
+            up.set_enabled(s.db, d, True)
+            s.db.audit(actor, "upgrade_on", Permission.ADMIN, None, "ok")
+            await m.answer(f"🧬 Upgrade control включён: сам улучшает свой код раз в {up.every_h(s.db):g} ч "
+                           "(когда нет ваших задач), выкатывает и следит; если станет хуже — откатит. "
+                           "Журнал — /upgrade, стоп — /upgrade off.", parse_mode=None)
+        elif word in ("off", "выкл", "стоп"):
+            up.set_enabled(s.db, d, False)
+            s.db.audit(actor, "upgrade_off", Permission.ADMIN, None, "ok")
+            await m.answer("⏹ Upgrade control выключен. Стоп-флаг записан и для сторожа на сервере: правки не "
+                           "примутся, даже если цикл уже идёт.", parse_mode=None)
+        elif word in ("now", "сейчас"):
+            tid = up.start_cycle(s, rest or "внеплановое самоулучшение", asked=bool(rest))
+            await m.answer(f"🧬 #{tid}: начинаю цикл самоулучшения" + (f" по вашей просьбе: {rest}" if rest else "")
+                           if tid else "Цикл уже идёт — /upgrade покажет журнал.", parse_mode=None)
+        elif word in ("idea", "идея") and rest:
+            n = up.add_idea(s.db, rest)
+            await m.answer(f"💡 Идея {n} в очереди upgrade control — возьмёт, когда она будет самой полезной.",
+                           parse_mode=None)
+        elif word in ("every", "каждые") and rest.replace(".", "", 1).isdigit():
+            s.db.set_setting("upgrade_every_h", max(1.0, float(rest)))
+            await m.answer(f"Цикл самоулучшения — раз в {max(1.0, float(rest)):g} ч.", parse_mode=None)
+        else:
+            await m.answer(up.status_text(s.db, d), parse_mode=None)
 
     @r.message(Command("answer"))
     async def answer_cmd(m: Message, command: CommandObject):

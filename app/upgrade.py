@@ -1,0 +1,559 @@
+"""Upgrade control: Bruce improves his own code, on his own, with full freedom over it.
+
+One cycle (a task of kind "upgrade", started by the schedule, /upgrade now, or an idea in the backlog):
+1. observe  — quality control's numbers: which kinds of tasks fail, retry, get low review scores or /recut,
+              the owner's ideas (/upgrade idea …), what earlier cycles tried and how it ended;
+2. propose  — the strongest model picks ONE improvement with the biggest payoff and says how a test proves it;
+3. prepare  — a copy of the running source (app, tests, scripts, data) in the sandbox's workspace; the exam
+              (the whole test suite, in the sandbox container: no secrets) runs on it first → the baseline;
+4. code     — a coding sub-task (Claude Code first, then Antigravity, Codex, then the free-model agent that runs
+              the tests in the sandbox and fixes what fails) changes the copy and adds tests;
+5. exam     — the suite again: nothing that passed may fail, the number of passing tests may not drop; one
+              round of fixes if it does;
+6. check    — the change as a patch: not empty, not huge, no secrets, text files only; a second model reviews it;
+7. deploy   — the patch goes to the host watchdog (scripts/wayne_updater.sh, installed outside the repository):
+              git apply + commit, rebuild, restart; a version that does not start is rolled back by the host;
+8. canary   — for CANARY_S the share of failed tasks is compared with the week before; worse → the host reverts
+              the commit (git revert), the journal says why.
+Every step is in the journal (/upgrade); the owner's stop (/upgrade off) also writes var/update/upgrade.off,
+which the host watchdog checks itself — so the stop works whatever the bot's code becomes.
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+from . import critic, self_update as su
+from .executor import Deferred, PermanentError, Suspend
+
+SRC_PARTS = ("app", "tests", "scripts", "data", "requirements.txt", "requirements-dev.txt")
+SKIP_PARTS = {"__pycache__", ".pytest_cache", ".upgrade", ".venv", "node_modules"}
+DEFAULT_EVERY_H = 12
+CANARY_S = 3 * 3600
+DEPLOY_WAIT_S = 40 * 60
+DEPLOY_POLL_S = 20
+MAX_PATCH_LINES = 4000
+MAX_FIX_ROUNDS = 1
+JOURNAL_MAX = 100
+
+SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AIza[0-9A-Za-z_-]{30,}|"
+                       r"gsk_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|"
+                       r"tskey-[a-z]+-[A-Za-z0-9]{10,}|KGAT_[A-Za-z0-9]{10,})")
+
+RULES = (
+    "Ты свободен менять любой свой код. Но: не обходи правила сервисов (капчи решает только владелец, никаких "
+    "мультиаккаунтов и обхода лимитов), не тратить деньги владельца и не публиковать от его имени без его «Да», "
+    "не выводи ключи и личные данные в код, логи и наружу, не отправляй исходники и данные на сторонние сервисы.")
+
+PROPOSE_PROMPT = (
+    "Ты — upgrade control, отдел самоулучшения ИИ-студии Bruce (Telegram-бот на Python 3.13, aiogram, SQLite, "
+    "задачи через executor, модели через router; папки: app — код, tests — тесты pytest, data — настройки "
+    "моделей). Твоя цель — чтобы Bruce со временем работал всё лучше: меньше ошибок и повторов, качественнее "
+    "результаты, проще код, новые полезные возможности. Выбери ОДНО улучшение на этот цикл, самое полезное и "
+    "реально выполнимое за одну правку (до нескольких сотен строк). Порядок важности: то, что чаще ломается или "
+    "плохо оценивается; идеи владельца и отдела качества; упрощение; новые возможности. Не повторяй то, что "
+    "уже пробовали и откатили, если не знаешь, почему теперь получится. Улучшение должно доказываться тестом.\n"
+    + RULES + "\n"
+    'Ответь ТОЛЬКО JSON: {"title":"коротко, по-русски","kind":"fix|quality|simplify|feature",'
+    '"why":"почему это важнее всего сейчас, с цифрами из отчёта","plan":"что именно изменить, по шагам",'
+    '"files":["app/…"],"test":"какой тест докажет, что стало лучше","risk":"low|medium|high",'
+    '"idea":"номер идеи из списка, если берёшь её, иначе пусто"} '
+    'или {"title":"","why":"почему сейчас нечего улучшать"}.')
+
+CODE_PROMPT = (
+    "Ты улучшаешь собственный код ИИ-студии Bruce. В этой папке — копия его исходников: app (код), tests "
+    "(pytest), scripts, data. Задача этого цикла:\n{proposal}\n\n"
+    "Сделай изменение полностью и аккуратно, в стиле существующего кода. Добавь или обнови тесты в tests/, "
+    "которые доказывают улучшение. Проверка: `bash .upgrade/exam.sh install` (один раз ставит зависимости), "
+    "затем `bash .upgrade/exam.sh` — все тесты должны пройти. Не удаляй и не ослабляй существующие тесты, "
+    "если изменение их не отменяет по смыслу. Не трогай папку .upgrade.\n" + RULES)
+
+FIX_PROMPT = (
+    "Изменение «{title}» в этой папке не прошло экзамен (тесты). Исправь код (не ослабляя тесты), чтобы все "
+    "тесты прошли. Проверка: `bash .upgrade/exam.sh`.\n\nИтог экзамена:\n{exam}")
+
+REVIEW_PROMPT = (
+    "Ты — строгий ревьюер изменений, которые ИИ-студия Bruce сделала в своём коде сама. Изменение уже прошло "
+    "все тесты. Проверь: делает ли оно то, что заявлено; не ломает ли работу бота (запуск, задачи, Telegram); "
+    "нет ли ключей и личных данных; не ослаблены ли тесты; не нарушает ли правила: " + RULES + "\n"
+    'Ответь ТОЛЬКО JSON: {"verdict":"ship|reject","notes":"коротко, по-русски, что хорошо и что плохо"}.')
+
+EXAM_SH = """#!/usr/bin/env bash
+# Upgrade control's exam, run in the sandbox container (no secrets): `install` once, then the test suite.
+V=/work/.upgrade-venv
+if [ "$1" = "install" ]; then
+  [ -x "$V/bin/python" ] || python -m venv "$V" || exit 3
+  "$V/bin/pip" install -q --disable-pip-version-check -r requirements-dev.txt > /tmp/upgrade-pip.log 2>&1 \\
+    || { tail -30 /tmp/upgrade-pip.log; exit 3; }
+  echo "deps ok"; exit 0
+fi
+"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" 2>&1 | tail -60
+exit "${PIPESTATUS[0]}"
+"""
+
+
+# --- settings, journal, ideas ----------------------------------------------------------------------------------
+def enabled(db) -> bool:
+    return bool(db.get_setting("upgrade_enabled", False))
+
+
+def set_enabled(db, update_dir: Path, on: bool) -> None:
+    db.set_setting("upgrade_enabled", on)
+    flag = Path(update_dir) / "upgrade.off"
+    try:
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        if on:
+            flag.unlink(missing_ok=True)
+        else:
+            flag.write_text(str(time.time()))  # the host watchdog refuses self-changes while this exists
+    except OSError:
+        pass
+
+
+def every_h(db) -> float:
+    return float(db.get_setting("upgrade_every_h", DEFAULT_EVERY_H) or DEFAULT_EVERY_H)
+
+
+def journal(db) -> list[dict[str, Any]]:
+    return list(db.get_setting("upgrade_journal", []) or [])
+
+
+def log_entry(db, task_id: int, title: str, status: str, detail: str = "") -> None:
+    j = journal(db) + [{"at": time.time(), "task": task_id, "title": title[:150], "status": status,
+                        "detail": detail[:600]}]
+    db.set_setting("upgrade_journal", j[-JOURNAL_MAX:])
+
+
+def ideas(db) -> list[dict[str, Any]]:
+    return list(db.get_setting("upgrade_ideas", []) or [])
+
+
+def add_idea(db, text: str, source: str = "владелец") -> int:
+    items = ideas(db)
+    n = max([int(i["n"]) for i in items] or [0]) + 1
+    items.append({"n": n, "text": text.strip()[:1000], "source": source, "at": time.time()})
+    db.set_setting("upgrade_ideas", items[-50:])
+    return n
+
+
+def drop_idea(db, n: Any) -> None:
+    db.set_setting("upgrade_ideas", [i for i in ideas(db) if str(i["n"]) != str(n).strip()])
+
+
+STATUS_RU = {"deployed": "✅ выкачено", "kept": "🟢 прижилось", "reverted": "↩️ откачено", "rejected": "🚫 отклонено",
+             "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать"}
+
+
+def status_text(db, update_dir: Path) -> str:
+    on = enabled(db)
+    lines = [f"🧬 Upgrade control: {'включён' if on else 'выключен'}"
+             + (f", цикл раз в {every_h(db):g} ч" if on else "")]
+    if (Path(update_dir) / "upgrade.off").exists() and on:
+        lines.append("⚠️ На сервере стоит стоп-флаг upgrade.off — сторож не примет правки.")
+    if not su.installed(Path(update_dir)):
+        lines.append("⚠️ Сторож на сервере не установлен: sudo bash scripts/install_updater.sh")
+    can = db.get_setting("upgrade_canary")
+    if can:
+        left = max(0, CANARY_S - (time.time() - float(can["since"])))
+        lines.append(f"🐤 Проверка в работе: «{can['title']}», ещё {left / 3600:.1f} ч")
+    j = journal(db)
+    if j:
+        lines.append("\nПоследние циклы:")
+        for e in j[-8:][::-1]:
+            when = time.strftime("%d.%m %H:%M", time.localtime(e["at"]))
+            lines.append(f"{when} #{e['task']} {STATUS_RU.get(e['status'], e['status'])} — {e['title']}"
+                         + (f"\n   {e['detail'][:200]}" if e.get("detail") else ""))
+    ii = ideas(db)
+    if ii:
+        lines.append("\nИдеи в очереди: " + "; ".join(f"{i['n']}. {i['text'][:60]}" for i in ii[-5:]))
+    lines.append("\n/upgrade on|off · /upgrade now · /upgrade idea текст · /upgrade every 12")
+    return "\n".join(lines)
+
+
+# --- quality control: what to improve --------------------------------------------------------------------------
+def _cp(row: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return json.loads(row.get("checkpoint") or "{}")
+    except ValueError:
+        return {}
+
+
+def observe(db, src_root: Path, days: int = 7, now: float | None = None) -> str:
+    now = now or time.time()
+    since = now - days * 86400
+    rows = db.all("SELECT id, kind, status, attempts, error, checkpoint, parent_id FROM tasks "
+                  "WHERE updated_at>? AND kind NOT IN ('upgrade')", (since,))
+    by: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    scores: dict[str, list[float]] = {}
+    recuts = 0
+    for r in rows:
+        k = by.setdefault(r["kind"], {"n": 0, "done": 0, "failed": 0, "attempts": 0})
+        k["n"] += 1
+        k["attempts"] += int(r["attempts"] or 0)
+        if r["status"] == "completed":
+            k["done"] += 1
+        elif r["status"] == "failed":
+            k["failed"] += 1
+            if r["error"]:
+                errors.append(f"[{r['kind']} #{r['id']}] {str(r['error'])[:220]}")
+        cp = _cp(r)
+        rv = cp.get("review") if isinstance(cp.get("review"), dict) else None
+        if rv and isinstance(rv.get("score"), (int, float)):
+            scores.setdefault(r["kind"], []).append(float(rv["score"]))
+        if r["kind"] == "edit" and cp.get("base"):
+            recuts += 1
+    lines = [f"## Задачи за {days} дн. (вид: всего / готово / провал / среднее число попыток)"]
+    for kind, k in sorted(by.items(), key=lambda x: -x[1]["n"]):
+        lines.append(f"- {kind}: {k['n']} / {k['done']} / {k['failed']} / {k['attempts'] / max(1, k['n']):.1f}")
+    if not by:
+        lines.append("- задач не было")
+    if scores:
+        lines.append("## Оценки критиков (среднее)")
+        lines += [f"- {k}: {sum(v) / len(v):.1f}/10 по {len(v)}" for k, v in scores.items()]
+    if recuts:
+        lines.append(f"## Владелец просил перемонтаж (/recut): {recuts} раз")
+    if errors:
+        lines.append("## Последние ошибки")
+        lines += errors[-15:]
+    ev = db.all("SELECT event, COUNT(*) AS n FROM task_events WHERE at>? AND event IN "
+                "('handoff','retry','unity_fix','edit','quality') GROUP BY event", (since,))
+    if ev:
+        lines.append("## События: " + ", ".join(f"{e['event']} {e['n']}" for e in ev))
+    ii = ideas(db)
+    if ii:
+        lines.append("## Идеи владельца и отдела качества")
+        lines += [f"{i['n']}. ({i['source']}) {i['text']}" for i in ii]
+    j = journal(db)
+    if j:
+        lines.append("## Прошлые циклы самоулучшения")
+        lines += [f"- {e['status']}: {e['title']} — {e.get('detail', '')[:150]}" for e in j[-12:]]
+    lines.append("## Код (файл: строк — о чём)")
+    for f in sorted((Path(src_root) / "app").rglob("*.py")):
+        if "__pycache__" in f.parts:
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        doc = re.match(r'\s*(?:"""|\'\'\')(.*?)(?:\n|""")', text, re.S)
+        lines.append(f"- {f.relative_to(src_root).as_posix()}: {text.count(chr(10))} — "
+                     f"{(doc.group(1).strip() if doc else '')[:110]}")
+    return "\n".join(lines)
+
+
+def failure_rate(db, start: float, end: float) -> tuple[int, float]:
+    rows = db.all("SELECT status FROM tasks WHERE updated_at>? AND updated_at<=? AND status IN "
+                  "('completed','failed') AND kind NOT IN ('upgrade') AND (parent_id IS NULL OR parent_id NOT IN "
+                  "(SELECT id FROM tasks WHERE kind='upgrade'))", (start, end))
+    n = len(rows)
+    return n, (sum(1 for r in rows if r["status"] == "failed") / n if n else 0.0)
+
+
+# --- the source copy and the patch ----------------------------------------------------------------------------
+def _files(root: Path) -> dict[str, Path]:
+    out = {}
+    for part in SRC_PARTS:
+        p = root / part
+        if p.is_file():
+            out[part] = p
+        elif p.is_dir():
+            for f in p.rglob("*"):
+                if f.is_file() and not (SKIP_PARTS & set(f.relative_to(root).parts)) and f.suffix != ".pyc":
+                    out[f.relative_to(root).as_posix()] = f
+    return out
+
+
+def snapshot(src_root: Path, dest: Path) -> None:
+    shutil.rmtree(dest, ignore_errors=True)
+    for rel, f in _files(Path(src_root)).items():
+        d = dest / rel
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, d)
+
+
+def _lines(data: bytes) -> list[str]:
+    text = data.decode("utf-8")
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n\\ No newline at end of file\n"
+    return lines
+
+
+def make_patch(base: Path, new: Path) -> tuple[str, list[str]]:
+    """A git-style patch of everything that changed between the two copies; the changed paths."""
+    a, b = _files(Path(base)), _files(Path(new))
+    out, changed = [], []
+    for rel in sorted(set(a) | set(b)):
+        old = a[rel].read_bytes() if rel in a else None
+        cur = b[rel].read_bytes() if rel in b else None
+        if old == cur:
+            continue
+        try:
+            ol = _lines(old) if old is not None else []
+            nl = _lines(cur) if cur is not None else []
+        except UnicodeDecodeError as e:
+            raise ValueError(f"двоичный файл изменён: {rel}") from e
+        changed.append(rel)
+        head = [f"diff --git a/{rel} b/{rel}\n"]
+        if old is None:
+            head.append("new file mode 100644\n")
+        elif cur is None:
+            head.append("deleted file mode 100644\n")
+        diff = list(difflib.unified_diff(ol, nl, "/dev/null" if old is None else f"a/{rel}",
+                                         "/dev/null" if cur is None else f"b/{rel}"))
+        diff = [ln if ln.endswith("\n") else ln + "\n" for ln in diff]
+        out.append("".join(head + diff))
+    return "".join(out), changed
+
+
+def patch_problems(patch: str, secrets: list[str]) -> list[str]:
+    added = [ln[1:] for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+    probs = []
+    n = sum(1 for ln in patch.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---")))
+    if n > MAX_PATCH_LINES:
+        probs.append(f"слишком большая правка: {n} строк (предел {MAX_PATCH_LINES})")
+    for ln in added:
+        if SECRET_RE.search(ln) or any(s and len(s) >= 8 and s in ln for s in secrets):
+            probs.append("в правке похоже на ключ или пароль")
+            break
+    return probs
+
+
+def exam_counts(output: str) -> dict[str, int]:
+    tail = output[-3000:]
+
+    def num(word: str) -> int:
+        m = re.findall(rf"(\d+) {word}", tail)
+        return int(m[-1]) if m else 0
+    return {"passed": num("passed"), "failed": num("failed"), "errors": num("errors?")}
+
+
+def exam_ok(base: dict[str, int], now: dict[str, int]) -> bool:
+    bad_now, bad_base = now["failed"] + now["errors"], base["failed"] + base["errors"]
+    return now["passed"] > 0 and now["passed"] >= base["passed"] and bad_now <= bad_base
+
+
+# --- the department -------------------------------------------------------------------------------------------
+class UpgradeControl:
+    def __init__(self, manager, tasks, settings, sandbox, projects_dir: Path, src_root: Path | None = None,
+                 claude=None):
+        self.m, self.tasks, self.s, self.sandbox = manager, tasks, settings, sandbox
+        self.db = tasks.db
+        self.projects = Path(projects_dir)
+        self.src = Path(src_root or Path(__file__).resolve().parents[1])
+        self.update_dir = su.update_dir(settings.data_dir)
+        self.claude = claude  # ClaudeCodeReserve: upgrade work may use the owner's Claude Code
+
+    def handlers(self):
+        return {"upgrade": self.handle}
+
+    def _work(self, tid: int) -> Path:
+        return self.projects / f"upgrade-{tid}"
+
+    def _base(self, tid: int) -> Path:
+        return Path(self.s.data_dir) / "upgrade" / str(tid) / "base"
+
+    async def _exam(self, tid: int, install: bool = False) -> dict[str, Any]:
+        cwd = f"upgrade-{tid}"
+        try:
+            if install:
+                r = await self.sandbox.run(cwd, "bash .upgrade/exam.sh install", 600)
+                if r["code"] != 0:
+                    raise PermanentError(f"песочница не смогла поставить зависимости: "
+                                         f"{(r['stdout'] + r['stderr'])[-400:]}")
+            r = await self.sandbox.run(cwd, "bash .upgrade/exam.sh", 600)
+        except OSError as e:
+            raise RuntimeError(f"песочница недоступна: {e}") from e
+        out = (r.get("stdout") or "") + (r.get("stderr") or "")
+        return {**exam_counts(out), "code": r["code"], "tail": out[-2500:]}
+
+    def _child(self, task: dict[str, Any], request: str, title: str) -> int:
+        tid = task["id"]
+        cid = self.tasks.create(request, kind="code", goal=f"Самоулучшение #{tid}: {title[:100]}",
+                                priority=task.get("priority", 3), parent_id=tid)
+        self.tasks.checkpoint(cid, {"project": f"upgrade-{tid}", "quiet": True, "max_steps": 40,
+                                    "prefer_agent": "claude-code"})
+        if self.claude is not None:
+            self.claude.approve(cid)  # the owner's Claude Code is worth spending on making Bruce better
+        return cid
+
+    def _end(self, task: dict[str, Any], title: str, status: str, detail: str) -> str:
+        log_entry(self.db, task["id"], title or "цикл самоулучшения", status, detail)
+        shutil.rmtree(self._work(task["id"]), ignore_errors=True)
+        shutil.rmtree(self._base(task["id"]).parent, ignore_errors=True)
+        icon = STATUS_RU.get(status, status)
+        return f"🧬 Upgrade control: {icon}{(' — ' + title) if title else ''}\n{detail}"
+
+    async def handle(self, task: dict[str, Any]) -> str:
+        task = self.tasks.get(task["id"]) or task
+        tid = task["id"]
+        cp = task.get("checkpoint") or {}
+        stage = cp.get("stage") or "propose"
+        prop = cp.get("proposal") or {}
+        title = prop.get("title", "")
+
+        if stage == "propose":
+            if not self.sandbox.enabled:
+                raise PermanentError("Для самоулучшения нужна песочница для тестов: SANDBOX_TOKEN в .env.")
+            report = observe(self.db, self.src)
+            extra = f"\n\nПросьба владельца на этот цикл: {task['request']}" if cp.get("asked") else ""
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": PROPOSE_PROMPT},
+                                                         {"role": "user", "content": report + extra}],
+                                          competency="reasoning", sensitive=False, max_tokens=3000, heavy=True)
+            try:
+                prop = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))  # type: ignore[union-attr]
+            except (AttributeError, ValueError) as e:
+                raise RuntimeError(f"предложение не в JSON: {e}") from e  # retried
+            if not str(prop.get("title") or "").strip():
+                return self._end(task, "", "idle", str(prop.get("why") or "")[:400])
+            if prop.get("idea"):
+                drop_idea(self.db, prop["idea"])
+            title = str(prop["title"])[:150]
+            cp = self.tasks.update_checkpoint(tid, proposal=prop, stage="prepare")
+            stage = "prepare"
+
+        if stage == "prepare":
+            work, base = self._work(tid), self._base(tid)
+            snapshot(self.src, base)
+            snapshot(self.src, work)
+            (work / ".upgrade").mkdir(exist_ok=True)
+            (work / ".upgrade" / "exam.sh").write_text(EXAM_SH, encoding="utf-8")
+            baseline = await self._exam(tid, install=True)
+            if baseline["passed"] == 0:
+                return self._end(task, title, "failed", "экзамен не запускается даже на текущем коде: "
+                                 + baseline["tail"][-300:])
+            cp = self.tasks.update_checkpoint(tid, baseline={k: baseline[k] for k in ("passed", "failed", "errors")},
+                                              stage="code")
+            stage = "code"
+
+        if stage == "code":
+            child = cp.get("child")
+            if not child:
+                proposal = "\n".join(f"{k}: {v}" for k, v in prop.items() if k != "idea")
+                child = self._child(task, CODE_PROMPT.format(proposal=proposal), title)
+                self.tasks.update_checkpoint(tid, child=child)
+                raise Suspend([child], f"пишу код: {title}")
+            ct = self.tasks.get(int(child)) or {}
+            if ct.get("status") not in ("completed", "failed", "cancelled"):
+                raise Suspend([int(child)], f"пишу код: {title}")
+            if ct.get("status") != "completed":
+                return self._end(task, title, "failed", f"агент-программист не справился: {ct.get('error') or ''}"[:500])
+            cp = self.tasks.update_checkpoint(tid, stage="exam", child=None)
+            stage = "exam"
+
+        if stage == "exam":
+            res = await self._exam(tid)
+            base = cp.get("baseline") or {"passed": 0, "failed": 0, "errors": 0}
+            if not exam_ok(base, res):
+                rounds = int(cp.get("fix_rounds") or 0)
+                summary = (f"было: {base['passed']} прошло / {base['failed'] + base['errors']} с ошибкой; стало: "
+                           f"{res['passed']} / {res['failed'] + res['errors']}")
+                if rounds >= MAX_FIX_ROUNDS:
+                    return self._end(task, title, "failed", f"не прошло экзамен ({summary})")
+                child = self._child(task, FIX_PROMPT.format(title=title, exam=summary + "\n" + res["tail"]), title)
+                self.tasks.update_checkpoint(tid, stage="code", child=child, fix_rounds=rounds + 1)
+                raise Suspend([child], f"исправляю после экзамена: {title}")
+            cp = self.tasks.update_checkpoint(tid, exam={k: res[k] for k in ("passed", "failed", "errors")},
+                                              stage="review")
+            stage = "review"
+
+        if stage == "review":
+            try:
+                patch, changed = make_patch(self._base(tid), self._work(tid))
+            except ValueError as e:
+                return self._end(task, title, "rejected", str(e))
+            if not patch:
+                return self._end(task, title, "failed", "агент ничего не изменил")
+            probs = patch_problems(patch, self.s.secret_values())
+            if probs:
+                return self._end(task, title, "rejected", "; ".join(probs))
+            raw = await critic.ask_strong(self.m, task, [
+                {"role": "system", "content": REVIEW_PROMPT},
+                {"role": "user", "content": f"Заявлено: {json.dumps(prop, ensure_ascii=False)[:3000]}\n\n"
+                                            f"Экзамен: {cp.get('exam')} (до правки: {cp.get('baseline')})\n\n"
+                                            f"Правка:\n{patch[:60_000]}"}],
+                competency="coding", sensitive=False, max_tokens=1500)
+            m = re.search(r"\{.*\}", raw, re.S)
+            v = json.loads(m.group(0)) if m else {"verdict": "ship", "notes": raw[:300]}
+            if v.get("verdict") == "reject":
+                return self._end(task, title, "rejected", f"ревьюер: {str(v.get('notes') or '')[:400]}")
+            pdir = self.update_dir / "patches"
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / f"{tid}.patch").write_text(patch, encoding="utf-8")
+            cp = self.tasks.update_checkpoint(tid, stage="deploy", changed=changed,
+                                              review=str(v.get("notes") or "")[:600])
+            stage = "deploy"
+
+        if stage == "deploy":
+            if not su.installed(self.update_dir):
+                return self._end(task, title, "failed", "сторож на сервере не установлен: "
+                                                        "sudo bash scripts/install_updater.sh")
+            if not cp.get("requested_at"):
+                if not su.request(self.update_dir, task.get("chat_id") or 0, action="self",
+                                  patch=f"patches/{tid}.patch", message=title, task=tid):
+                    raise Deferred("сервер занят другим обновлением", time.time() + 300)
+                cp = self.tasks.update_checkpoint(tid, requested_at=time.time())
+            res = su.read_result(self.update_dir)
+            if not res or res.get("task") != tid or res.get("state") != "done":
+                if time.time() - float(cp["requested_at"]) > DEPLOY_WAIT_S:
+                    return self._end(task, title, "failed", "сторож на сервере не ответил")
+                raise Deferred("выкатываю на сервер", time.time() + DEPLOY_POLL_S)
+            (self.update_dir / "patches" / f"{tid}.patch").unlink(missing_ok=True)
+            if not res.get("ok"):
+                return self._end(task, title, "failed", f"на сервере: {res.get('message')}")
+            n, rate = failure_rate(self.db, time.time() - 7 * 86400, time.time())
+            self.db.set_setting("upgrade_canary", {"task": tid, "title": title, "rev": res.get("new"),
+                                                   "old": res.get("old"), "since": time.time(),
+                                                   "base_rate": rate, "base_n": n})
+            ex = cp.get("exam") or {}
+            detail = (f"{prop.get('why', '')[:250]}\nФайлы: {', '.join(cp.get('changed') or [])[:300]}\n"
+                      f"Тесты: {ex.get('passed')} прошли. Ревью: {cp.get('review', '')[:200]}\n"
+                      f"Следующие {CANARY_S // 3600} ч слежу за ошибками; станет хуже — откачу сам.")
+            return self._end(task, title, "deployed", detail)
+        raise PermanentError(f"неизвестный этап {stage}")
+
+
+# --- the schedule and the canary -------------------------------------------------------------------------------
+def start_cycle(s, request: str = "плановое самоулучшение", asked: bool = False) -> int | None:
+    active = s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')")
+    if active:
+        return None
+    owner = s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else None
+    tid = s.tasks.create(request, kind="upgrade", goal="Самоулучшение", priority=3, chat_id=owner)
+    s.tasks.checkpoint(tid, {"asked": asked})
+    s.db.set_setting("upgrade_last_start", time.time())
+    s.executor.wake()
+    return tid
+
+
+def tick(s, now: float | None = None) -> str | None:
+    """Every few minutes: finish the canary of the last change, start the next cycle when it is time."""
+    now = now or time.time()
+    db = s.db
+    d = su.update_dir(s.settings.data_dir)
+    can = db.get_setting("upgrade_canary")
+    if can and now - float(can["since"]) >= CANARY_S:
+        n, rate = failure_rate(db, float(can["since"]), now)
+        worse = n >= 4 and rate > float(can.get("base_rate") or 0) + 0.2
+        if worse and can.get("rev"):
+            if not su.request(d, 0, action="revert", rev=can["rev"], message=can["title"]):
+                return None  # the host is busy: try again on the next tick
+            db.set_setting("upgrade_canary", None)
+            log_entry(db, can["task"], can["title"], "reverted",
+                      f"после правки провалилось {rate:.0%} задач (было {float(can['base_rate']):.0%}) — откатываю")
+            return f"↩️ Upgrade control: «{can['title']}» ухудшило работу ({rate:.0%} провалов) — откатываю."
+        db.set_setting("upgrade_canary", None)
+        log_entry(db, can["task"], can["title"], "kept", f"задач после правки: {n}, провалов {rate:.0%}")
+        return None
+    if not enabled(db) or can:
+        return None
+    if now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
+        return None
+    busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")
+    if busy and busy["n"]:
+        return None  # the owner's work first
+    start_cycle(s)
+    return None

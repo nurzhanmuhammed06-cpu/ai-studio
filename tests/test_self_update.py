@@ -105,3 +105,61 @@ def test_updater_no_changes_then_update_then_build_failure_then_no_boot(server):
     (tmp / "NO_BOOT").write_text("")
     res = run_update()  # builds, but the new bot never says it started → back to the old commit
     assert not res["ok"] and res["rolled_back"] and head() == old and "4 минуты" in res["message"]
+
+
+def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_stop(server):
+    tmp, run_update, push, head = server
+    repo = tmp / "srv"
+    d = repo / "var" / "update"
+    (repo / "b.txt").write_text("старое\n")
+    _git(repo, "add", "b.txt")
+    _git(repo, "commit", "-qm", "b")
+    from app.upgrade import make_patch
+    base, new = tmp / "base", tmp / "new"
+    for x in (base, new):
+        x.mkdir()
+        (x / "requirements.txt").write_text((repo / "a.txt").read_text())
+    (new / "requirements.txt").write_text("улучшено\n")
+    patch, _ = make_patch(base, new)
+    assert patch
+    # make the patch target a real tracked file: requirements.txt in the server repo
+    (repo / "requirements.txt").write_text((repo / "a.txt").read_text())
+    _git(repo, "add", "requirements.txt")
+    _git(repo, "commit", "-qm", "reqs")
+    (d / "patches").mkdir()
+    (d / "patches" / "7.patch").write_text(patch)
+
+    def run(**req):
+        su._write_json(d / "request.json", req)
+        env = {**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "WAYNE_BOOT_CHECKS": "2",
+               "WAYNE_BOOT_SLEEP": "0.2", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+               "GIT_CONFIG_VALUE_0": "*"}
+        subprocess.run(["bash", str(UPDATER), str(repo), "root"], check=True, env=env, timeout=60)
+        return json.loads((d / "result.json").read_text())
+
+    (d / "upgrade.off").write_text("1")
+    res = run(action="self", patch="patches/7.patch", message="лучше", task=7)
+    assert not res["ok"] and "выключено" in res["message"]
+    (d / "upgrade.off").unlink()
+    res = run(action="self", patch="../../a.txt", message="побег", task=7)
+    assert not res["ok"] and "нет файла" in res["message"]
+    before = head()
+    res = run(action="self", patch="patches/7.patch", message="лучше", task=7)
+    assert res["ok"] and res["task"] == 7 and res["action"] == "self" and res["changes"] == ["лучше"]
+    assert (repo / "requirements.txt").read_text() == "улучшено\n"
+    mine = head()
+    log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%an %s"], capture_output=True, text=True).stdout
+    assert mine != before and "Bruce (upgrade control) upgrade: лучше" in log
+
+    # GitHub moves on while the server has its own commit: /update merges both
+    push("с гитхаба")
+    res = run_update()
+    assert res["ok"] and res["changed"] and (repo / "a.txt").read_text() == "с гитхаба"
+    assert (repo / "requirements.txt").read_text() == "улучшено\n"
+
+    # the canary asks to undo the self-change
+    res = run(action="revert", rev=mine, message="лучше", task=7)
+    assert res["ok"] and res["action"] == "revert"
+    assert (repo / "requirements.txt").read_text() != "улучшено\n" and (repo / "a.txt").read_text() == "с гитхаба"
+    res = run(action="revert", rev="deadbeef", message="x")
+    assert not res["ok"] and "нет в истории" in res["message"]

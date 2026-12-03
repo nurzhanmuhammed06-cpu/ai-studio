@@ -84,8 +84,10 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects")
     from .editor import VideoEditor
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
+    from .upgrade import UpgradeControl
+    upgrade = UpgradeControl(manager, tasks, settings, coder.sandbox, settings.data_dir / "projects", claude=claude)
     executor = Executor(
-        tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
+        tasks, security, {**manager.handlers, **upgrade.handlers(), **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
                           **deep.handlers, **remote.handlers, **gpu.handlers(), **editor.handlers()},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,

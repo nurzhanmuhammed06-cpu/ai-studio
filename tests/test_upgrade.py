@@ -1,0 +1,215 @@
+"""Upgrade control: the patch it makes applies with git, the exam, the full cycle, the canary and the stop."""
+import asyncio
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from app import self_update as su
+from app import upgrade as up
+from app.upgrade import UpgradeControl, exam_counts, exam_ok, make_patch, patch_problems, snapshot
+
+from .conftest import OWNER, FakeLLM, spec
+
+
+def fake_src(root: Path) -> Path:
+    (root / "app").mkdir(parents=True)
+    (root / "tests").mkdir()
+    (root / "app" / "calc.py").write_text('"""Calculator."""\ndef add(a, b):\n    return a + b\n')
+    (root / "app" / "old.py").write_text("x = 1\n")
+    (root / "app" / "nonl.py").write_text("y = 2")  # no newline at the end
+    (root / "tests" / "test_calc.py").write_text("from app.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+    (root / "requirements-dev.txt").write_text("pytest\n")
+    (root / "app" / "__pycache__").mkdir()
+    (root / "app" / "__pycache__" / "calc.cpython-313.pyc").write_bytes(b"\x00\x01")
+    return root
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+
+
+def test_patch_applies_with_git_and_reproduces_the_change(tmp_path):
+    src = fake_src(tmp_path / "src")
+    base, new = tmp_path / "base", tmp_path / "new"
+    snapshot(src, base)
+    snapshot(src, new)
+    assert not (base / "app" / "__pycache__").exists()
+    (new / "app" / "calc.py").write_text('"""Calculator."""\ndef add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n')
+    (new / "app" / "old.py").unlink()
+    (new / "app" / "nonl.py").write_text("y = 3")
+    (new / "app" / "fresh.py").write_text("print('новый')\n")
+    patch, changed = make_patch(base, new)
+    assert changed == ["app/calc.py", "app/fresh.py", "app/nonl.py", "app/old.py"]
+    repo = tmp_path / "repo"
+    snapshot(src, repo)
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    (tmp_path / "p.patch").write_text(patch)
+    r = git(repo, "apply", "--index", str(tmp_path / "p.patch"))
+    assert r.returncode == 0, r.stderr
+    assert (repo / "app" / "calc.py").read_text() == (new / "app" / "calc.py").read_text()
+    assert (repo / "app" / "nonl.py").read_text() == "y = 3" and not (repo / "app" / "old.py").exists()
+    assert (repo / "app" / "fresh.py").read_text() == "print('новый')\n"
+    assert make_patch(base, base) == ("", [])
+
+
+def test_patch_problems_exam_and_settings(tmp_path, db):
+    assert patch_problems("+++ b/a\n+key = 'gsk_" + "a" * 30 + "'\n", []) == ["в правке похоже на ключ или пароль"]
+    assert patch_problems("+x = 'my-real-password'\n", ["my-real-password"])
+    assert patch_problems("+x = 1\n-x = 2\n", []) == []
+    out = "....F\n=== 2 failed, 140 passed, 3 skipped, 1 error in 99.1s ==="
+    assert exam_counts(out) == {"passed": 140, "failed": 2, "errors": 1}
+    assert exam_ok({"passed": 139, "failed": 0, "errors": 0}, {"passed": 141, "failed": 0, "errors": 0})
+    assert not exam_ok({"passed": 139, "failed": 0, "errors": 0}, {"passed": 138, "failed": 0, "errors": 0})
+    assert not exam_ok({"passed": 139, "failed": 0, "errors": 0}, {"passed": 141, "failed": 1, "errors": 0})
+    d = tmp_path / "update"
+    up.set_enabled(db, d, False)
+    assert (d / "upgrade.off").exists() and not up.enabled(db)
+    up.set_enabled(db, d, True)
+    assert not (d / "upgrade.off").exists() and up.enabled(db)
+    assert up.add_idea(db, "быстрее монтаж") == 1 and up.add_idea(db, "мемы") == 2
+    up.drop_idea(db, "1")
+    assert [i["text"] for i in up.ideas(db)] == ["мемы"]
+
+
+class FakeSandbox:
+    enabled = True
+
+    def __init__(self, projects: Path):
+        self.projects, self.calls = projects, []
+
+    async def run(self, cwd, cmd, timeout=120):
+        self.calls.append(cmd)
+        root = self.projects / cwd
+        assert (root / ".upgrade" / "exam.sh").exists()
+        if "install" in cmd:
+            return {"code": 0, "stdout": "deps ok", "stderr": ""}
+        n = 5 + len(list((root / "tests").glob("test_*.py")))
+        broken = "BROKEN" in (root / "app" / "calc.py").read_text()
+        return {"code": 1 if broken else 0, "stdout": f"{'1 failed, ' if broken else ''}{n} passed in 1.0s",
+                "stderr": ""}
+
+
+async def wait(pred, n=400):
+    for _ in range(n):
+        if pred():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+@pytest.mark.asyncio
+async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_path, monkeypatch):
+    monkeypatch.setattr(up, "DEPLOY_POLL_S", 0.1)
+    src = fake_src(tmp_path / "src")
+
+    def responder(messages):
+        system = messages[0]["content"]
+        if "upgrade control, отдел самоулучшения" in system:
+            assert "## Задачи за 7 дн." in messages[1]["content"] and "app/calc.py" in messages[1]["content"]
+            assert "1. (владелец) умножение" in messages[1]["content"]
+            return json.dumps({"title": "Умножение в калькуляторе", "kind": "feature", "why": "просил владелец",
+                               "plan": "добавить mul", "files": ["app/calc.py"], "test": "test_mul",
+                               "risk": "low", "idea": "1"})
+        if "строгий ревьюер изменений" in system:
+            assert "def mul" in messages[1]["content"]
+            return '{"verdict":"ship","notes":"аккуратно"}'
+        return "{}"
+    s, _ = make_services([spec("p", "p", comps=("reasoning", "coding", "writing"))], FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.05
+    projects = s.settings.data_dir / "projects"
+    sandbox = FakeSandbox(projects)
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, sandbox, projects, src_root=src, claude=s.claude)
+    s.executor.handlers["upgrade"] = ctl.handle
+    codes = []
+
+    async def fake_code(task):  # the coding agent: first try breaks a test, the fix round repairs it
+        cp = s.tasks.get(task["id"])["checkpoint"]
+        root = projects / cp["project"]
+        codes.append((cp["prefer_agent"], s.claude.is_approved(task["id"])))
+        body = "BROKEN\n" if len(codes) == 1 else ""
+        (root / "app" / "calc.py").write_text(f'"""Calculator."""\n{body}def add(a, b):\n    return a + b\n\n\n'
+                                              "def mul(a, b):\n    return a * b\n")
+        (root / "tests" / "test_mul.py").write_text("def test_mul():\n    pass\n")
+        return "сделал"
+    s.executor.handlers["code"] = fake_code
+    d = su.update_dir(s.settings.data_dir)
+    d.mkdir(parents=True)
+    (d / "installed").write_text("1")
+    up.add_idea(s.db, "умножение")
+    s.db.set_setting("upgrade_enabled", True)
+    assert up.tick(s) is None
+    tid = s.db.one("SELECT id FROM tasks WHERE kind='upgrade'")["id"]
+    assert up.start_cycle(s) is None  # one cycle at a time
+
+    async def host():  # the watchdog on the server: takes the request, "applies" the patch, reports
+        assert await wait(lambda: (d / "request.json").exists(), n=600)
+        req = json.loads((d / "request.json").read_text())
+        assert req["action"] == "self" and req["task"] == tid and req["message"] == "Умножение в калькуляторе"
+        patch = (d / req["patch"]).read_text()
+        assert "+def mul(a, b):" in patch and "BROKEN" not in patch and "tests/test_mul.py" in patch
+        (d / "request.json").unlink()
+        su._write_json(d / "result.json", {"id": f"{int(time.time())}-1", "state": "done", "ok": True,
+                                           "changed": True, "new": "bbbbbbb", "old": "aaaaaaa", "action": "self",
+                                           "task": tid, "changes": [req["message"]]})
+    s.executor.start()
+    try:
+        await host()
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed", n=600), s.tasks.get(tid)
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert "выкачено" in t["result"] and "Умножение" in t["result"]
+    assert codes == [("claude-code", True), ("claude-code", True)]  # exam failed once → one fix round
+    assert sum("exam.sh install" in c for c in sandbox.calls) == 1
+    assert up.ideas(s.db) == [] and up.journal(s.db)[-1]["status"] == "deployed"
+    assert not (projects / f"upgrade-{tid}").exists()
+    assert "Самоулучшение выкачено" in su.format_result(su.read_result(d))
+
+    # canary: tasks fail after the change → the host is asked to revert it
+    can = s.db.get_setting("upgrade_canary")
+    assert can["rev"] == "bbbbbbb"
+    for i in range(5):
+        x = s.tasks.create(f"t{i}", chat_id=OWNER)
+        s.db.execute("UPDATE tasks SET status='failed', updated_at=? WHERE id=?", (time.time(), x))
+    msg = up.tick(s, now=time.time() + up.CANARY_S + 1)
+    assert msg and "откатываю" in msg
+    req = json.loads((d / "request.json").read_text())
+    assert req["action"] == "revert" and req["rev"] == "bbbbbbb"
+    assert up.journal(s.db)[-1]["status"] == "reverted" and s.db.get_setting("upgrade_canary") is None
+    assert "Upgrade control: включён" in up.status_text(s.db, d)
+
+
+@pytest.mark.asyncio
+async def test_nothing_to_improve_and_no_sandbox(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p", comps=("reasoning",))],
+                         FakeLLM(responder=lambda m: '{"title":"","why":"всё работает"}'))
+    projects = s.settings.data_dir / "projects"
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, FakeSandbox(projects), projects,
+                         src_root=fake_src(tmp_path / "src"))
+    s.executor.handlers["upgrade"] = ctl.handle
+    tid = up.start_cycle(s)
+    s.executor.start()
+    try:
+        await s.executor.run_until_idle(20)
+    finally:
+        await s.executor.stop()
+    assert "нечего улучшать" in s.tasks.get(tid)["result"]
+    off = FakeSandbox(projects)
+    off.enabled = False
+    ctl2 = UpgradeControl(s.manager, s.tasks, s.settings, off, projects, src_root=tmp_path / "src")
+    s.executor.handlers["upgrade"] = ctl2.handle
+    tid2 = up.start_cycle(s)
+    s.executor.start()
+    try:
+        await s.executor.run_until_idle(20)
+    finally:
+        await s.executor.stop()
+    assert "SANDBOX_TOKEN" in s.tasks.get(tid2)["error"]

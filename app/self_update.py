@@ -47,14 +47,15 @@ def _age(res: dict[str, Any], now: float | None = None) -> float:
         return 1e9
 
 
-def request(d: Path, chat_id: int, now: float | None = None) -> bool:
-    """Ask the host for an update; False if one is already waiting or running."""
+def request(d: Path, chat_id: int, now: float | None = None, **extra: Any) -> bool:
+    """Ask the host for an update (or, with action=self/revert, to apply or undo upgrade control's own change);
+    False if one is already waiting or running."""
     if (d / "request.json").exists():
         return False
     res = _read_json(d / "result.json")
     if res and res.get("state") == "running" and _age(res, now) < 1800:  # a crashed run frees after 30 min
         return False
-    _write_json(d / "request.json", {"chat_id": chat_id, "at": now or time.time()})
+    _write_json(d / "request.json", {"chat_id": chat_id, "at": now or time.time(), **extra})
     return True
 
 
@@ -69,6 +70,10 @@ def mark_booted(d: Path) -> None:
 
 def version(d: Path) -> dict[str, Any] | None:
     return _read_json(d / "version.json")
+
+
+def read_result(d: Path) -> dict[str, Any] | None:
+    return _read_json(d / "result.json")
 
 
 def take_result(d: Path) -> dict[str, Any] | None:
@@ -89,6 +94,13 @@ def format_result(res: dict[str, Any]) -> str:
     changes = [c for c in (res.get("changes") or []) if c][:15]
     what = ("\n\nЧто нового:\n" + "\n".join(f"• {c}" for c in changes)) if changes else ""
     new = (res.get("new") or "")[:7]
+    if res.get("action") == "self":
+        return ("🧬 Самоулучшение выкачено, перезапустился: " + ", ".join(changes) if res.get("ok") else
+                f"🧬 Самоулучшение не встало: {res.get('message')}."
+                + (" Вернул прежнюю версию." if res.get("rolled_back") else ""))
+    if res.get("action") == "revert":
+        return ("↩️ Откатил самоулучшение: " + ", ".join(changes) if res.get("ok") else
+                f"⚠️ Откат самоулучшения не удался: {res.get('message')}.")
     if res.get("ok") and not res.get("changed"):
         return f"✅ Обновлений нет: у меня уже последняя версия ({new})."
     if res.get("ok"):

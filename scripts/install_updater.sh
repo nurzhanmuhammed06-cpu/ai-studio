@@ -6,17 +6,20 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 OWNER="${SUDO_USER:-$(stat -c %U "$REPO")}"
 [ "$(id -u)" = 0 ] || { echo "Запустите через sudo: sudo bash scripts/install_updater.sh"; exit 1; }
 
-mkdir -p "$REPO/var/update"
-chown 10001:10001 "$REPO/var/update"   # the bot (uid 10001 in the container) writes requests here
+mkdir -p "$REPO/var/update/patches"
+chown 10001:10001 "$REPO/var/update" "$REPO/var/update/patches"   # the bot (uid 10001) writes requests here
+# The watchdog runs from a copy outside the repository: upgrade control may rewrite any file of the bot,
+# this script included, but the running safety net changes only when the owner runs this installer again.
+install -D -m 0755 "$REPO/scripts/wayne_updater.sh" /usr/local/lib/wayne/wayne_updater.sh
 
 cat > /etc/systemd/system/wayne-update.service <<EOF
 [Unit]
-Description=Wayne self-update (/update in Telegram)
+Description=Bruce self-update and upgrade control watchdog
 After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash $REPO/scripts/wayne_updater.sh $REPO $OWNER
+ExecStart=/bin/bash /usr/local/lib/wayne/wayne_updater.sh $REPO $OWNER
 TimeoutStartSec=1800
 EOF
 

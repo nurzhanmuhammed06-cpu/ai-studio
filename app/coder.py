@@ -124,7 +124,9 @@ class CodeAgent:
             # A strong external agent (ChatGPT/Codex, Claude Code) writes the code first; the free-model loop
             # below then runs it in the sandbox, reads the errors and fixes them. If every CLI fails or hits a
             # limit, the free models do the whole job.
-            res, tried = await delegate(self.agents, DELEGATE_PROMPT.format(request=task["request"]), root, task,
+            prefer = cp.get("prefer_agent")
+            agents = sorted(self.agents, key=lambda a: a.name != prefer) if prefer else self.agents
+            res, tried = await delegate(agents, DELEGATE_PROMPT.format(request=task["request"]), root, task,
                                         self.tasks.note)
             if res:
                 log.append(f"{res.agent}: написал код")

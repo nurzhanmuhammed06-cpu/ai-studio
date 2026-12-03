@@ -79,7 +79,14 @@
 - **Трейлер Unity** (`/trailer`, задача `trailer`, `RemoteRunner.handle_trailer`): задание `desktop` с
   `op: record` → `record_game` в worker/agent.py (VERSION 3) запускает сборку с `-wayne-demo -wayne-record` →
   frames.zip (JPEG) → `encode_frames` → новая задача `edit` с gameplay.mp4. UNITY_PROMPT требует демо-режим.
-- Тесты: `.venv/bin/python -m pytest -q` (139 проходят). Перед коммитом — все тесты зелёные.
+- **Upgrade control** (`app/upgrade.py`, /upgrade, задача `upgrade`, docs/12-upgrade.md): observe (QC-статистика
+  из tasks/task_events + идеи + журнал + карта кода) → propose (heavy) → snapshot в var/projects/upgrade-N +
+  экзамен в sandbox (`.upgrade/exam.sh`, venv /work/.upgrade-venv) → подзадача `code` (prefer_agent
+  claude-code, Claude approved) → экзамен (exam_ok) → make_patch (git-формат, difflib) + patch_problems +
+  ревью → request action=self → сторож (scripts/wayne_updater.sh, установлен в /usr/local/lib/wayne) →
+  canary в настройке `upgrade_canary`, `tick()` из `upgrade_watch` (main.py) → revert. Стоп-флаг
+  var/update/upgrade.off проверяет сторож. Dockerfile копирует tests и requirements-dev.txt.
+- Тесты: `.venv/bin/python -m pytest -q` (144 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
