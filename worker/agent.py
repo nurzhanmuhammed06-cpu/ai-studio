@@ -196,6 +196,23 @@ public static class WayneBuild
         return path;
     }
 
+    public static void BuildWebGL()
+    {
+        // no compression: the Wayne server opens the build from a plain local web server for its playtest
+        PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
+        PlayerSettings.WebGL.decompressionFallback = false;
+        var options = new BuildPlayerOptions
+        {
+            scenes = new[] { MainScene() },
+            locationPathName = "Build/WebGL",
+            target = BuildTarget.WebGL,
+            options = BuildOptions.None,
+        };
+        var report = BuildPipeline.BuildPlayer(options);
+        Debug.Log("WAYNE_BUILD_RESULT " + report.summary.result);
+        EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
+    }
+
     public static void BuildWindows()
     {
         var product = System.Environment.GetEnvironmentVariable("WAYNE_PRODUCT");
@@ -355,6 +372,22 @@ def job_unity(job: Job, work: Path, tools: dict) -> dict:
         for rel in sorted(new):
             z.write(proj / rel, f"source/{rel}")
     files.append(zpath)
+    # a WebGL copy too, if the module is installed: the server plays it in a browser (errors, FPS, screenshots)
+    webgl_mod = Path(unity).parent / "Data" / "PlaybackEngines" / "WebGLSupport"
+    if webgl_mod.exists() and not job.stopped.is_set():
+        job.say("собираю веб-версию для проверки (WebGL, 5–30 мин)")
+        wdir = proj / "Build" / "WebGL"
+        shutil.rmtree(wdir, ignore_errors=True)
+        wcode, _ = job.run([unity, "-batchmode", "-nographics", "-quit", "-projectPath", str(proj),
+                            "-executeMethod", "WayneBuild.BuildWebGL", "-logFile", str(logs / "webgl.log")],
+                           cwd=logs, timeout=3600, log_file=logs / "webgl.out")
+        if wcode == 0 and (wdir / "index.html").exists():
+            wz = work / "unity" / "webgl.zip"
+            with zipfile.ZipFile(wz, "w", zipfile.ZIP_DEFLATED) as z:
+                for f in wdir.rglob("*"):
+                    if f.is_file():
+                        z.write(f, str(f.relative_to(wdir)))
+            files.append(wz)
     if shot.exists() and shot.stat().st_size > 0:
         final = work / "unity" / "shot.png"
         shutil.copyfile(shot, final)

@@ -81,8 +81,37 @@ class PlaytestReport:
         return asdict(self)
 
 
+class _Server:
+    """A local HTTP server for the game folder (Unity WebGL builds cannot load their data over file://)."""
+
+    def __init__(self, root: Path):
+        import functools
+        import http.server
+        import threading
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a, **k):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/favicon.ico"):  # browsers ask for it; a 404 is not the game's error
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                super().do_GET()
+
+        handler = functools.partial(Quiet, directory=str(root))
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.port = self.httpd.server_address[1]
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
 async def playtest(index: Path, out_dir: Path, *, keys: list[str] | None = None, hold_ms: int = 700,
-                   width: int = 1280, height: int = 720, prefix: str = "pt") -> PlaytestReport:
+                   width: int = 1280, height: int = 720, prefix: str = "pt", serve: bool = False,
+                   load_wait_ms: int = 1200) -> PlaytestReport:
     rep = PlaytestReport()
     try:
         from playwright.async_api import async_playwright
@@ -94,6 +123,7 @@ async def playtest(index: Path, out_dir: Path, *, keys: list[str] | None = None,
         return rep
     out_dir.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
+    server = _Server(index.parent) if serve else None
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or None,
@@ -104,8 +134,9 @@ async def playtest(index: Path, out_dir: Path, *, keys: list[str] | None = None,
                 page.on("pageerror", lambda e: errors.append(f"pageerror: {str(e)[:300]}"))
                 page.on("console", lambda m: errors.append(m.text[:300]) if m.type == "error" else None)
                 page.on("requestfailed", lambda r: errors.append(f"не загрузилось: {r.url[-120:]}"))
-                await page.goto(index.resolve().as_uri(), wait_until="load", timeout=20_000)
-                await page.wait_for_timeout(1200)
+                url = f"http://127.0.0.1:{server.port}/{index.name}" if server else index.resolve().as_uri()
+                await page.goto(url, wait_until="load", timeout=60_000)
+                await page.wait_for_timeout(load_wait_ms)
 
                 async def shot(name: str | None = None) -> str:
                     png = await page.screenshot()
@@ -146,5 +177,8 @@ async def playtest(index: Path, out_dir: Path, *, keys: list[str] | None = None,
     except Exception as e:  # noqa: BLE001 — report, do not crash the project
         log.warning("playtest failed: %s", e)
         rep.note = str(e).splitlines()[0][:200]
+    finally:
+        if server:
+            server.close()
     rep.errors = list(dict.fromkeys(errors))[:10]
     return rep

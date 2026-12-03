@@ -441,3 +441,65 @@ def test_worker_coming_online_wakes_waiting_tasks(make_services):
     s.tasks.defer(tid, time.time() + 600, "жду рабочего")
     s.workers.heartbeat("w", ["unity"])
     assert s.db.one("SELECT not_before FROM tasks WHERE id=?", (tid,))["not_before"] == 0
+
+
+WEBGL_PAGE = """<!doctype html><html><body style="margin:0"><canvas id="c" width="640" height="360"></canvas>
+<script>
+fetch('Build/game.data').then(r => r.text()).then(t => {   // like Unity: data loaded over HTTP, not file://
+  const x = document.getElementById('c').getContext('2d'); let f = 0;
+  (function loop() { f++; x.fillStyle = '#123'; x.fillRect(0, 0, 640, 360); x.fillStyle = '#e83';
+    x.fillRect((f * 4) % 600, 150, 40, 40); x.fillText(t, 10, 20); requestAnimationFrame(loop); })();
+});
+</script></body></html>"""
+
+
+@pytest.mark.asyncio
+async def test_unity_webgl_copy_is_playtested_in_the_browser(make_services, monkeypatch, tmp_path):
+    from .test_studio import CHROME
+    monkeypatch.setenv("CHROMIUM_PATH", CHROME)
+
+    def responder(messages):
+        system = messages[0]["content"]
+        if "Unity-разработчик" in system:
+            return json.dumps({**GAME, "files": {"Assets/Scripts/Game.cs": "class Game {}"}}, ensure_ascii=False)
+        if "арт-директор" in system:
+            return '{"score": 9, "verdict": "красиво", "fixes": []}'
+        return "ok"
+
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing", "vision"))],
+                         FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.1
+    hub = s.workers
+    hub.heartbeat("azure-win", ["unity"])
+    tid = s.tasks.create("игра в юнити", kind="unity", chat_id=OWNER)
+    s.executor.start()
+
+    async def wait(pred, n=600):
+        for _ in range(n):
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "waiting")
+        approvals.decide(s.tasks, tid, "unity", True)
+        s.executor.wake()
+        assert await wait(lambda: bool(hub.active()))
+        j = hub.lease("azure-win", ["unity"])
+        z = tmp_path / "w.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("index.html", WEBGL_PAGE)
+            zf.writestr("Build/game.data", "LEVEL-1")
+        hub.save_file(j["id"], "azure-win", "webgl.zip", z.read_bytes())
+        hub.complete(j["id"], "azure-win", True, {"built": True})
+        s.executor.wake()
+        assert await wait(lambda: s.tasks.get(tid)["status"] in ("completed", "failed"))
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    cp = t["checkpoint"]
+    assert "FPS" in cp["webgl_playtest"] and "Canvas: есть" in cp["webgl_playtest"], cp["webgl_playtest"]
+    assert "LEVEL-1" in cp["webgl_playtest"] or "Ошибки JS: 0" in cp["webgl_playtest"]
+    assert Path(cp["screenshot"]).exists() and cp["build_review"]["score"] == 9

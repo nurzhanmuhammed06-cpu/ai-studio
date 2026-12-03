@@ -324,7 +324,8 @@ class RemoteRunner:
                                                       "errors": (r.get("errors") or [])[:10]}]
             cp = self.tasks.update_checkpoint(tid, builds=builds)
             if ok:
-                remarks = await self._review_build(task, game, job) if rnd + 1 < MAX_ROUNDS else None
+                rep = await self._play_webgl(task, job, rnd)
+                remarks = await self._review_build(task, game, job, rep) if rnd + 1 < MAX_ROUNDS else None
                 if not remarks:
                     return self._finish(task, game, job)
                 # it builds, but the art director does not like what the screenshot shows: one more round
@@ -472,13 +473,44 @@ class RemoteRunner:
                 out[rel] = base64.b64encode(Path(path).read_bytes()).decode()
         return out
 
-    async def _review_build(self, task: dict[str, Any], game: dict[str, Any], job: dict[str, Any]) -> list[str] | None:
-        """Look at the built game's screenshot with a vision model. Returns remarks if it is weak, else None
-        (also when there is no screenshot or no vision model: a game that builds is never thrown away)."""
-        import base64
-        shot = self.hub.job_dir(job["id"]) / "shot.png"
-        if not shot.exists() or shot.stat().st_size < 100:
+    async def _play_webgl(self, task: dict[str, Any], job: dict[str, Any], rnd: int):
+        """If the worker sent a WebGL copy, play it in the server's browser like an HTML5 game."""
+        import zipfile
+        from .playtest import playtest
+        wz = self.hub.job_dir(job["id"]) / "webgl.zip"
+        if not wz.exists():
             return None
+        root = self.base / f"{task['id']}-webgl-r{rnd + 1}"
+        shutil.rmtree(root, ignore_errors=True)
+        with zipfile.ZipFile(wz) as z:
+            for n in z.namelist():
+                if ".." in Path(n).parts or Path(n).is_absolute():
+                    continue
+                z.extract(n, root)
+        rep = await playtest(root / "index.html", self.base / f"{task['id']}-shots", serve=True, load_wait_ms=10_000,
+                             prefix=f"unity-r{rnd + 1}")
+        self.tasks.update_checkpoint(task["id"], webgl_playtest=rep.summary()[:1500],
+                                     screenshot=rep.screenshots[-1] if rep.screenshots else None)
+        return rep
+
+    async def _review_build(self, task: dict[str, Any], game: dict[str, Any], job: dict[str, Any],
+                            rep=None) -> list[str] | None:
+        """Look at the built game (screenshot from Windows, or the WebGL playtest) with a vision model. Returns
+        remarks if it is weak, else None (also when there is nothing to look at or no vision model: a game that
+        builds is never thrown away)."""
+        import base64
+        remarks = []
+        if rep is not None and rep.ok:
+            js = [e for e in rep.errors if e.startswith("pageerror") or "Exception" in e]
+            if js:
+                remarks.append("в игре ошибки во время работы: " + "; ".join(js[:3]))
+            if rep.canvas == "пустой":
+                remarks.append("на экране ничего не нарисовано")
+        shot = self.hub.job_dir(job["id"]) / "shot.png"
+        if (not shot.exists() or shot.stat().st_size < 100) and rep is not None and rep.screenshots:
+            shot = Path(rep.screenshots[-1])
+        if not shot.exists() or shot.stat().st_size < 100:
+            return remarks or None
         img = base64.b64encode(shot.read_bytes()).decode()
         msgs = [{"role": "system", "content": ART_REVIEW_PROMPT.replace("превью ресурса для игры", "скриншот игры")},
                 {"role": "user", "content": [
@@ -490,11 +522,11 @@ class RemoteRunner:
             v = json.loads(m.group(0)) if m else {}
             score = int(v.get("score", 10))
         except Exception:  # noqa: BLE001
-            return None
+            return remarks or None
         self.tasks.update_checkpoint(task["id"], build_review={"score": score, "verdict": str(v.get("verdict"))[:200]})
         if score >= ASSET_PASS:
-            return None
-        return [str(x)[:200] for x in (v.get("fixes") or [v.get("verdict") or "игра выглядит слабо"])][:5]
+            return remarks or None
+        return remarks + [str(x)[:200] for x in (v.get("fixes") or [v.get("verdict") or "игра выглядит слабо"])][:5]
 
     async def _fix(self, task: dict[str, Any], game: dict[str, Any], problems: list[str], log_tail: str):
         code = "\n\n".join(f"=== {p} ===\n{c}" for p, c in game["files"].items())
@@ -519,8 +551,9 @@ class RemoteRunner:
             zip_path = self.base / f"{tid}-{game['name']}.zip"
             shutil.copyfile(d / "build.zip", zip_path)
         shot = d / "shot.png"
+        prev = ((self.tasks.get(tid) or {}).get("checkpoint") or {}).get("screenshot")
         self.tasks.update_checkpoint(tid, zip=str(zip_path) if zip_path else None,
-                                     screenshot=str(shot) if shot.exists() else None)
+                                     screenshot=str(shot) if shot.exists() else prev)
         r = job["result"] or {}
         cpf = (self.tasks.get(tid) or {}).get("checkpoint") or {}
         builds = len(cpf.get("builds") or []) or 1

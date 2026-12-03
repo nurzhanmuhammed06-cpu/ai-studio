@@ -37,7 +37,8 @@ irm https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fer
 Проверка: в Telegram `/workers` — рабочий 🟢.
 
 ## 3. Программы
-- **Unity**: Unity Hub → войти (бесплатная лицензия Personal) → установить редактор Unity 6.
+- **Unity**: Unity Hub → войти (бесплатная лицензия Personal) → установить редактор Unity 6 с модулем
+  **WebGL Build Support** (по желанию, но тогда Wayne сам проверяет игру в браузере и присылает скриншоты).
 - **Blender**: https://www.blender.org/download/
 - **GIMP 3** (бесплатная замена Photoshop): https://www.gimp.org/downloads/
 - **Photoshop** — если у вас есть подписка Adobe, рабочий найдёт его сам и будет предпочитать GIMP.
