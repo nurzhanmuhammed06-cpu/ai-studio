@@ -138,7 +138,7 @@
   (`studio`, `sandbox`). SSH-ключ к нему лежит на старом сервере Oracle (`~/.ssh/aws_wayne`), владелец заходит
   через Oracle: `ssh -i ~/.ssh/aws_wayne ubuntu@52.62.207.124`. Кредиты кончатся примерно через 1,5 месяца.
 - **Старый Oracle** (E2.1.Micro, 1 ГБ, ubuntu@wayne, 92.6.134.216): бот там остановлен; крутится `a1hunter`
-  (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (4 OCPU/24 ГБ) и пишет в
+  (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (по умолчанию 2 OCPU/12 ГБ, A1_OCPUS/A1_MEMORY) и пишет в
   Telegram. Когда найдёт — перенести Wayne туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
 - **Azure Windows-ВМ** (университетский тенант, без GPU, x64) — для Unity/Blender/GIMP. Рабочий установлен
   (`C:\wayne-worker`, задача WayneWorker, Tailscale к AWS 100.87.101.81:8787), умеет blender, gimp, shell, unity.
