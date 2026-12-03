@@ -64,9 +64,12 @@ class CLIAgent:
     def parse(self, out: str) -> str:
         return out
 
+    def env(self) -> dict[str, str]:
+        return clean_env()
+
     async def run(self, prompt: str, cwd: Path, task_id: int, timeout_s: int = 1800) -> AgentResult:
         started = time.time()
-        proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd), cwd=str(cwd), env=clean_env(),
+        proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd), cwd=str(cwd), env=self.env(),
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
@@ -134,6 +137,17 @@ class AntigravityAgent(CLIAgent):
     Wayne's isolated sandbox afterwards). /agy on|off."""
     name = "antigravity"
     setting = "agy_on"
+
+    def __init__(self, db, path: str, installed_enabled: bool, home: str = ""):
+        super().__init__(db, path, installed_enabled)
+        self.home = home
+
+    def env(self) -> dict[str, str]:
+        env = clean_env()
+        if self.home:  # the owner's login lives here (var/agy-home), not in the throwaway container home
+            Path(self.home).mkdir(parents=True, exist_ok=True)
+            env["HOME"] = self.home
+        return env
 
     def command(self, prompt: str, cwd: Path) -> list[str]:
         return [self.path, "-p", prompt, "--output-format", "json", "--mode", "accept-edits"]

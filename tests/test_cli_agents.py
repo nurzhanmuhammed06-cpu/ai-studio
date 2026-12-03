@@ -105,3 +105,14 @@ echo '{"conversation_id":"c1","status":"success","response":"Создал main.p
     assert tried == ["antigravity", "codex"] and got.agent == "codex"
     a.set_on(False)
     assert not a.is_on()
+
+
+async def test_antigravity_uses_its_own_persistent_home(make_services, tmp_path):
+    from app.cli_agents import AntigravityAgent
+    s, _ = make_services([spec("p", "p")])
+    home = tmp_path / "agy-home"
+    agy = fake_cli(tmp_path, "agy", 'echo "{\\"status\\":\\"success\\",\\"response\\":\\"$HOME\\"}"\n')
+    root = tmp_path / "p"
+    root.mkdir()
+    res = await AntigravityAgent(s.db, agy, True, str(home)).run("x", root, 1)
+    assert res.ok and res.text == str(home) and home.is_dir()

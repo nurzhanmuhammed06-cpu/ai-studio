@@ -11,6 +11,17 @@ RUN if [ "$INSTALL_CLAUDE" = "1" ] || [ "$INSTALL_CODEX" = "1" ]; then \
       if [ "$INSTALL_CODEX" = "1" ]; then npm install -g @openai/codex; fi && \
       rm -rf /var/lib/apt/lists/* /root/.npm; \
     fi
+# Google Antigravity CLI (`agy`, the owner's Google AI plan): official installer, checks the SHA-512 of the
+# binary; linux amd64 and arm64. A failed download does not break the build (Wayne then skips this agent).
+ARG INSTALL_AGY=0
+RUN if [ "$INSTALL_AGY" = "1" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+      mkdir -p /opt/agy && \
+      (curl -fsSL https://antigravity.google/cli/install.sh | HOME=/tmp/agy-setup bash -s -- --dir /opt/agy \
+        || echo "WARNING: Antigravity CLI was not installed") && \
+      chown -R 10001 /opt/agy && rm -rf /var/lib/apt/lists/* /tmp/agy-setup; \
+    fi
+ENV PATH="/opt/agy:${PATH}"
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # Node (syntax checks of generated JavaScript) and headless Chromium (screenshots of results).

@@ -61,7 +61,8 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
     web = WebAgent(manager, tasks, settings.data_dir / "web")
     codex = CodexAgent(db, settings.codex_cli_path, settings.codex_enabled)
-    antigravity = AntigravityAgent(db, settings.antigravity_cli_path, settings.antigravity_enabled)
+    antigravity = AntigravityAgent(db, settings.antigravity_cli_path, settings.antigravity_enabled,
+                                   settings.antigravity_home)
     manager.brain = GPTBrain(db, codex, settings.data_dir / "brain")
     claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",

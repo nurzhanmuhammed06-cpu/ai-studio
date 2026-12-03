@@ -5,6 +5,7 @@ services:
       args:
         INSTALL_CLAUDE: ${INSTALL_CLAUDE:-0}
         INSTALL_CODEX: ${INSTALL_CODEX:-0}
+        INSTALL_AGY: ${INSTALL_AGY:-1}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -13,6 +14,8 @@ services:
       SANDBOX_URL: http://sandbox:8800
       CLAUDE_CONFIG_DIR: /home/studio/.claude
       CODEX_HOME: /home/studio/.codex
+      ANTIGRAVITY_ENABLED: ${ANTIGRAVITY_ENABLED:-true}
+      ANTIGRAVITY_HOME: /srv/var/agy-home
     volumes:
       - ./var:/srv/var
       - ./data:/srv/data:ro

@@ -148,8 +148,9 @@ Wayne может отдавать задачи `/code` сильным агент
 Агент кода Google (`agy`, преемник Gemini CLI) под вашим входом Google AI (Google One). Wayne вызывает
 `agy -p … --output-format json --mode accept-edits`: агент правит файлы проекта, но не запускает команды —
 запуск и проверка идут в песочнице Wayne. Квота — из вашего тарифа; при лимите задачу подхватывает следующий агент.
-Установка на сервере: поставьте `agy` по инструкции antigravity.google/docs/cli в контейнер `studio`, один раз
-войдите своим аккаунтом (`docker compose exec -it studio agy`), в `.env` — `ANTIGRAVITY_ENABLED=true`.
+Ставится при сборке сам (официальный установщик с проверкой SHA-512, `INSTALL_AGY=1` по умолчанию) и включён
+(`ANTIGRAVITY_ENABLED=true`). Один раз войдите своим аккаунтом Google:
+`docker compose exec -it -e HOME=/srv/var/agy-home studio agy` — вход хранится в `var/agy-home` и переживает пересборку.
 `/agy on|off` — включить или выключить.
 
 ## Мозг Wayne: ChatGPT (/brain)
