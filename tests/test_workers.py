@@ -319,3 +319,67 @@ async def test_unity_orders_assets_from_blender_and_gimp(make_services, tmp_path
     assert "ресурсов из Blender/Photoshop/GIMP: 2 из 2" in t["result"]
     kids = [x for x in s.tasks.list(limit=50) if x["parent_id"] == tid]
     assert sorted(k["kind"] for k in kids) == ["blender", "image"]
+
+
+@pytest.mark.asyncio
+async def test_art_director_sends_a_weak_asset_back_once(make_services, tmp_path):
+    game = {**GAME, "files": {"Assets/Scripts/Game.cs": "class Game {}"},
+            "assets": [{"name": "ship", "kind": "model", "prompt": "космический корабль"}]}
+    looked = []
+
+    def responder(messages):
+        system = messages[0]["content"]
+        if "Unity-разработчик" in system:
+            return json.dumps(game, ensure_ascii=False)
+        if "арт-директор" in system:
+            looked.append(messages[-1]["content"][1]["image_url"]["url"][:22])
+            return '{"score": 3, "verdict": "каша", "fixes": ["сделай форму корабля читаемой"]}' if len(looked) == 1 \
+                else '{"score": 8, "verdict": "ок", "fixes": []}'
+        return json.dumps({"title": "ресурс", "about": "a", "script": "import bpy  # make the asset"})
+
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing", "vision"))],
+                         FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.1
+    hub = s.workers
+    hub.heartbeat("azure-win", ["shell", "unity", "blender"])
+    tid = s.tasks.create("игра в юнити", kind="unity", chat_id=OWNER)
+    s.executor.start()
+
+    async def wait(pred, n=300):
+        for _ in range(n):
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    def finish(job, data):
+        z = tmp_path / f"{job['id']}.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("ship.fbx", data)
+            zf.writestr("render.png", b"\x89PNG")
+        hub.save_file(job["id"], "azure-win", "out.zip", z.read_bytes())
+        hub.save_file(job["id"], "azure-win", "preview.png", b"\x89PNG")
+        hub.complete(job["id"], "azure-win", True, {"done": True, "outputs": ["ship.fbx", "render.png"]})
+
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "waiting")
+        approvals.decide(s.tasks, tid, "unity", True)
+        s.executor.wake()
+        assert await wait(lambda: any(j["capability"] == "blender" for j in hub.active()))
+        first = hub.lease("azure-win", ["blender"])
+        finish(first, b"BAD")
+        s.executor.wake()
+        assert await wait(lambda: any(j["capability"] == "blender" for j in hub.active()))  # ordered again
+        second = hub.lease("azure-win", ["blender"])
+        assert "отклонена арт-директором" in s.tasks.get(hub.get(second["id"])["task_id"])["request"]
+        finish(second, b"GOOD")
+        s.executor.wake()
+        assert await wait(lambda: any(j["capability"] == "unity" for j in hub.active()))
+        uj = hub.lease("azure-win", ["unity"])
+        import base64
+        assert base64.b64decode(uj["payload"]["assets"]["Assets/Resources/Models/ship.fbx"]) == b"GOOD"
+    finally:
+        await s.executor.stop()
+    assert looked == ["data:image/png;base64,"] * 2
+    reviews = s.tasks.get(tid)["checkpoint"]["asset_reviews"]
+    assert reviews["ship"]["tries"] == 2 and reviews["ship"]["score"] == 8

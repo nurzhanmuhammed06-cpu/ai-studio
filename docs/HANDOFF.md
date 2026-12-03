@@ -63,7 +63,9 @@
 1. ✅ **Ресурсы для Unity-игр сделаны** (`app/remote.py`: `_assets_step`, `_start_assets`, `_collect_assets`):
    модель игры перечисляет до 6 ассетов → дочерние задачи `blender` (.fbx) и `image` (.png) без повторного «Да» →
    файлы передаются рабочему в payload (base64) в `Assets/Resources/Models|Images`; код игры грузит их через
-   `Resources.Load` с запасным вариантом из примитивов. Не сделано: проверка качества превью моделью с vision.
+   `Resources.Load` с запасным вариантом из примитивов. Арт-директор (`_review_assets`): модель с компетенцией
+   `vision` (Gemini Flash, GPT-4.1 в data/models.yaml; роутер не шлёт картинки моделям без vision) оценивает превью,
+   ниже 6/10 — один повторный заказ с замечаниями.
 2. Помочь владельцу установить рабочего на Azure-ВМ по `docs/09-worker.md` (Tailscale на AWS и ВМ,
    WORKER_TOKEN в .env, `install.ps1`, Unity Hub + Unity 6, Blender, GIMP), проверить `/workers`.
 3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.

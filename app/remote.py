@@ -31,6 +31,13 @@ from . import approvals, critic
 from .executor import Deferred, PermanentError, Suspend
 
 MAX_ASSETS = 6
+ASSET_TRIES = 2        # an asset the art director rejects is redone once with its remarks
+ASSET_PASS = 6
+ART_REVIEW_PROMPT = (
+    "Ты арт-директор игровой студии. Тебе показывают превью ресурса для игры и что заказывали. Оцени строго: "
+    "похоже ли на заказ, читается ли форма, нет ли брака (пусто, чёрный кадр, обрезано, каша). "
+    'Ответь ТОЛЬКО JSON: {"score": 0-10, "verdict": "одна фраза", "fixes": ["что исправить", "..."]}'
+)
 MAX_ASSET_BYTES = 8 * 1024 * 1024
 MAX_ROUNDS = 3              # builds per Unity game (first build + 2 fixes)
 VM_BOOT_WAIT_S = 20 * 60    # how long to wait for the worker after switching the VM on
@@ -304,7 +311,7 @@ class RemoteRunner:
             return "Хорошо, не собираю. Напишите, что изменить, и попросите снова."
 
         if game.get("assets") and cp.get("asset_files") is None:
-            cp = self._assets_step(task, game, cp)  # raises Suspend while Blender/GIMP sub-tasks run
+            cp = await self._assets_step(task, game, cp)  # raises Suspend while Blender/GIMP sub-tasks run
         while True:
             rnd = int(cp.get("round", 0))
             job = await self._job(task, "unity", {"project": game["name"], "title": game["title"],
@@ -331,7 +338,7 @@ class RemoteRunner:
             cp = self.tasks.update_checkpoint(tid, game=game, round=rnd + 1)
 
     # --- assets for Unity games ------------------------------------------------------------------------
-    def _assets_step(self, task: dict[str, Any], game: dict[str, Any], cp: dict[str, Any]) -> dict[str, Any]:
+    async def _assets_step(self, task: dict[str, Any], game: dict[str, Any], cp: dict[str, Any]) -> dict[str, Any]:
         tid = task["id"]
         children = cp.get("asset_children")
         if children is None:
@@ -344,33 +351,86 @@ class RemoteRunner:
                    ("completed", "failed", "cancelled", None)]
         if pending:
             raise Suspend(pending, "делаю ресурсы в Blender / Photoshop / GIMP")
+        children, redo = await self._review_assets(task, game, children)
+        if redo:
+            cp = self.tasks.update_checkpoint(tid, asset_children=children)
+            raise Suspend(redo, "переделываю ресурсы по замечаниям арт-директора")
         files = self._collect_assets(tid, children)
         return self.tasks.update_checkpoint(tid, asset_files=files)
 
+    async def _review_assets(self, task: dict[str, Any], game: dict[str, Any],
+                             children: list[int]) -> tuple[list[int], list[int]]:
+        """Art director: a vision model looks at each new asset's preview; a weak one is ordered again once
+        with the remarks. Without a vision model or a preview the asset is accepted as it is."""
+        import base64
+        tid = task["id"]
+        reviews = dict(((self.tasks.get(tid) or {}).get("checkpoint") or {}).get("asset_reviews") or {})
+        out, redo = [], []
+        for cid in children:
+            child = self.tasks.get(cid) or {}
+            ccp = child.get("checkpoint") or {}
+            a = ccp.get("asset") or {}
+            prev = reviews.get(a.get("name")) or {}
+            if child.get("status") != "completed" or not a or prev.get("child") == cid:
+                out.append(cid)
+                continue
+            shot = ccp.get("screenshot")
+            verdict = None
+            if shot and Path(shot).exists():
+                img = base64.b64encode(Path(shot).read_bytes()).decode()
+                msgs = [{"role": "system", "content": ART_REVIEW_PROMPT},
+                        {"role": "user", "content": [
+                            {"type": "text", "text": f"Игра: {game['title']}. Заказ: {a['prompt']}"},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}}]}]
+                try:
+                    raw, _ = await self.m._ask(task, msgs, competency="vision", sensitive=False, max_tokens=600)
+                    m = re.search(r"\{.*\}", raw, re.S)
+                    verdict = json.loads(m.group(0)) if m else None
+                except Exception:  # noqa: BLE001 — no vision model now: accept the asset
+                    verdict = None
+            tries = int(prev.get("tries", 0)) + 1
+            score = int((verdict or {}).get("score", 10)) if verdict else None
+            reviews[a["name"]] = {"child": cid, "tries": tries, "score": score,
+                                  "verdict": str((verdict or {}).get("verdict") or "")[:200]}
+            if score is not None and score < ASSET_PASS and tries < ASSET_TRIES:
+                fixes = [str(x)[:200] for x in (verdict.get("fixes") or [])][:5]
+                again = {**a, "prompt": a["prompt"] + " Прошлая попытка отклонена арт-директором ("
+                         + f"{score}/10): " + "; ".join(fixes or [verdict.get("verdict") or "слабо"])}
+                new = self._order_asset(task, game, again, known=self._known_caps())
+                if new:
+                    self.tasks.note(tid, "asset_redo", f"{a['name']}: {score}/10, переделываю")
+                    reviews[a["name"]]["child"] = None
+                    out.append(new)
+                    redo.append(new)
+                    continue
+            out.append(cid)
+        self.tasks.update_checkpoint(tid, asset_reviews=reviews)
+        return out, redo
+
     def _start_assets(self, task: dict[str, Any], game: dict[str, Any]) -> list[int]:
         known = self._known_caps()
-        out = []
-        for a in game["assets"]:
-            if a["kind"] == "model":
-                if "blender" not in known:
-                    continue
-                kind = "blender"
-                request = (f"Ресурс для игры «{game['title']}»: {a['prompt']}. Это ОДНА модель для Unity: масштаб около "
-                           f"1–2 м, центр в начале координат, материалы с цветами. ОБЯЗАТЕЛЬНО экспортируй её в "
-                           f"os.path.join(out, '{a['name']}.fbx') через bpy.ops.export_scene.fbx(use_selection=True) "
-                           "(выдели только модель, без камеры и света) и сделай render.png для превью.")
-            else:
-                if not known & {"photoshop", "gimp"}:
-                    continue
-                kind = "image"
-                request = (f"Картинка для игры «{game['title']}»: {a['prompt']}. Сохрани как {a['name']}.png "
-                           "(иконки и спрайты — с прозрачным фоном, 512×512; фоны — 1920×1080).")
-            child = self.tasks.create(request, kind=kind, goal=f"#{task['id']} ресурс {a['name']}",
-                                      priority=task["priority"], parent_id=task["id"])
-            # the owner approved the game (and with it its assets): no second question per asset
-            self.tasks.checkpoint(child, {"quiet": True, "asset": a, "approvals": {"script": "yes"}})
-            out.append(child)
-        return out
+        return [c for c in (self._order_asset(task, game, a, known) for a in game["assets"]) if c]
+
+    def _order_asset(self, task: dict[str, Any], game: dict[str, Any], a: dict[str, Any], known: set[str]) -> int | None:
+        if a["kind"] == "model":
+            if "blender" not in known:
+                return None
+            kind = "blender"
+            request = (f"Ресурс для игры «{game['title']}»: {a['prompt']}. Это ОДНА модель для Unity: масштаб около "
+                       f"1–2 м, центр в начале координат, материалы с цветами. ОБЯЗАТЕЛЬНО экспортируй её в "
+                       f"os.path.join(out, '{a['name']}.fbx') через bpy.ops.export_scene.fbx(use_selection=True) "
+                       "(выдели только модель, без камеры и света) и сделай render.png для превью.")
+        else:
+            if not known & {"photoshop", "gimp"}:
+                return None
+            kind = "image"
+            request = (f"Картинка для игры «{game['title']}»: {a['prompt']}. Сохрани как {a['name']}.png "
+                       "(иконки и спрайты — с прозрачным фоном, 512×512; фоны — 1920×1080).")
+        child = self.tasks.create(request, kind=kind, goal=f"#{task['id']} ресурс {a['name']}",
+                                  priority=task["priority"], parent_id=task["id"])
+        # the owner approved the game (and with it its assets): no second question per asset
+        self.tasks.checkpoint(child, {"quiet": True, "asset": a, "approvals": {"script": "yes"}})
+        return child
 
     def _collect_assets(self, tid: int, children: list[int]) -> dict[str, str]:
         """Pull each finished asset out of its sub-task's archive into var/projects/<tid>-assets/."""

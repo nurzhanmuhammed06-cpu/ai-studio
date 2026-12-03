@@ -196,6 +196,8 @@ class ModelRouter:
                 continue
             if m.quality < min_quality and m.id != pref:
                 continue
+            if competency == "vision" and "vision" not in m.competencies:
+                continue  # a picture cannot go to a text-only model
             if m.cost_per_mtok_usd > 0 and self.month_cost() >= self.monthly_budget_usd:
                 continue
             if self._cooldown_until.get(m.id, 0) > now:
