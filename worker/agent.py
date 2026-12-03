@@ -63,15 +63,17 @@ def _newest(patterns: list[str]) -> str:
 
 def find_tools() -> dict[str, str]:
     pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")  # "install for me only"
     tools = {
         "unity": os.environ.get("UNITY_PATH") or _newest(
             [pf + r"\Unity\Hub\Editor\*\Editor\Unity.exe", pf + r"\Unity\Editor\Unity.exe",
              os.path.expanduser("~/Unity/Hub/Editor/*/Editor/Unity")]),
         "blender": os.environ.get("BLENDER_PATH") or _newest(
-            [pf + r"\Blender Foundation\Blender*\blender.exe"]) or (shutil.which("blender") or ""),
+            [d + r"\Blender Foundation\Blender*\blender.exe" for d in (pf, local)]) or (shutil.which("blender") or ""),
         "photoshop": os.environ.get("PHOTOSHOP_PATH") or _newest([pf + r"\Adobe\Adobe Photoshop*\Photoshop.exe"]),
         "gimp": os.environ.get("GIMP_PATH") or _newest(
-            [pf + r"\GIMP 3\bin\gimp-console-3*.exe", pf + r"\GIMP 2\bin\gimp-console-2*.exe"])
+            [d + r"\GIMP*\bin\gimp-console-*.exe" for d in (pf, pf86, local)])
             or (shutil.which("gimp-console-3.0") or shutil.which("gimp-console") or ""),
     }
     return {k: v for k, v in tools.items() if v}
