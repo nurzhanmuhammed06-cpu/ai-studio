@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Create Wayne's temporary AWS server from AWS CloudShell (no clicking through the EC2 wizard).
-# In the AWS console (region Europe (Frankfurt)) open CloudShell and run:
+# In the AWS console (any region; the server goes to Frankfurt) open CloudShell and run:
 #   curl -fsSL https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/scripts/aws_create_server.sh | bash -s -- "ssh-ed25519 AAAA... "
 # The argument is the public key from the old server (cat ~/.ssh/aws_wayne.pub). The new server installs
 # swap, Docker and the code by itself (scripts/bootstrap_server.sh) in the first ~5 minutes.
 set -euo pipefail
 PUBKEY="${1:?usage: aws_create_server.sh \"ssh-ed25519 AAAA...\"}"
 TYPE="${TYPE:-c7i-flex.large}"
-export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-eu-central-1}"
+# CloudShell sets the region of the console page (it may be Sydney); Wayne lives in Frankfurt unless REGION is given.
+export AWS_DEFAULT_REGION="${REGION:-eu-central-1}" AWS_REGION="${REGION:-eu-central-1}"
 BOOT="https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/scripts/bootstrap_server.sh"
 
 if aws ec2 describe-instances --filters Name=tag:Name,Values=wayne Name=instance-state-name,Values=pending,running,stopped \
@@ -49,5 +50,5 @@ ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --key-name 
 aws ec2 wait instance-running --instance-ids "$ID"
 IP=$(aws ec2 describe-instances --instance-ids "$ID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
 echo
-echo "✅ Сервер создан: $ID, IP: $IP"
+echo "✅ Сервер создан во Франкфурте: $ID, IP: $IP"
 echo "Через ~5 минут на нём будут Docker и код (лог: /var/log/wayne-bootstrap.log)."
