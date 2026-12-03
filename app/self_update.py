@@ -101,6 +101,15 @@ def format_result(res: dict[str, Any]) -> str:
     if res.get("action") == "revert":
         return ("↩️ Откатил самоулучшение: " + ", ".join(changes) if res.get("ok") else
                 f"⚠️ Откат самоулучшения не удался: {res.get('message')}.")
+    if res.get("conflict"):
+        return ("⚠️ Обновление с GitHub не встало: самоулучшения на сервере и новый код с GitHub меняют одни и те же "
+                "места. Работаю на прежней версии, самоулучшения на паузе до слияния.\n"
+                + ("Версия сервера отправлена на GitHub (ветка bruce/self-upgrades). Попросите Claude Code: "
+                   "«слей самоулучшения Bruce» — он объединит обе версии и проверит тестами, затем /update."
+                   if res.get("shared") else
+                   "Сервер не может отправить свою версию на GitHub (нет ключа с правом записи) — см. "
+                   "docs/17-parallel.md, или отключите самоулучшение (/upgrade off) и пришлите вывод "
+                   "`git log --oneline -5` с сервера в Claude Code."))
     if res.get("ok") and not res.get("changed"):
         return f"✅ Обновлений нет: у меня уже последняя версия ({new})."
     if res.get("ok"):

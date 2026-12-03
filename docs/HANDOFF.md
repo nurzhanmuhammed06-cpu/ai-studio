@@ -98,6 +98,13 @@
   owner_tz (zoneinfo + пакет tzdata), запуск через web.handle_text / service_command; пропуск, если прошлый
   ещё идёт. Модель заранее: checkpoint "model" → `manager.pin_of` (задача и родители) → AIManager._pinned
   (chatgpt|antigravity|claude-code) или router.chat(prefer=id) / free; coder: prefer/skip агентов.
+- **Параллельная разработка** (docs/17-parallel.md, CLAUDE.md): цикл upgrade начинается с этапа sync (/update,
+  результат с task=id и action=update); конфликт → setting upgrade_blocked (пауза циклов и bug control до удачного
+  /update). Сторож пушит HEAD сервера в bruce/self-upgrades после self/revert/слияния и при конфликте (share()).
+- **Bug finder** (`app/bug_finder.py`, main.bugfinder_watch): patrol через aiohttp TestServer с кодом WebApp (GET API,
+  SAFE_COMMANDS в тестовом веб-чате, upload/file, расписание), Playwright по вкладкам (компьютер и телефон),
+  check_data; находки → bugs.record(source="finder", kind=…). Отчёт — web-чат «🔎 Bug finder» (setting bugfinder_conv).
+  Уведомления: web.broadcast → чат «🔔 Уведомления Bruce» (setting web_system_conv); main.tell_owner = Telegram + веб.
 - **Bug control** (`app/bugs.py`, таблица bugs): Executor.on_error и BugLogHandler (корневой логгер) → record()
   (сигнатура: исключение + глубочайший кадр app/ или нормализованный текст); классы code/task/external;
   scan_history при первом tick; tick (в main.upgrade_watch) → queue_fix: пункт плана с полем bug и приоритетом high
@@ -115,7 +122,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (173 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (179 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

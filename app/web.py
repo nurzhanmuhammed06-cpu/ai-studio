@@ -104,6 +104,33 @@ def init(db) -> None:
         db.conn.executescript(SCHEMA)
 
 
+SYSTEM_CONV_TITLE = "🔔 Уведомления Bruce"
+
+
+def system_conv(db) -> int:
+    """The web app's copy of what Telegram gets: update results, upgrade and bug reports, finished tasks."""
+    init(db)
+    cid = db.get_setting("web_system_conv")
+    if cid and db.one("SELECT id FROM web_convs WHERE id=?", (int(cid),)):
+        return int(cid)
+    now = time.time()
+    cid = db.execute("INSERT INTO web_convs(title, created_at, updated_at) VALUES(?,?,?)",
+                     (SYSTEM_CONV_TITLE, now, now)).lastrowid
+    db.set_setting("web_system_conv", cid)
+    return cid
+
+
+def broadcast(s, text: str, *, task_id: int | None = None, chat: int | None = None) -> None:
+    """A message for the owner in the web app: into the notifications chat, and into the web chat it concerns."""
+    try:
+        sys_chat = chat_of(system_conv(s.db))
+        say_in_chat(s.db, sys_chat, text, task_id)
+        if is_web_chat(chat) and chat != sys_chat:
+            say_in_chat(s.db, chat, text, task_id)
+    except Exception:  # noqa: BLE001 — the web copy must never break the Telegram message
+        log.exception("web broadcast failed")
+
+
 def say_in_chat(db, chat_id: int, text: str, task_id: int | None = None) -> None:
     """A message from Bruce into a web conversation (e.g. a scheduled task started)."""
     init(db)
@@ -642,7 +669,11 @@ class WebApp:
         now = time.time()
         rows.sort(key=lambda b: ({"fixing": 0, "open": 1, "stuck": 2}.get(b["status"], 3),
                                  -bugs.score(b, now) if b["status"] == "open" else -b["last_at"]))
+        from . import bug_finder
+        fl = bug_finder.last(self.db)
         return {"auto": bugs.auto(self.db), "upgrade_on": up_enabled(self.db),
+                "finder": {"enabled": bug_finder.enabled(self.db), "every_h": bug_finder.every_h(self.db),
+                           "last": fl, "conv": conv_of(bug_finder.conv_chat(self.db))},
                 "counts": bugs.counts(self.db),
                 "items": [{**{k: b[k] for k in ("id", "kind", "source", "title", "count", "first_at", "last_at",
                                                  "status", "attempts", "fix_task", "note")},
@@ -677,6 +708,12 @@ class WebApp:
             self.db.set_setting("bugfix_auto", bool(d["auto"]))
         if d.get("scan"):
             msg = f"Разобрано старых ошибок: {bugs.scan_history(self.db)}"
+        if "finder" in d:
+            self.db.set_setting("bugfinder_enabled", bool(d["finder"]))
+        if d.get("hunt"):
+            from . import bug_finder
+            msg = ("Bug finder начал обход — отчёт будет в чате «🔎 Bug finder»." if bug_finder.start(
+                self.s, bug_finder.MANUAL) else "Bug finder уже идёт.")
         return web.json_response({"message": msg, "bugs": self._bugs()})
 
     async def plan_add(self, request: web.Request):
@@ -912,7 +949,7 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
         return None
     if word in ("bugs", "ошибки"):
         from . import bugs
-        return bugs.command(s, rest), None
+        return bugs.command(s, rest, chat=chat), None
     if word in ("schedule", "расписание"):
         from . import schedule
         return schedule.command(s, chat, rest)
@@ -945,8 +982,11 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
         if not su.installed(d):
             return (su.INSTALL_HELP, None)
         ok = su.request(d, s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else 0)
+        if ok and is_web_chat(chat):
+            s.db.set_setting("update_reply_chat", chat)  # main.update_watch answers here too
         s.db.audit(actor, "update", "ADMIN", None, "requested")
-        return ("🔄 Проверяю обновления, результат пришлю в Telegram." if ok else "Обновление уже идёт.", None)
+        return ("🔄 Проверяю обновления. Результат пришлю сюда, в «Уведомления» и в Telegram (Bruce может "
+                "перезапуститься на пару минут)." if ok else "Обновление уже идёт.", None)
     if word == "upgrade":
         w, _, r = rest.partition(" ")
         w = w.lower()
@@ -954,7 +994,7 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
             up.set_enabled(s.db, d, w == "on")
             s.db.audit(actor, f"upgrade_{w}", "ADMIN", None, "ok")
         elif w == "now":
-            tid = up.start_cycle(s, r or "внеплановое самоулучшение", asked=bool(r))
+            tid = up.start_cycle(s, r or "внеплановое самоулучшение", asked=bool(r), chat_id=chat)
             return ((f"🧬 #{tid}: начинаю цикл самоулучшения." if tid else "Цикл уже идёт."), tid)
         elif w == "idea" and r:
             return (f"💡 Идея {up.add_idea(s.db, r)} в очереди.", None)

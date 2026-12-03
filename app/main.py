@@ -35,17 +35,17 @@ async def periodic(s, bot: Bot) -> None:
     while True:
         try:
             for msg in s.resources.due_reminders():
-                await bot.send_message(owner, msg, parse_mode=None)
+                await tell_owner(s, bot, msg)
             p = problems_to_report(s, problems(snapshot(s)))
             if p:
-                await bot.send_message(owner, "⚠️ " + "; ".join(p), parse_mode=None)
+                await tell_owner(s, bot, "⚠️ " + "; ".join(p))
             if s.vm is not None:
                 try:
                     st = await s.vm.status()
                     remember_power(s.db, st.power)
                     note = running_too_long(s.db, time.time(), st.power, s.settings.azure_vm_reminder_h)
                     if note:
-                        await bot.send_message(owner, note, parse_mode=None)
+                        await tell_owner(s, bot, note)
                 except Exception as e:  # noqa: BLE001
                     log.warning("azure vm check failed: %s", e)
             loop_time = asyncio.get_running_loop().time()
@@ -65,7 +65,7 @@ async def mode_watch(s, bot: Bot, interval_s: float = 60) -> None:
         try:
             msg = s.modes.check()
             if msg:
-                await bot.send_message(owner, msg, parse_mode=None)
+                await tell_owner(s, bot, msg)
         except Exception:  # noqa: BLE001
             log.exception("mode watch failed")
         await asyncio.sleep(interval_s)
@@ -79,10 +79,20 @@ async def vm_watch(s, bot: Bot, interval_s: float = 300) -> None:
         try:
             msg = await idle_vm_check(s)
             if msg:
-                await bot.send_message(owner, msg, parse_mode=None)
+                await tell_owner(s, bot, msg)
         except Exception:  # noqa: BLE001
             log.exception("vm idle check failed")
         await asyncio.sleep(interval_s)
+
+
+async def tell_owner(s, bot: Bot, text: str, *, web_chat: int | None = None) -> None:
+    """A notice for the owner: Telegram, and the web app (its notifications chat and the web chat it concerns)."""
+    from . import web
+    web.broadcast(s, text, chat=web_chat)
+    try:
+        await bot.send_message(s.settings.owner_telegram_ids[0], text[:4000], parse_mode=None)
+    except Exception:  # noqa: BLE001
+        log.exception("telegram notice failed")
 
 
 async def update_watch(s, bot: Bot, interval_s: float = 10) -> None:
@@ -94,13 +104,19 @@ async def update_watch(s, bot: Bot, interval_s: float = 10) -> None:
     while True:
         try:
             res = su.take_result(d)
+            if res and res.get("action") == "update" and res.get("ok"):
+                s.db.set_setting("upgrade_blocked", None)  # the code is merged: self-improvement may go on
+                s.db.set_setting("upgrade_last_sync", time.time())
+            if res and res.get("task") and res.get("action") == "update" and res.get("ok") and not res.get("changed"):
+                res = None  # upgrade control's own sync found nothing new: nothing to tell
             if res:
-                await bot.send_message(owner, su.format_result(res), parse_mode=None)
+                await tell_owner(s, bot, su.format_result(res), web_chat=s.db.get_setting("update_reply_chat"))
+                s.db.set_setting("update_reply_chat", None)
             if su.stale_request(d) and not warned:
                 warned = True
                 (d / "request.json").unlink(missing_ok=True)
-                await bot.send_message(owner, "⚠️ Служба обновления на сервере не ответила.\n\n" + su.INSTALL_HELP,
-                                       parse_mode=None)
+                await tell_owner(s, bot, "⚠️ Служба обновления на сервере не ответила.\n\n" + su.INSTALL_HELP,
+                                 web_chat=s.db.get_setting("update_reply_chat"))
             elif not su.stale_request(d):
                 warned = False
         except Exception:  # noqa: BLE001
@@ -127,6 +143,27 @@ async def schedule_watch(s, bot: Bot, interval_s: float = 20) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def bugfinder_watch(s, bot: Bot, interval_s: float = 60) -> None:
+    """Bug finder (app/bug_finder.py): a patrol a few minutes after every start and every few hours."""
+    from . import bug_finder
+
+    async def tell(text: str) -> None:
+        await tell_owner(s, bot, text)
+    while True:
+        await asyncio.sleep(interval_s)
+        try:
+            if not bug_finder.due(s.db, started_at=s.started_at):
+                continue
+            busy = s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running'")["n"]
+            if busy:
+                continue  # the owner's work first
+            prev = bug_finder.last(s.db)
+            first = prev is None or float(prev.get("at") or 0) < s.started_at
+            await bug_finder.run_and_report(s, bug_finder.AFTER_START if first else "плановый обход", tell=tell)
+        except Exception:  # noqa: BLE001
+            log.exception("bug finder patrol failed")
+
+
 async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
     """Upgrade control's schedule and the canary of its last change; bug control starts fixing the worst bug."""
     from . import bugs, upgrade
@@ -136,7 +173,7 @@ async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
             try:
                 msg = tick(s)
                 if msg:
-                    await bot.send_message(owner, msg, parse_mode=None)
+                    await tell_owner(s, bot, msg)
             except Exception:  # noqa: BLE001
                 log.exception("%s tick failed", tick.__module__)
         await asyncio.sleep(interval_s)
@@ -164,7 +201,7 @@ async def run() -> None:
     mark_booted(update_dir(settings.data_dir))  # the host updater waits for this before calling an update good
     s.executor.start()
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
-                        upgrade_watch(s, bot), schedule_watch(s, bot))
+                        upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve

@@ -158,6 +158,13 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
     assert up.start_cycle(s) is None  # one cycle at a time
 
     async def host():  # the watchdog on the server: takes the request, "applies" the patch, reports
+        # first the cycle takes the newest code from GitHub (sync), so it improves what is developed elsewhere
+        assert await wait(lambda: (d / "request.json").exists(), n=600)
+        req = json.loads((d / "request.json").read_text())
+        assert "action" not in req and req["task"] == tid
+        (d / "request.json").unlink()
+        su._write_json(d / "result.json", {"id": "sync-1", "state": "done", "ok": True, "changed": False,
+                                           "action": "update", "task": tid, "changes": []})
         assert await wait(lambda: (d / "request.json").exists(), n=600)
         req = json.loads((d / "request.json").read_text())
         assert req["action"] == "self" and req["task"] == tid and req["message"] == "Умножение в калькуляторе"
@@ -323,3 +330,32 @@ async def test_bug_cycle_gets_the_report_and_baseline_failures_become_bugs(make_
     assert b["status"] == "open" and b["attempts"] == 1  # the agent failed: it will be tried again later
     old = [x for x in bugs.all_(s.db) if x["source"] == "tests"]
     assert old and "test_old.py" in old[0]["title"]  # a test failing on the current code is a bug too
+
+
+@pytest.mark.asyncio
+async def test_sync_conflict_pauses_self_improvement(make_services, tmp_path, monkeypatch):
+    monkeypatch.setattr(up, "DEPLOY_POLL_S", 0.05)
+    s, _ = make_services([spec("p", "p", comps=("reasoning", "coding", "writing"))])
+    projects = s.settings.data_dir / "projects"
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, FakeSandbox(projects), projects,
+                         src_root=fake_src(tmp_path / "src"), claude=s.claude)
+    s.executor.handlers["upgrade"] = ctl.handle
+    s.executor.min_defer_s = 0.05
+    d = su.update_dir(s.settings.data_dir)
+    d.mkdir(parents=True)
+    (d / "installed").write_text("1")
+    s.db.set_setting("upgrade_enabled", True)
+    tid = up.start_cycle(s)
+    s.executor.start()
+    try:
+        assert await wait(lambda: (d / "request.json").exists())
+        (d / "request.json").unlink()
+        su._write_json(d / "result.json", {"id": "c-1", "state": "done", "ok": False, "changed": False,
+                                           "action": "update", "task": tid, "conflict": True, "shared": True})
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed")
+    finally:
+        await s.executor.stop()
+    assert "слей самоулучшения Bruce" in s.tasks.get(tid)["result"]
+    assert up.blocked(s.db) and up.tick(s, now=time.time() + 30 * 86400) is None  # paused: no new cycles
+    assert not s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status='pending'")
+    assert "На паузе" in up.status_text(s.db, d)

@@ -129,15 +129,19 @@ def _title(error: str, trace: str, where: str) -> str:
 
 
 def record(db, error: str, *, trace: str = "", where: str = "", source: str = "task", task_id: int | None = None,
-           now: float | None = None) -> int | None:
+           now: float | None = None, kind: str | None = None) -> int | None:
     """One occurrence of an error. Returns the bug's id (None for an empty error)."""
     error = (error or "").strip()
     if not error and not trace:
         return None
     init(db)
     now = now or time.time()
-    kind = classify(error, trace)
-    sig = signature(kind, error, trace, where)
+    kind = kind if kind in KIND_RU else classify(error, trace)
+    if source == "finder":  # bug finder names its problems itself: keep paths and commands apart
+        head = re.sub(r"\d+", "N", error.splitlines()[0] if error else "")
+        sig = hashlib.sha1(f"{kind}|finder|{where}|{head}".encode()).hexdigest()[:16]
+    else:
+        sig = signature(kind, error, trace, where)
     row = db.one("SELECT * FROM bugs WHERE sig=?", (sig,))
     if row is None:
         cur = db.execute(
@@ -280,8 +284,13 @@ def listing(db, limit: int = 15) -> str:
                      f"[{KIND_RU.get(b['kind'], b['kind'])}] {b['title'][:110]}")
     if not rows:
         lines.append("Открытых ошибок нет.")
-    lines.append("\n/bugs N — подробно · /bugs fix N — исправить сейчас · /bugs ignore N · /bugs auto on|off · "
-                 "/bugs scan — пройтись по старым ошибкам")
+    from . import bug_finder
+    fl = bug_finder.last(db)
+    lines.append(f"\n🔎 Bug finder: {'обход раз в %g ч' % bug_finder.every_h(db) if bug_finder.enabled(db) else 'выключен'}"
+                 + (f", последний {time.strftime('%d.%m %H:%M', time.localtime(fl['at']))}: проверено "
+                    f"{fl['checked']}, проблем {fl['found']}" if fl else ", ещё не запускался"))
+    lines.append("/bugs N — подробно · /bugs fix N — исправить сейчас · /bugs ignore N · /bugs auto on|off · "
+                 "/bugs scan — пройтись по старым ошибкам · /bugs hunt — найти ошибки сейчас · /bugs hunt off|on|6")
     return "\n".join(lines)
 
 
@@ -406,7 +415,7 @@ def tick(s, now: float | None = None) -> str | None:
     init(db)
     if db.get_setting("bugs_scanned_at") is None:
         scan_history(db, now)
-    if not (auto(db) and upgrade.enabled(db)) or db.get_setting("upgrade_canary"):
+    if not (auto(db) and upgrade.enabled(db)) or db.get_setting("upgrade_canary") or upgrade.blocked(db):
         return None
     if db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')"):
         return None
@@ -423,7 +432,7 @@ def tick(s, now: float | None = None) -> str | None:
             if tid else None)
 
 
-def command(s, rest: str) -> str:
+def command(s, rest: str, *, chat: int | None = None, tell=None) -> str:
     """/bugs …"""
     db = s.db
     init(db)
@@ -431,6 +440,18 @@ def command(s, rest: str) -> str:
     word, arg = word.lower(), arg.strip()
     if not word:
         return listing(db)
+    if word in ("hunt", "find", "найди", "обход", "поиск"):
+        from . import bug_finder
+        if arg in ("on", "off"):
+            db.set_setting("bugfinder_enabled", arg == "on")
+            return f"Bug finder: обходы {'включены' if arg == 'on' else 'выключены'}."
+        if arg.replace(".", "", 1).isdigit():
+            db.set_setting("bugfinder_every_h", max(1.0, float(arg)))
+            return f"Bug finder: обход раз в {max(1.0, float(arg)):g} ч."
+        if not bug_finder.start(s, bug_finder.MANUAL, tell=tell, chat=chat):
+            return "Bug finder уже обходит систему — отчёт будет в чате «🔎 Bug finder»."
+        return ("🔎 Bug finder начал обход: веб-приложение, команды, интерфейс в браузере, данные. Пара минут — "
+                "отчёт придёт сюда и в чат «🔎 Bug finder», найденное уйдёт в bug control.")
     if word == "auto":
         if arg in ("on", "off"):
             db.set_setting("bugfix_auto", arg == "on")

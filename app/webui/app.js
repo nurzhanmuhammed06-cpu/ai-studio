@@ -473,6 +473,8 @@ function renderBugs(b) {
   if (!b) return;
   const c = b.counts || {};
   $("#bugStatus").innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><label class="switch" title="авто-исправление" style="flex:none"><input type="checkbox" id="bugAuto" ${b.auto ? "checked" : ""}><span></span></label><span>Авто-исправление ${b.auto ? "включено" : "выключено"}${b.auto && !b.upgrade_on ? " — <b>работает, когда включено самоулучшение</b>" : ""}</span></div>Открыто ${c.open || 0} (к исправлению ${c.fixable || 0}) · исправляю ${c.fixing || 0} · исправлено ${(c.fixed || 0) + (c.verified || 0)} · ждут вас ${c.stuck || 0} <button class="btn small" id="bugScan" title="пройтись по старым ошибкам">↻ Старые ошибки</button>`;
+  const f = b.finder || {}, fl = f.last;
+  $("#bugStatus").innerHTML += `<div style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap"><label class="switch" title="обходы bug finder" style="flex:none"><input type="checkbox" id="finderOn" ${f.enabled ? "checked" : ""}><span></span></label><span>🔎 Bug finder ${f.enabled ? `ищет ошибки раз в ${f.every_h} ч` : "выключен"}${fl ? ` · последний обход ${fmtDT(fl.at)}: проверено ${fl.checked}, проблем ${fl.found}` : " · ещё не запускался"}</span><button class="btn small" id="finderHunt">Найти ошибки сейчас</button>${f.conv ? `<a class="small" data-open-conv="${f.conv}">отчёты</a>` : ""}</div>${fl && fl.problems.length ? `<div class="small muted">${fl.problems.slice(0, 5).map(esc).join("<br>")}</div>` : ""}`;
   const shown = b.items.filter((x) => !["verified", "ignored"].includes(x.status) || S.bugAll);
   $("#bugList").innerHTML = shown.map((x) => `<div class="pitem" data-bug="${x.id}">
       <span class="handle">${x.status === "fixing" ? "🔧" : x.status === "open" ? "🐞" : x.status === "stuck" ? "⏸" : x.status === "ignored" ? "🙈" : "✅"}</span>
@@ -482,13 +484,17 @@ function renderBugs(b) {
   if (!b.items.length) $("#bugList").innerHTML = '<div class="muted card">Ошибок не найдено.</div>';
 }
 $("#bugStatus").addEventListener("change", async (e) => {
-  if (e.target.id !== "bugAuto") return;
-  try { await api("/api/bugs", { method: "POST", body: { auto: e.target.checked } }); } catch (err) { toast(err.message); }
+  if (e.target.id !== "bugAuto" && e.target.id !== "finderOn") return;
+  const body = e.target.id === "bugAuto" ? { auto: e.target.checked } : { finder: e.target.checked };
+  try { await api("/api/bugs", { method: "POST", body }); } catch (err) { toast(err.message); }
   loadPlan();
 });
 $("#bugStatus").addEventListener("click", async (e) => {
-  if (e.target.id !== "bugScan") return;
-  try { const r = await api("/api/bugs", { method: "POST", body: { scan: true } }); toast(r.message); } catch (err) { toast(err.message); }
+  const conv = e.target.closest("[data-open-conv]");
+  if (conv) { await loadConvs(); go("chat"); openConv(+conv.dataset.openConv); return; }
+  if (e.target.id !== "bugScan" && e.target.id !== "finderHunt") return;
+  const body = e.target.id === "bugScan" ? { scan: true } : { hunt: true };
+  try { const r = await api("/api/bugs", { method: "POST", body }); toast(r.message); } catch (err) { toast(err.message); }
   loadPlan();
 });
 $("#bugList").addEventListener("click", async (e) => {

@@ -148,6 +148,10 @@ def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_s
     assert res["ok"] and res["task"] == 7 and res["action"] == "self" and res["changes"] == ["лучше"]
     assert (repo / "requirements.txt").read_text() == "улучшено\n"
     mine = head()
+    # the server's own commit is handed to GitHub for development elsewhere (Claude Code merges it)
+    shared = subprocess.run(["git", "-C", str(tmp / "origin"), "rev-parse", "bruce/self-upgrades"],
+                            capture_output=True, text=True).stdout.strip()
+    assert res["shared"] and shared == mine
     log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%an %s"], capture_output=True, text=True).stdout
     assert mine != before and "Bruce (upgrade control) upgrade: лучше" in log
 
@@ -163,3 +167,14 @@ def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_s
     assert (repo / "requirements.txt").read_text() != "улучшено\n" and (repo / "a.txt").read_text() == "с гитхаба"
     res = run(action="revert", rev="deadbeef", message="x")
     assert not res["ok"] and "нет в истории" in res["message"]
+
+    # both sides change the same line: no merge on the server; its version goes to GitHub for merging elsewhere
+    (repo / "a.txt").write_text("сервер\n")
+    _git(repo, "commit", "-qam", "upgrade: сервер")
+    srv = head()
+    push("гитхаб снова")
+    res = run_update()
+    assert not res["ok"] and res["conflict"] and res["shared"] and head() == srv
+    assert subprocess.run(["git", "-C", str(tmp / "origin"), "rev-parse", "bruce/self-upgrades"],
+                          capture_output=True, text=True).stdout.strip() == srv
+    assert "слей самоулучшения Bruce" in su.format_result(res)

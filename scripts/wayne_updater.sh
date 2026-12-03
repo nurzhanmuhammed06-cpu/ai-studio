@@ -8,6 +8,9 @@
 #   {}                                          — /update: fetch the branch from GitHub, merge, rebuild
 #   {"action":"self","patch":"patches/N.patch","message":"..."}   — upgrade control: apply its own change
 #   {"action":"revert","rev":"<sha>","message":"..."}             — upgrade control: undo a change that hurt
+# Sharing with development elsewhere (Claude Code on GitHub): after the server makes commits of its own
+# (self-upgrades, reverts, merges) it pushes its HEAD to the branch bruce/self-upgrades, if the server can push
+# (a deploy key with write access). Claude Code merges that branch before working, so /update stays a fast-forward.
 # Everything is inside main() so that `git pull` replacing this very file mid-run cannot break the running copy.
 set -uo pipefail
 
@@ -43,9 +46,18 @@ PY
   local ID; ID="$(date +%s)-$$"
   git_() { runuser -u "$OWNER" -- git -C "$REPO" "$@"; }
   gitw() { git_ -c user.name="Bruce (upgrade control)" -c user.email="bruce@localhost" "$@"; }
+  SHARED=0; CONFLICT=0
+  share() {  # the server's own commits → GitHub (bruce/self-upgrades); never asks for a password, never hangs
+    if runuser -u "$OWNER" -- env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
+         timeout 90 git -C "$REPO" push -q -f origin HEAD:refs/heads/bruce/self-upgrades >>"$LOG" 2>&1; then
+      SHARED=1
+    else
+      SHARED=0; echo "(не удалось отправить bruce/self-upgrades на GitHub: нет ключа с правом записи?)" >>"$LOG"
+    fi
+  }
   result() {  # state ok changed rolled_back message
     ID="$ID" STATE="$1" OK="$2" CHANGED="$3" ROLLED="$4" MSG="$5" OLD="${OLD:-}" NEW="${NEW:-}" \
-    CHANGES="${CHANGES:-}" LOG="$LOG" ACTION="$ACTION" TASK="$TASK" python3 - "$U/result.json" <<'PY'
+    CHANGES="${CHANGES:-}" LOG="$LOG" ACTION="$ACTION" TASK="$TASK" SHARED="$SHARED" CONFLICT="$CONFLICT" python3 - "$U/result.json" <<'PY'
 import json, os, sys
 e = os.environ
 try:
@@ -55,7 +67,8 @@ except OSError:
 data = {"id": e["ID"], "state": e["STATE"], "ok": e["OK"] == "1", "changed": e["CHANGED"] == "1",
         "rolled_back": e["ROLLED"] == "1", "message": e["MSG"], "old": e["OLD"], "new": e["NEW"],
         "changes": [c for c in e["CHANGES"].splitlines() if c], "log_tail": "" if e["OK"] == "1" else tail,
-        "action": e["ACTION"] or "update", "task": int(e["TASK"]) if e["TASK"] else None}
+        "action": e["ACTION"] or "update", "task": int(e["TASK"]) if e["TASK"] else None,
+        "shared": e.get("SHARED") == "1", "conflict": e.get("CONFLICT") == "1"}
 tmp = sys.argv[1] + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False)
@@ -82,8 +95,8 @@ PY
       b="$(cut -d. -f1 "$U/booted" 2>/dev/null || echo 0)"
       if [ "${b:-0}" -ge "$T" ] 2>/dev/null; then
         version
-        if [ "$ACTION" = "self" ] && [ "${WAYNE_SELF_PUSH:-0}" = "1" ]; then  # share with the repository
-          git_ push -q -f origin HEAD:refs/heads/bruce/self-upgrades >>"$LOG" 2>&1 || true
+        if [ "$ACTION" = "self" ] || [ "$ACTION" = "revert" ] || [ "${OWN:-0}" = "1" ]; then
+          share  # the server has commits GitHub does not: hand them over for development elsewhere
         fi
         result done 1 1 0 "готово"; exit 0
       fi
@@ -136,11 +149,14 @@ PY
     version; result done 1 0 0 "обновлений нет"; exit 0
   fi
   CHANGES="$(git_ log --format='%s' "HEAD..$UP" | head -20)"
+  local OWN=0
   if ! git_ merge --ff-only "$UP" >>"$LOG" 2>&1; then
     # the server has its own commits (upgrade control): merge GitHub's changes with them
+    OWN=1
     if ! gitw merge --no-edit "$UP" >>"$LOG" 2>&1; then
       gitw merge --abort >>"$LOG" 2>&1
-      result done 0 0 0 "обновление с GitHub конфликтует с самоулучшениями на сервере"; exit 0
+      CONFLICT=1; share
+      result done 0 0 0 "обновление с GitHub и самоулучшения на сервере меняют одни и те же места (конфликт)"; exit 0
     fi
   fi
   NEW="$(git_ rev-parse HEAD)"

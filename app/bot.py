@@ -766,7 +766,9 @@ def build_router(s: Services) -> Router:
     @r.message(Command("bugs"))
     async def bugs_cmd(m: Message, command: CommandObject):
         from . import bugs
-        await m.answer(bugs.command(s, command.args or "")[:4000], parse_mode=None)
+        async def tell(text: str) -> None:
+            await m.answer(text[:4000], parse_mode=None)
+        await m.answer(bugs.command(s, command.args or "", tell=tell)[:4000], parse_mode=None)
         s.executor.wake()
 
     @r.message(Command("schedule"))
@@ -1000,6 +1002,8 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
         chat_id = s.settings.owner_telegram_ids[0]
     if task.get("approval"):
         await send_approval(bot, chat_id, task["id"], task["approval"])
+        web.broadcast(s, f"❓ #{task['id']} ждёт вашего «Да»: {task['approval'].get('question', '')}"[:3000]
+                      + "\nОтветить — на карточке задачи или в Мониторе.", task_id=task["id"])
         return
     if task.get("input_request"):
         req = task["input_request"]
@@ -1023,6 +1027,8 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
         body = task["result"] if task["status"] == "completed" else (task["error"] or "")
     for part in chunks(f"{icon} #{task['id']}\n\n{body}"):
         await bot.send_message(chat_id, part, parse_mode=None)
+    if task["kind"] not in ("chat", "step"):  # the web app's notifications chat gets the same (with the task card)
+        web.broadcast(s, f"{icon} #{task['id']} {task.get('goal') or ''}\n\n{body}"[:6000], task_id=task["id"])
     shot = (task.get("checkpoint") or {}).get("screenshot") if task["status"] == "completed" else None
     if shot and Path(shot).exists():
         await bot.send_photo(chat_id, FSInputFile(shot), caption=f"Скриншот #{task['id']}")

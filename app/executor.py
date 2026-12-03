@@ -96,6 +96,9 @@ class Executor:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
+    def running_ids(self) -> list[int]:
+        return list(self._running)
+
     def cancel_running(self, task_id: int) -> None:
         t = self._running.get(task_id)
         if t:

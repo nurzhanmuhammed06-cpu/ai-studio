@@ -1,6 +1,8 @@
 """Upgrade control: Bruce improves his own code, on his own, with full freedom over it.
 
 One cycle (a task of kind "upgrade", started by the schedule, /upgrade now, or an idea in the backlog):
+0. sync     — first the server takes the newest code from GitHub (/update), so Bruce improves the same code the
+              owner develops elsewhere (Claude Code); a conflict pauses self-improvement until they are merged;
 1. observe  — quality control's numbers: which kinds of tasks fail, retry, get low review scores or /recut,
               the owner's ideas (/upgrade idea …), what earlier cycles tried and how it ended;
 2. propose  — the strongest model picks ONE improvement with the biggest payoff and says how a test proves it;
@@ -43,6 +45,7 @@ DEPLOY_POLL_S = 20
 MAX_PATCH_LINES = 4000
 MAX_FIX_ROUNDS = 1
 JOURNAL_MAX = 100
+SYNC_FRESH_S = 15 * 60  # a sync this recent is enough for the next cycle
 
 SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AIza[0-9A-Za-z_-]{30,}|"
                        r"gsk_[A-Za-z0-9]{20,}|xox[abp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|"
@@ -124,6 +127,11 @@ def set_enabled(db, update_dir: Path, on: bool) -> None:
             flag.write_text(str(time.time()))  # the host watchdog refuses self-changes while this exists
     except OSError:
         pass
+
+
+def blocked(db) -> dict[str, Any] | None:
+    """Self-improvement paused: GitHub's code and the server's self-upgrades conflict until they are merged."""
+    return db.get_setting("upgrade_blocked")
 
 
 def every_h(db) -> float:
@@ -311,6 +319,9 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
         lines.append("⚠️ Сторож на сервере не установлен: sudo bash scripts/install_updater.sh")
     if agents is not None:
         lines.append(agent_line(db, agents))
+    if blocked(db):
+        lines.append("⏸ На паузе: код на GitHub и самоулучшения на сервере конфликтуют. Попросите Claude Code «слей "
+                     "самоулучшения Bruce», затем /update — пауза снимется сама.")
     can = db.get_setting("upgrade_canary")
     if can:
         left = max(0, float(can.get("len") or CANARY_S) - (time.time() - float(can["since"])))
@@ -552,9 +563,36 @@ class UpgradeControl:
         task = self.tasks.get(task["id"]) or task
         tid = task["id"]
         cp = task.get("checkpoint") or {}
-        stage = cp.get("stage") or "propose"
+        stage = cp.get("stage") or "sync"
         prop = cp.get("proposal") or {}
         title = prop.get("title", "")
+
+        if stage == "sync":
+            if not self.sandbox.enabled:
+                raise PermanentError("Для самоулучшения нужна песочница для тестов: SANDBOX_TOKEN в .env.")
+            fresh = time.time() - float(self.db.get_setting("upgrade_last_sync", 0) or 0) < SYNC_FRESH_S
+            if su.installed(self.update_dir) and self.db.get_setting("upgrade_sync", True) and not fresh:
+                if not cp.get("sync_at"):
+                    if not su.request(self.update_dir, task.get("chat_id") or 0, task=tid,
+                                      message="свежий код с GitHub перед самоулучшением"):
+                        raise Deferred("сервер занят другим обновлением", time.time() + 120)
+                    cp = self.tasks.update_checkpoint(tid, sync_at=time.time())
+                    self.tasks.note(tid, "sync", "беру свежий код с GitHub")
+                res = su.read_result(self.update_dir)
+                if not res or res.get("task") != tid or res.get("action") != "update" or res.get("state") != "done":
+                    if time.time() - float(cp["sync_at"]) > DEPLOY_WAIT_S:
+                        return self._end(task, "", "failed", "сторож на сервере не ответил на синхронизацию")
+                    raise Deferred("беру свежий код с GitHub", time.time() + DEPLOY_POLL_S)
+                if res.get("conflict"):
+                    self.db.set_setting("upgrade_blocked", {"at": time.time(), "task": tid,
+                                                            "shared": bool(res.get("shared"))})
+                    return self._end(task, "", "failed", su.format_result(res))
+                if not res.get("ok"):
+                    return self._end(task, "", "failed", f"не удалось взять свежий код: {res.get('message')}")
+                self.db.set_setting("upgrade_blocked", None)
+                self.db.set_setting("upgrade_last_sync", time.time())
+            cp = self.tasks.update_checkpoint(tid, stage="propose")
+            stage = "propose"
 
         if stage == "propose":
             if not self.sandbox.enabled:
@@ -682,7 +720,7 @@ class UpgradeControl:
                     raise Deferred("сервер занят другим обновлением", time.time() + 300)
                 cp = self.tasks.update_checkpoint(tid, requested_at=time.time())
             res = su.read_result(self.update_dir)
-            if not res or res.get("task") != tid or res.get("state") != "done":
+            if not res or res.get("task") != tid or res.get("action") != "self" or res.get("state") != "done":
                 if time.time() - float(cp["requested_at"]) > DEPLOY_WAIT_S:
                     return self._end(task, title, "failed", "сторож на сервере не ответил")
                 raise Deferred("выкатываю на сервер", time.time() + DEPLOY_POLL_S)
@@ -705,12 +743,12 @@ class UpgradeControl:
 
 # --- the schedule and the canary -------------------------------------------------------------------------------
 def start_cycle(s, request: str = "плановое самоулучшение", asked: bool = False,
-                item_n: int | None = None) -> int | None:
+                item_n: int | None = None, chat_id: int | None = None) -> int | None:
     active = s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')")
     if active:
         return None
     owner = s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else None
-    tid = s.tasks.create(request, kind="upgrade", goal="Самоулучшение", priority=3, chat_id=owner)
+    tid = s.tasks.create(request, kind="upgrade", goal="Самоулучшение", priority=3, chat_id=chat_id or owner)
     s.tasks.checkpoint(tid, {"asked": asked, **({"item": item_n} if item_n else {})})
     s.db.set_setting("upgrade_last_start", time.time())
     s.executor.wake()
@@ -739,7 +777,7 @@ def tick(s, now: float | None = None) -> str | None:
         log_entry(db, can["task"], can["title"], "kept", f"задач после правки: {n}, провалов {rate:.0%}")
         finish_item(db, can["task"], "kept", f"прижилось: задач {n}, провалов {rate:.0%}")
         return None
-    if not enabled(db) or can:
+    if not enabled(db) or can or blocked(db):
         return None
     timed = due_owner_item(db, now)
     if not timed and now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
