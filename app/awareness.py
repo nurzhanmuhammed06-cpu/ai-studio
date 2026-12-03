@@ -61,7 +61,8 @@ def system_state(s, *, exclude_task: int | None = None, now: float | None = None
     if brain is not None:
         lines.append(f"Мозг Wayne (кто сейчас отвечает и планирует): {brain.status()}")
     agents = []
-    for name, a in (("ChatGPT/Codex", s.codex), ("Claude Code", s.claude_agent)):
+    for name, a in (("Antigravity (Google One)", getattr(s, "antigravity", None)), ("ChatGPT/Codex", s.codex),
+                    ("Claude Code", s.claude_agent)):
         if a is not None:
             on = a.is_on() and a.available()
             agents.append(f"{name} {'включён' if on else 'выключен' if a.available() else 'не установлен'}")

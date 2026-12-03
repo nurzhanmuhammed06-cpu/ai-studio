@@ -17,7 +17,7 @@ from .video import VideoBuilder
 from .web_agent import WebAgent
 from .studio import DeepProject
 from .coder import CodeAgent, Sandbox
-from .cli_agents import ClaudeCodeAgent, CodexAgent, GPTBrain
+from .cli_agents import AntigravityAgent, ClaudeCodeAgent, CodexAgent, GPTBrain
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -43,6 +43,7 @@ class Services:
     videos: VideoBuilder | None = None
     codex: CodexAgent | None = None
     claude_agent: ClaudeCodeAgent | None = None
+    antigravity: AntigravityAgent | None = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -60,11 +61,12 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
     web = WebAgent(manager, tasks, settings.data_dir / "web")
     codex = CodexAgent(db, settings.codex_cli_path, settings.codex_enabled)
+    antigravity = AntigravityAgent(db, settings.antigravity_cli_path, settings.antigravity_enabled)
     manager.brain = GPTBrain(db, codex, settings.data_dir / "brain")
     claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
-                      agents=[codex, claude_agent])  # ChatGPT first, Claude kept in reserve
+                      agents=[antigravity, codex, claude_agent])  # Google plan first, Claude kept in reserve
     deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
     executor = Executor(
         tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
@@ -80,7 +82,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=AzureVM.from_settings(settings), projects=projects, videos=videos,
-                    codex=codex, claude_agent=claude_agent)
+                    codex=codex, claude_agent=claude_agent, antigravity=antigravity)
     from .dispatch import start_work
     from .awareness import system_state
     manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)

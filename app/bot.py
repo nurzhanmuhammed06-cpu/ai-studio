@@ -47,7 +47,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
 <b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
-<b>Сильные агенты</b> (ваши подписки): /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
+<b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Игра как студия</b> (этапы, плейтест, часы работы): /deep описание — или просто «сделай игру …»
@@ -68,7 +68,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("brain", "Мозг: ChatGPT или бесплатные"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+    ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
 
@@ -307,7 +307,8 @@ def build_router(s: Services) -> Router:
             extra = f" (режим {a.reserve.mode.value}: только срочные или одобренные задачи)"
         return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}"
 
-    for cmd, attr, label in (("gpt", "codex", "ChatGPT (Codex)"), ("claude", "claude_agent", "Claude Code")):
+    for cmd, attr, label in (("agy", "antigravity", "Antigravity (Google One)"), ("gpt", "codex", "ChatGPT (Codex)"),
+                             ("claude", "claude_agent", "Claude Code")):
         def make_toggle(attr=attr, label=label, cmd=cmd):
             async def h(m: Message, command: CommandObject):
                 a = getattr(s, attr)

@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     codex_cli_path: str = "codex"
     codex_enabled: bool = False
 
+    # Google Antigravity CLI (`agy`, the owner's Google AI plan via Google One login on this server)
+    antigravity_cli_path: str = "agy"
+    antigravity_enabled: bool = False
+
     # Azure Windows VM for Unity/Blender (optional; /vm command). Service principal scoped to that VM.
     azure_tenant_id: str = ""
     azure_client_id: str = ""

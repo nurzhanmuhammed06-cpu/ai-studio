@@ -80,3 +80,28 @@ async def test_gpt_off_skips_it(make_services, tmp_path):
     assert not s.codex.is_on() and not s.codex.allowed({"id": 1, "priority": 0})
     assert isinstance(s.codex, CodexAgent)
     assert os.path.basename(s.codex.command("x", tmp_path)[0]) == "codex"
+
+
+async def test_antigravity_edits_files_and_hands_over_on_limit(make_services, tmp_path):
+    from app.cli_agents import AntigravityAgent, delegate
+    s, _ = make_services([spec("p", "p")])
+    agy = fake_cli(tmp_path, "agy", """
+case "$*" in *"--mode accept-edits"*) ;; *) echo "wrong mode" >&2; exit 2;; esac
+if [ -f LIMIT ]; then echo '{"status":"error","response":"Quota exhausted for this week"}'; exit 1; fi
+echo "print('hi')" > main.py
+echo 'progress line'
+echo '{"conversation_id":"c1","status":"success","response":"Создал main.py","num_turns":3}'
+""")
+    a = AntigravityAgent(s.db, agy, True)
+    root = tmp_path / "proj"
+    root.mkdir()
+    res = await a.run("сделай программу", root, 1)
+    assert res.ok and res.text == "Создал main.py" and (root / "main.py").exists()
+
+    (root / "LIMIT").write_text("")
+    codex = CodexAgent(s.db, fake_cli(tmp_path, "codex", "echo done-by-codex\n"), True)
+    tid = s.tasks.create("x", kind="code")
+    got, tried = await delegate([a, codex], "x", root, {"id": tid, "priority": 2}, s.tasks.note)
+    assert tried == ["antigravity", "codex"] and got.agent == "codex"
+    a.set_on(False)
+    assert not a.is_on()

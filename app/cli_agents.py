@@ -126,6 +126,26 @@ class CodexAgent(CLIAgent):
         return [self.path, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-C", str(cwd), prompt]
 
 
+class AntigravityAgent(CLIAgent):
+    """Google Antigravity CLI (`agy`, successor of Gemini CLI) under the owner's Google AI plan (Google One).
+
+    Headless `agy -p` is allowed by Google's terms and uses the plan's quota. Runs in --mode accept-edits:
+    it may edit files in the project folder but not run shell commands (running and checking happen in
+    Wayne's isolated sandbox afterwards). /agy on|off."""
+    name = "antigravity"
+    setting = "agy_on"
+
+    def command(self, prompt: str, cwd: Path) -> list[str]:
+        return [self.path, "-p", prompt, "--output-format", "json", "--mode", "accept-edits"]
+
+    def parse(self, out: str) -> str:
+        try:
+            data = json.loads(out.strip().splitlines()[-1])
+        except (json.JSONDecodeError, IndexError):
+            return out
+        return str(data.get("response") or out)
+
+
 BRAIN_COOLDOWN_S = 30 * 60
 
 
