@@ -299,6 +299,15 @@ def job_unity(job: Job, work: Path, tools: dict) -> dict:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(code_text, encoding="utf-8")
         new.add(rel)
+    import base64
+    for rel, b64 in (p.get("assets") or {}).items():  # models (.fbx) and pictures (.png) made by Blender/GIMP
+        rel = safe_rel(rel, "Assets/")
+        if not rel:
+            continue
+        dst = proj / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(base64.b64decode(b64))
+        new.add(rel)
     for rel in old - new:
         for f in (proj / rel, proj / (rel + ".meta")):
             if f.exists():

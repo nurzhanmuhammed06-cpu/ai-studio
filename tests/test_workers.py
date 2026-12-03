@@ -254,3 +254,68 @@ async def test_blender_script_prefers_photoshop_only_when_present(make_services)
     assert s.tasks.get(img)["checkpoint"]["app"] == "gimp"
     assert s.tasks.get(bl)["checkpoint"]["app"] == "blender"
     assert "Blender: Домик" in s.tasks.get(bl)["checkpoint"]["approval"]["question"]
+
+
+@pytest.mark.asyncio
+async def test_unity_orders_assets_from_blender_and_gimp(make_services, tmp_path):
+    game = {**GAME, "files": {"Assets/Scripts/Game.cs": "class Game {}"},
+            "assets": [{"name": "ship", "kind": "model", "prompt": "космический корабль"},
+                       {"name": "bg", "kind": "image", "prompt": "фон космоса"},
+                       {"name": "bad name!", "kind": "sound", "prompt": "x"}]}
+
+    def responder(messages):
+        system = messages[0]["content"]
+        if "Unity-разработчик" in system:
+            return json.dumps(game, ensure_ascii=False)
+        return json.dumps({"title": "ресурс", "about": "a", "script": "import bpy  # make the asset"})
+
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing"))],
+                         FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.1
+    hub = s.workers
+    hub.heartbeat("azure-win", ["shell", "unity", "blender", "gimp"])
+    tid = s.tasks.create("игра в юнити про космос", kind="unity", chat_id=OWNER)
+    s.executor.start()
+
+    async def wait(pred, n=300):
+        for _ in range(n):
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    def finish(job, name, data):
+        z = tmp_path / f"{job['id']}.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr(name, data)
+        hub.save_file(job["id"], "azure-win", "out.zip", z.read_bytes())
+        hub.complete(job["id"], "azure-win", True, {"done": True, "outputs": [name]})
+
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "waiting")
+        approvals.decide(s.tasks, tid, "unity", True)
+        s.executor.wake()
+        jobs = {}
+        for _ in range(2):  # the two asset sub-tasks need no extra approval
+            assert await wait(lambda: any(j["capability"] in ("blender", "gimp") and j["status"] == "queued"
+                                          for j in hub.active()))
+            j = hub.lease("azure-win", ["blender", "gimp"])
+            jobs[j["capability"]] = j
+        finish(jobs["blender"], "ship.fbx", b"FBX-DATA")
+        finish(jobs["gimp"], "bg.png", b"PNG-DATA")
+        s.executor.wake()
+        assert await wait(lambda: any(j["capability"] == "unity" for j in hub.active()))
+        uj = hub.lease("azure-win", ["unity"])
+        import base64
+        assert {k: base64.b64decode(v) for k, v in uj["payload"]["assets"].items()} == {
+            "Assets/Resources/Models/ship.fbx": b"FBX-DATA", "Assets/Resources/Images/bg.png": b"PNG-DATA"}
+        hub.complete(uj["id"], "azure-win", True, {"built": True, "exe": "BallRun/BallRun.exe"})
+        s.executor.wake()
+        assert await wait(lambda: s.tasks.get(tid)["status"] in ("completed", "failed"))
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "ресурсов из Blender/Photoshop/GIMP: 2 из 2" in t["result"]
+    kids = [x for x in s.tasks.list(limit=50) if x["parent_id"] == tid]
+    assert sorted(k["kind"] for k in kids) == ["blender", "image"]

@@ -10,6 +10,9 @@
   at runtime: no scenes or prefabs to hand-edit), the Windows worker creates the Unity project and builds a
   Windows player; compiler errors go back to the model for a fix, up to MAX_ROUNDS builds. The result is an
   archive with the game (.exe) and its source, plus a screenshot when the worker can take one.
+  The game's model may ask for assets (up to MAX_ASSETS): 3D models are made by sub-tasks in Blender (.fbx),
+  pictures in Photoshop/GIMP (.png); they go into Assets/Resources of the Unity project. A failed asset
+  only means the game falls back to the primitives its code always has.
 
 The VM is switched on automatically when a job needs it and no worker is online, and switched off by
 `idle_vm_check()` after IDLE_STOP_S without remote work, so the Azure credit is not burnt overnight.
@@ -25,8 +28,10 @@ from pathlib import Path
 from typing import Any
 
 from . import approvals, critic
-from .executor import Deferred, PermanentError
+from .executor import Deferred, PermanentError, Suspend
 
+MAX_ASSETS = 6
+MAX_ASSET_BYTES = 8 * 1024 * 1024
 MAX_ROUNDS = 3              # builds per Unity game (first build + 2 fixes)
 VM_BOOT_WAIT_S = 20 * 60    # how long to wait for the worker after switching the VM on
 JOB_TIMEOUT_S = 3 * 3600
@@ -51,8 +56,14 @@ UNITY_PROMPT = (
     "- Без пакетов: только UnityEngine и стандартная библиотека. Ввод — старый UnityEngine.Input "
     "(Input.GetKey, Input.GetAxis), не Input System.\n"
     "- Каждый класс MonoBehaviour — в файле с тем же именем. Никаких заглушек и TODO.\n"
+    f"РЕСУРСЫ: если игре нужны 3D-модели или картинки (персонажи, корабли, фоны, иконки), перечисли до {MAX_ASSETS} "
+    "в \"assets\": их сделают в Blender (model → .fbx) и Photoshop/GIMP (image → .png). В коде загружай их так: "
+    "Resources.Load<GameObject>(\"Models/имя\") и Instantiate; Resources.Load<Texture2D>(\"Images/имя\") "
+    "(для 2D — Sprite.Create). ОБЯЗАТЕЛЬНО: если Load вернул null — запасной вариант из примитивов и цветов, "
+    "игра должна работать и без ресурсов.\n"
     'Ответь ТОЛЬКО JSON: {"name":"латиницей-без-пробелов","title":"название по-русски",'
     '"about":"2–3 предложения: что за игра","controls":"управление",'
+    '"assets":[{"name":"ship","kind":"model|image","prompt":"что нарисовать/смоделировать, стиль, размер"}],'
     '"files":{"Assets/Scripts/Game.cs":"полный код", "...":"..."}}'
 )
 
@@ -118,8 +129,16 @@ def parse_unity_files(raw: str) -> dict[str, Any]:
     if not files:
         raise ValueError("в ответе нет C#-файлов в Assets/")
     name = re.sub(r"[^A-Za-z0-9]+", "", str(d.get("name") or "")) or "WayneGame"
+    assets, seen = [], set()
+    for a in d.get("assets") or []:
+        if not isinstance(a, dict) or a.get("kind") not in ("model", "image"):
+            continue
+        an = re.sub(r"[^A-Za-z0-9_]+", "", str(a.get("name") or ""))[:40]
+        if an and an not in seen and str(a.get("prompt") or "").strip():
+            seen.add(an)
+            assets.append({"name": an, "kind": a["kind"], "prompt": str(a["prompt"])[:600]})
     return {"name": name[:40], "title": str(d.get("title") or name)[:120], "about": str(d.get("about") or "")[:800],
-            "controls": str(d.get("controls") or "")[:300], "files": files}
+            "controls": str(d.get("controls") or "")[:300], "files": files, "assets": assets[:MAX_ASSETS]}
 
 
 class RemoteRunner:
@@ -284,10 +303,13 @@ class RemoteRunner:
                              "выключена, я её включу (тратится кредит Azure) и выключу после работы."):
             return "Хорошо, не собираю. Напишите, что изменить, и попросите снова."
 
+        if game.get("assets") and cp.get("asset_files") is None:
+            cp = self._assets_step(task, game, cp)  # raises Suspend while Blender/GIMP sub-tasks run
         while True:
             rnd = int(cp.get("round", 0))
             job = await self._job(task, "unity", {"project": game["name"], "title": game["title"],
-                                                  "files": game["files"], "target": "windows"},
+                                                  "files": game["files"], "target": "windows",
+                                                  "assets": self._asset_payload(cp)},
                                   f"unity:{tid}:{rnd}")
             r = job["result"] or {}
             ok = job["status"] == "done" and r.get("built")
@@ -307,6 +329,80 @@ class RemoteRunner:
             self.tasks.note(tid, "unity_fix", f"сборка {rnd + 1}: {len(problems)} ошибок, исправляю")
             game = await self._fix(task, game, problems, r.get("log_tail") or "")
             cp = self.tasks.update_checkpoint(tid, game=game, round=rnd + 1)
+
+    # --- assets for Unity games ------------------------------------------------------------------------
+    def _assets_step(self, task: dict[str, Any], game: dict[str, Any], cp: dict[str, Any]) -> dict[str, Any]:
+        tid = task["id"]
+        children = cp.get("asset_children")
+        if children is None:
+            children = self._start_assets(task, game)
+            cp = self.tasks.update_checkpoint(tid, asset_children=children)
+            if children:
+                self.tasks.note(tid, "assets", f"заказал ресурсы: {len(children)}")
+                raise Suspend(children, "делаю ресурсы в Blender / Photoshop / GIMP")
+        pending = [c for c in children if (self.tasks.get(c) or {}).get("status") not in
+                   ("completed", "failed", "cancelled", None)]
+        if pending:
+            raise Suspend(pending, "делаю ресурсы в Blender / Photoshop / GIMP")
+        files = self._collect_assets(tid, children)
+        return self.tasks.update_checkpoint(tid, asset_files=files)
+
+    def _start_assets(self, task: dict[str, Any], game: dict[str, Any]) -> list[int]:
+        known = self._known_caps()
+        out = []
+        for a in game["assets"]:
+            if a["kind"] == "model":
+                if "blender" not in known:
+                    continue
+                kind = "blender"
+                request = (f"Ресурс для игры «{game['title']}»: {a['prompt']}. Это ОДНА модель для Unity: масштаб около "
+                           f"1–2 м, центр в начале координат, материалы с цветами. ОБЯЗАТЕЛЬНО экспортируй её в "
+                           f"os.path.join(out, '{a['name']}.fbx') через bpy.ops.export_scene.fbx(use_selection=True) "
+                           "(выдели только модель, без камеры и света) и сделай render.png для превью.")
+            else:
+                if not known & {"photoshop", "gimp"}:
+                    continue
+                kind = "image"
+                request = (f"Картинка для игры «{game['title']}»: {a['prompt']}. Сохрани как {a['name']}.png "
+                           "(иконки и спрайты — с прозрачным фоном, 512×512; фоны — 1920×1080).")
+            child = self.tasks.create(request, kind=kind, goal=f"#{task['id']} ресурс {a['name']}",
+                                      priority=task["priority"], parent_id=task["id"])
+            # the owner approved the game (and with it its assets): no second question per asset
+            self.tasks.checkpoint(child, {"quiet": True, "asset": a, "approvals": {"script": "yes"}})
+            out.append(child)
+        return out
+
+    def _collect_assets(self, tid: int, children: list[int]) -> dict[str, str]:
+        """Pull each finished asset out of its sub-task's archive into var/projects/<tid>-assets/."""
+        import zipfile
+        dest = self.base / f"{tid}-assets"
+        files: dict[str, str] = {}
+        for cid in children:
+            child = self.tasks.get(cid) or {}
+            ccp = child.get("checkpoint") or {}
+            a, z = ccp.get("asset") or {}, ccp.get("zip")
+            if child.get("status") != "completed" or not a or not z or not Path(z).exists():
+                continue
+            ext, folder = (".fbx", "Models") if a["kind"] == "model" else (".png", "Images")
+            with zipfile.ZipFile(z) as zf:
+                names = [n for n in zf.namelist() if n.lower().endswith(ext)]
+                pick = next((n for n in names if Path(n).stem == a["name"]), names[0] if names else None)
+                if not pick or zf.getinfo(pick).file_size > MAX_ASSET_BYTES:
+                    continue
+                dest.mkdir(parents=True, exist_ok=True)
+                path = dest / f"{a['name']}{ext}"
+                path.write_bytes(zf.read(pick))
+            files[f"Assets/Resources/{folder}/{a['name']}{ext}"] = str(path)
+        return files
+
+    @staticmethod
+    def _asset_payload(cp: dict[str, Any]) -> dict[str, str]:
+        import base64
+        out = {}
+        for rel, path in (cp.get("asset_files") or {}).items():
+            if Path(path).exists():
+                out[rel] = base64.b64encode(Path(path).read_bytes()).decode()
+        return out
 
     async def _fix(self, task: dict[str, Any], game: dict[str, Any], problems: list[str], log_tail: str):
         code = "\n\n".join(f"=== {p} ===\n{c}" for p, c in game["files"].items())
@@ -334,8 +430,11 @@ class RemoteRunner:
         self.tasks.update_checkpoint(tid, zip=str(zip_path) if zip_path else None,
                                      screenshot=str(shot) if shot.exists() else None)
         r = job["result"] or {}
-        builds = len(((self.tasks.get(tid) or {}).get("checkpoint") or {}).get("builds") or []) or 1
-        return (f"🎮 {game['title']} собрана в Unity (сборок: {builds}).\n"
+        cpf = (self.tasks.get(tid) or {}).get("checkpoint") or {}
+        builds = len(cpf.get("builds") or []) or 1
+        made, asked = len(cpf.get("asset_files") or {}), len(game.get("assets") or [])
+        return (f"🎮 {game['title']} собрана в Unity (сборок: {builds}"
+                + (f"; ресурсов из Blender/Photoshop/GIMP: {made} из {asked}" if asked else "") + ").\n"
                 f"{game['about']}\nУправление: {game['controls']}\n\n"
                 f"Запуск: распакуйте архив и откройте {r.get('exe') or game['name'] + '.exe'} (Windows). "
                 "Исходный код — в папке source архива."

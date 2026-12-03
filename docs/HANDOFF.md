@@ -60,13 +60,10 @@
   Google Colab, Kaggle, Hugging Face, Google Cloud (без карты нельзя), AWS Free plan.
 
 ## Что делать дальше (по порядку)
-1. **Ресурсы для Unity-игр (владелец попросил сейчас).** В `app/remote.py` `handle_unity`: после кода игры
-   модель составляет список ассетов (модели/текстуры/иконки) → дочерние задачи `blender`/`image` (через
-   `Suspend`, как в studio.py) → проверка превью → файлы `.glb/.png` передаются рабочему вместе с кодом
-   (нужна передача двоичных файлов: например GET-эндпоинт `/worker/asset/{job}/{name}` в worker_api и
-   поле `assets` в payload; рабочий кладёт их в `Assets/Resources/`), код грузит их через `Resources.Load`
-   (glb в Unity без пакета не импортируется — экспортировать из Blender в **.fbx**). Если ассет не удался —
-   игра собирается на примитивах. Тесты по образцу `tests/test_workers.py`.
+1. ✅ **Ресурсы для Unity-игр сделаны** (`app/remote.py`: `_assets_step`, `_start_assets`, `_collect_assets`):
+   модель игры перечисляет до 6 ассетов → дочерние задачи `blender` (.fbx) и `image` (.png) без повторного «Да» →
+   файлы передаются рабочему в payload (base64) в `Assets/Resources/Models|Images`; код игры грузит их через
+   `Resources.Load` с запасным вариантом из примитивов. Не сделано: проверка качества превью моделью с vision.
 2. Помочь владельцу установить рабочего на Azure-ВМ по `docs/09-worker.md` (Tailscale на AWS и ВМ,
    WORKER_TOKEN в .env, `install.ps1`, Unity Hub + Unity 6, Blender, GIMP), проверить `/workers`.
 3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.
