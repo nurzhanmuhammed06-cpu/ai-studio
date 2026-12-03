@@ -484,6 +484,23 @@ class GPTBrain:
 AGY_BRAIN_DAILY = 40  # heavy thinking calls per 24 h; the rest of the Google One quota stays for coding
 
 
+NO_TOOLS_HINT = ("\n\nВАЖНО: команды и инструменты сейчас недоступны (их запуск отклоняется). Ничего не запускай: "
+                 "ответь сразу, в том формате, который просили, по тексту выше.")
+
+
+def denied_without_answer(out: str) -> bool:
+    """agy's JSON says a tool was denied and the answer is empty."""
+    text = out.strip()
+    for cand in (text, text.splitlines()[-1] if text else ""):
+        try:
+            data = json.loads(cand)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return bool(data.get("denied_actions")) and not str(data.get("response") or "").strip()
+    return False
+
+
 class AgyBrain:
     """Antigravity (Google One) for Wayne's heaviest thinking: game design documents, the code of Unity games
     and its fixes, Blender/GIMP scripts, plans of big tasks (calls marked heavy=True).
@@ -545,17 +562,23 @@ class AgyBrain:
         term = self.agy.term_config(scratch, task_id)
         if term:
             self.agy.attach_terminal(scratch, term)
+        prompt = GPTBrain.render(messages, terminal=bool(term))
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *self.agy.command(GPTBrain.render(messages, terminal=bool(term)), scratch, term), cwd=str(scratch),
-                env=self.agy.env(),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-            except TimeoutError:
-                proc.kill()
-                self._log(task_id, started, False, "timeout")
-                return None
+            for attempt in (1, 2):
+                proc = await asyncio.create_subprocess_exec(
+                    *self.agy.command(prompt, scratch, term), cwd=str(scratch), env=self.agy.env(),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                try:
+                    out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+                except TimeoutError:
+                    proc.kill()
+                    self._log(task_id, started, False, "timeout")
+                    return None
+                # headless agy auto-denies its own shell and then answers with nothing: ask again without tools
+                if attempt == 1 and proc.returncode == 0 and denied_without_answer(out.decode(errors="replace")):
+                    prompt += NO_TOOLS_HINT
+                    continue
+                break
         except OSError as e:
             self._log(task_id, started, False, str(e)[:300])
             return None

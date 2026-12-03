@@ -145,3 +145,16 @@ echo '{"status":"success","response":"думал antigravity"}'
     assert brain.active()
     await brain.ask(msgs, tid)
     assert brain.used_today() == 3 and not brain.active() and "исчерпан" in brain.status()
+
+
+async def test_agy_brain_asks_again_without_tools_when_headless_agy_denied_its_shell(make_services, tmp_path):
+    from app.cli_agents import AgyBrain, AntigravityAgent
+    s, _ = make_services([spec("p", "p")])
+    # first run: agy wanted a shell command, headless mode denied it, the answer is empty (seen on the live server)
+    agy = fake_cli(tmp_path, "agy", """
+case "$*" in *"команды и инструменты сейчас недоступны"*) echo '{"status":"SUCCESS","response":"{\\"title\\":\\"x\\"}"}';;
+*) echo '{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}';; esac
+""")
+    brain = AgyBrain(s.db, AntigravityAgent(s.db, agy, True), tmp_path / "brain", daily=5)
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    assert await brain.ask(msgs, s.tasks.create("x", kind="deep")) == '{"title":"x"}'
