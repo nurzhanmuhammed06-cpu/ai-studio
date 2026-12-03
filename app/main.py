@@ -85,6 +85,29 @@ async def vm_watch(s, bot: Bot, interval_s: float = 300) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def update_watch(s, bot: Bot, interval_s: float = 10) -> None:
+    """Reports /update results (they arrive from the host service, often right after a restart)."""
+    from . import self_update as su
+    d = su.update_dir(s.settings.data_dir)
+    owner = s.settings.owner_telegram_ids[0]
+    warned = False
+    while True:
+        try:
+            res = su.take_result(d)
+            if res:
+                await bot.send_message(owner, su.format_result(res), parse_mode=None)
+            if su.stale_request(d) and not warned:
+                warned = True
+                (d / "request.json").unlink(missing_ok=True)
+                await bot.send_message(owner, "⚠️ Служба обновления на сервере не ответила.\n\n" + su.INSTALL_HELP,
+                                       parse_mode=None)
+            elif not su.stale_request(d):
+                warned = False
+        except Exception:  # noqa: BLE001
+            log.exception("update watch failed")
+        await asyncio.sleep(interval_s)
+
+
 async def run() -> None:
     settings = get_settings()
     setup_logging(settings.log_level, settings.secret_values())
@@ -101,8 +124,10 @@ async def run() -> None:
     s.executor.notify = lambda task: notify_owner(bot, s, task)
     dp = build_dispatcher(s)
 
+    from .self_update import mark_booted, update_dir
+    mark_booted(update_dir(settings.data_dir))  # the host updater waits for this before calling an update good
     s.executor.start()
-    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot))
+    bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot))
     api = None
     if settings.worker_token:
         from .worker_api import serve

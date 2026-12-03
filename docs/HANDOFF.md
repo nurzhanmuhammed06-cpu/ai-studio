@@ -51,7 +51,12 @@
 - **Картинки без GIMP** (`RemoteRunner._draw`): если GIMP не справился за 3 попытки или Windows-машины нет,
   модель рисует картинку SVG/CSS-страницей, Chromium на сервере снимает PNG (с прозрачным фоном для спрайтов).
   В подсказке GIMP — шпаргалка по API GIMP 3 (модели его плохо знают; падали на Gegl.Buffer.get_format).
-- Тесты: `.venv/bin/python -m pytest -q` (116 проходят). Перед коммитом — все тесты зелёные.
+- **/update** (`app/self_update.py`, `scripts/wayne_updater.sh`, `scripts/install_updater.sh`): бот кладёт
+  `var/update/request.json`, systemd-служба `wayne-update.path` на хосте делает git fetch → ff → `docker compose
+  build` → `up -d`, ждёт `var/update/booted` от нового бота до 4 мин, иначе откатывает коммит и пересобирает
+  старую версию; результат (`result.json`) бот присылает владельцу (`update_watch` в main). Установка один раз:
+  `sudo bash scripts/install_updater.sh` в ~/ai-studio на сервере.
+- Тесты: `.venv/bin/python -m pytest -q` (118 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
@@ -80,7 +85,7 @@
    WebGL Build Support, рабочий собирает и веб-копию (`WayneBuild.BuildWebGL`), ядро играет её в Chromium через
    локальный HTTP (`playtest(serve=True)`): ошибки, FPS, скриншот — не нужен открытый рабочий стол на ВМ.
 2. ✅ Рабочий на Azure-ВМ установлен. Дальше — живые проверки /win, /image, /blender, /unity и исправление
-   найденного (после изменений ядра: `cd ~/ai-studio && git pull && sudo docker compose up -d --build studio`).
+   найденного (после изменений ядра — `/update` в Telegram, когда служба обновления установлена).
 3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.
 4. Kaggle/Colab-воркер для GPU: субтитры (Whisper), апскейл, генерация картинок/звуков/музыки.
 5. Computer use на ВМ (скриншот → модель с vision → pyautogui) для программ без CLI.

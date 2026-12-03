@@ -43,7 +43,7 @@ STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting
 HELP = """<b>Wayne</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
-<b>Система</b>: /status /health /stop /resume /emergency_stop
+<b>Система</b>: /status /health /stop /resume /emergency_stop · /update (обновить Wayne с GitHub)
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
 <b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
@@ -67,7 +67,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
-    ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
+    ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -646,6 +646,23 @@ def build_router(s: Services) -> Router:
                     "docker compose exec studio codex login --device-auth")
         await m.answer(f"Мозг Wayne: {b.status()}\nТяжёлые задачи (дизайн игр, код Unity, планы): "
                        f"{heavy.status()}{hint}\n\n/brain agy on|off — Antigravity для тяжёлых задач", parse_mode=None)
+
+    @r.message(Command("update"))
+    async def update_cmd(m: Message):
+        from . import self_update as su
+        d = su.update_dir(s.settings.data_dir)
+        v = su.version(d) or {}
+        cur = f"Сейчас версия {v['rev'][:7]}: {v.get('subject', '')}\n" if v.get("rev") else ""
+        if not su.installed(d):
+            await m.answer(cur + su.INSTALL_HELP, parse_mode=None)
+            return
+        if not su.request(d, m.chat.id):
+            await m.answer("Обновление уже идёт, пришлю результат.", parse_mode=None)
+            return
+        s.db.audit(f"tg:{m.from_user.id}", "update", Permission.ADMIN, None, "requested")
+        await m.answer(cur + "🔄 Проверяю обновления на GitHub. Если есть — соберу новую версию и перезапущусь "
+                       "(2–5 минут), прерванные задачи продолжатся сами. Если новая версия не запустится, "
+                       "верну старую. Пришлю результат.", parse_mode=None)
 
     @r.message(Command("answer"))
     async def answer_cmd(m: Message, command: CommandObject):
