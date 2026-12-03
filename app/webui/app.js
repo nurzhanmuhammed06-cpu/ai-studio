@@ -1,0 +1,474 @@
+"use strict";
+// Bruce web app: chat, tasks, live monitoring of machines and models, settings. No build step, no libraries.
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const S = { view: "chat", conv: null, convs: [], commands: [], lastEvent: 0, lastCall: 0, tasks: {}, attached: [],
+  taskFilter: "active", callsModel: null, palIdx: 0, busy: false, feedTimer: null, online: false, settings: null };
+
+const KIND = { chat: "Чат", plan: "План", step: "Шаг", synthesize: "Итог", deep: "Большой проект", project: "Проект",
+  project_edit: "Правка проекта", code: "Код", web: "Браузер", video: "Ролик", edit: "Монтаж", unity: "Unity",
+  blender: "Blender", image: "GIMP", gen: "Картинка", music: "Музыка", desktop: "Экран", remote: "PowerShell",
+  trailer: "Трейлер", upgrade: "Самоулучшение", milestone: "Этап" };
+const STATUS = { pending: "в очереди", running: "работает", waiting: "ждёт вас", paused: "пауза", completed: "готово",
+  failed: "ошибка", cancelled: "отменено", deferred: "отложено" };
+const ACTIVE = ["pending", "running", "waiting", "paused"];
+
+// ---------- api ----------
+async function api(path, opts = {}) {
+  const o = { method: opts.method || "GET", headers: {}, credentials: "same-origin" };
+  if (opts.body !== undefined) {
+    if (opts.body instanceof FormData) o.body = opts.body;
+    else { o.body = JSON.stringify(opts.body); o.headers["Content-Type"] = "application/json"; }
+  }
+  if (o.method !== "GET") o.headers["X-Bruce"] = "1";
+  const r = await fetch(path, o);
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("login"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.remove("hidden"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.add("hidden"), 3000); }
+const fileUrl = (p, dl) => "/api/file?path=" + encodeURIComponent(p) + (dl ? "&dl=1" : "");
+const ago = (t) => { if (!t) return "—"; const s = Date.now() / 1000 - t; if (s < 60) return "только что"; if (s < 3600) return Math.floor(s / 60) + " мин назад"; if (s < 86400) return Math.floor(s / 3600) + " ч назад"; return new Date(t * 1000).toLocaleDateString("ru"); };
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+const ms = (v) => v >= 1000 ? (v / 1000).toFixed(1) + " с" : (v || 0) + " мс";
+const base = (p) => String(p).split(/[\\/]/).pop();
+
+// ---------- markdown (safe: everything is escaped first) ----------
+function md(src) {
+  const blocks = [];
+  let s = String(src || "").replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => { blocks.push(code.replace(/\n$/, "")); return `\u0000${blocks.length - 1}\u0000`; });
+  s = esc(s);
+  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:]|$)/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s>])(https?:\/\/[^\s<]+[^\s<.,!?)])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  const out = []; let list = null;
+  for (const line of s.split("\n")) {
+    const h = line.match(/^(#{1,4})\s+(.*)/), ul = line.match(/^\s*[-•*]\s+(.*)/), ol = line.match(/^\s*\d+[.)]\s+(.*)/);
+    if ((ul || ol) && !line.includes("\u0000")) {
+      const tag = ul ? "ul" : "ol";
+      if (list !== tag) { if (list) out.push(`</${list}>`); out.push(`<${tag}>`); list = tag; }
+      out.push(`<li>${(ul || ol)[1]}</li>`); continue;
+    }
+    if (list) { out.push(`</${list}>`); list = null; }
+    if (h) out.push(`<h${Math.min(4, h[1].length + 2)}>${h[2]}</h${Math.min(4, h[1].length + 2)}>`);
+    else if (line.trim() === "") out.push("");
+    else if (/^\u0000\d+\u0000$/.test(line.trim())) out.push(line.trim());
+    else out.push(line + "<br>");
+  }
+  if (list) out.push(`</${list}>`);
+  let html = out.join("\n").replace(/(<br>\n?)+$/, "").replace(/\n{2,}/g, "</p><p>");
+  html = ("<p>" + html + "</p>").replace(/<p>\s*<\/p>/g, "");
+  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => `</p><pre><button class="copy">копировать</button><code>${esc(blocks[+i])}</code></pre><p>`).replace(/<p>\s*<\/p>/g, "");
+}
+document.addEventListener("click", (e) => {
+  if (e.target.classList.contains("copy")) {
+    navigator.clipboard?.writeText(e.target.nextElementSibling.textContent).then(() => { e.target.textContent = "скопировано"; setTimeout(() => (e.target.textContent = "копировать"), 1500); });
+  }
+});
+
+// ---------- auth ----------
+function showLogin() { $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); stopFeed(); setTimeout(() => $("#password").focus(), 50); }
+$("#loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault(); $("#loginErr").textContent = "";
+  try { await api("/api/login", { method: "POST", body: { password: $("#password").value } }); $("#password").value = ""; boot(); }
+  catch (err) { $("#loginErr").textContent = err.message; }
+});
+
+async function boot() {
+  try { const me = await api("/api/me"); S.commands = me.commands; } catch { return; }
+  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
+  buildChips();
+  await loadConvs();
+  const saved = +(localStorageGet("bruce.conv") || 0);
+  if (saved && S.convs.some((c) => c.id === saved)) openConv(saved); else if (S.convs[0]) openConv(S.convs[0].id); else renderEmpty();
+  go(localStorageGet("bruce.view") || "chat");
+  startFeed();
+}
+function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
+
+// ---------- navigation ----------
+const TITLES = { chat: "Чат", tasks: "Задачи", monitor: "Монитор", models: "Модели", settings: "Настройки" };
+function go(view) {
+  S.view = view; localStorageSet("bruce.view", view);
+  $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
+  $$("[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+  $("#title").textContent = view === "chat" ? (S.convs.find((c) => c.id === S.conv)?.title || "Чат") : TITLES[view];
+  closeMenu(); refreshView();
+}
+$$("[data-view]").forEach((a) => a.addEventListener("click", () => go(a.dataset.view)));
+$("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("open"); });
+$("#scrim").addEventListener("click", closeMenu);
+function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
+function refreshView() {
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, monitor: loadMonitor, models: loadModels, settings: loadSettings })[S.view]?.();
+}
+
+// ---------- conversations ----------
+async function loadConvs() {
+  S.convs = await api("/api/convs");
+  $("#convs").innerHTML = S.convs.map((c) => `<div class="conv ${c.id === S.conv ? "active" : ""}" data-id="${c.id}"><span class="t">${esc(c.title)}</span><button class="x" data-del="${c.id}" title="Удалить">✕</button></div>`).join("") || '<div class="muted small" style="padding:8px">Пока нет чатов</div>';
+}
+$("#convs").addEventListener("click", async (e) => {
+  const del = e.target.dataset.del;
+  if (del) { e.stopPropagation(); if (!confirm("Удалить этот чат? Задачи останутся.")) return; await api("/api/convs/" + del, { method: "DELETE" }); if (+del === S.conv) S.conv = null; await loadConvs(); S.conv ? openConv(S.conv) : (S.convs[0] ? openConv(S.convs[0].id) : renderEmpty()); return; }
+  const c = e.target.closest(".conv"); if (c) { openConv(+c.dataset.id); go("chat"); }
+});
+$("#newChat").addEventListener("click", () => { S.conv = null; localStorageSet("bruce.conv", ""); renderEmpty(); loadConvs(); go("chat"); $("#input").focus(); });
+function openConv(id) { S.conv = id; localStorageSet("bruce.conv", id); $$(".conv").forEach((c) => c.classList.toggle("active", +c.dataset.id === id)); loadMessages(true); if (S.view === "chat") $("#title").textContent = S.convs.find((c) => c.id === id)?.title || "Чат"; }
+
+const SUGGEST = [
+  ["Сделай игру", "/deep сделай 2D-платформер в браузере: персонаж, монеты, 3 уровня"],
+  ["Ответь как ChatGPT", "Объясни простыми словами, как работают нейросети"],
+  ["Смонтируй ролик", "/edit сделай динамичный ролик для TikTok из загруженных видео, субтитры и музыка"],
+  ["Работа в браузере", "/web найди 3 свежие новости про ИИ и кратко перескажи"],
+  ["Картинка", "/gen уютная кофейня в дождливом Токио, неон, вечер"],
+  ["Экран ноутбука", "/pc на ноутбуке открой блокнот и напиши привет"],
+];
+function renderEmpty() {
+  $("#messages").innerHTML = `<div class="empty-chat"><img src="/static/icon.svg" alt=""><h2>Чем займёмся?</h2><p class="muted">Пишите как в ChatGPT или Claude. Bruce сам поймёт, ответить словами или запустить работу: игру, сайт, ролик, монтаж, задачу на компьютере.</p><div class="suggest">${SUGGEST.map(([t, q]) => `<button data-q="${esc(q)}"><b>${esc(t)}</b><span>${esc(q)}</span></button>`).join("")}</div></div>`;
+}
+$("#messages").addEventListener("click", (e) => { const b = e.target.closest("[data-q]"); if (b) { $("#input").value = b.dataset.q; autosize(); $("#input").focus(); } });
+
+// ---------- chat ----------
+let msgReq = 0;
+async function loadMessages(scroll) {
+  if (!S.conv) return renderEmpty();
+  const my = ++msgReq;
+  const data = await api(`/api/convs/${S.conv}/messages`);
+  if (my !== msgReq) return;
+  Object.assign(S.tasks, data.tasks);
+  S.convLive = Object.values(data.tasks).some((t) => ACTIVE.includes(t.status));
+  const box = $("#messages");
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  if (!data.messages.length) return renderEmpty();
+  box.innerHTML = data.messages.map(renderMsg).join("");
+  if (scroll || nearBottom) box.scrollTop = box.scrollHeight;
+}
+function renderMsg(m) {
+  const files = m.files?.length ? `<div class="files">${m.files.map((f) => `<a class="file-chip" href="${fileUrl(f)}" target="_blank">📎 ${esc(base(f))}</a>`).join("")}</div>` : "";
+  if (m.role === "user") return `<div class="msg user">${esc(m.text)}${files}</div>`;
+  const t = m.task_id ? S.tasks[m.task_id] : null;
+  let body = m.text ? `<div class="md">${md(m.text)}</div>` : "";
+  if (t && t.kind === "chat") {   // a chat answer: the task's result is the message itself
+    body = t.status === "completed" ? `<div class="md">${md(String(t.result || "").replace(/\n+— [^\n]+$/, ""))}</div>`
+      : ["failed", "cancelled"].includes(t.status) ? `<div class="md" style="color:var(--bad)">${esc(t.error || STATUS[t.status])}</div>`
+        : `<div class="typing"><i></i><i></i><i></i></div>${t.deferred_reason ? `<div class="muted small">${esc(t.deferred_reason)}</div>` : ""}`;
+    return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">Bruce${t.model ? " · " + esc(t.model) : ""}</div>${body}${askBox(t)}</div>`;
+  }
+  return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">Bruce</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
+}
+function pill(st) { return `<span class="pill ${st}">${STATUS[st] || st}</span>`; }
+function taskCard(t) {
+  const live = ACTIVE.includes(t.status);
+  const res = t.status === "completed" && t.result ? `<div class="result md">${md(t.result.length > 3000 ? t.result.slice(0, 3000) + "\n…" : t.result)}</div>`
+    : t.status === "failed" ? `<div class="result" style="color:var(--bad)">${esc(t.error || "")}</div>` : "";
+  return `<div class="tcard" data-task="${t.id}"><div class="head"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="goal">${esc(t.goal || "")}</span>${pill(t.status)}</div>
+    ${t.deferred_reason && live ? `<div class="muted small" style="margin-top:6px">⏳ ${esc(t.deferred_reason)}</div>` : ""}
+    ${askBox(t)}${res}${mediaBox(t.media)}
+    ${live ? '<div class="progress-bar"><i></i></div>' : ""}
+    <div style="margin-top:8px;display:flex;gap:8px"><a data-open-task="${t.id}">Подробнее и ход работы</a>${live ? `<a data-cancel="${t.id}" style="color:var(--bad);margin-left:auto">Отменить</a>` : ""}</div></div>`;
+}
+function askBox(t) {
+  if (t.approval) return `<div class="ask">🔐 ${esc(t.approval.question)}<div class="row"><button class="btn small primary" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="1">Да</button><button class="btn small" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="0">Нет</button></div></div>`;
+  if (t.input_request) return `<div class="ask">✍️ ${esc(t.input_request.question)}<form class="row" data-answer="${t.id}"><input placeholder="Ваш ответ"><button class="btn small primary">Отправить</button></form></div>`;
+  return "";
+}
+function mediaBox(media) {
+  if (!media?.length) return "";
+  return `<div class="media">${media.map((p) => {
+    const ext = p.split(".").pop().toLowerCase(), u = fileUrl(p);
+    if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) return `<a href="${u}" target="_blank"><img src="${u}" loading="lazy" alt=""></a>`;
+    if (["mp4", "webm", "mov"].includes(ext)) return `<video src="${u}" controls preload="metadata" playsinline></video>`;
+    if (["mp3", "wav", "ogg", "m4a"].includes(ext)) return `<audio src="${u}" controls preload="none"></audio>`;
+    return `<a class="file-chip" href="${fileUrl(p, 1)}">⬇️ ${esc(base(p))}</a>`;
+  }).join("")}</div>`;
+}
+document.addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-approve]");
+  if (a) { a.disabled = true; try { await api(`/api/tasks/${a.dataset.approve}/approve`, { method: "POST", body: { key: a.dataset.key, yes: a.dataset.yes === "1" } }); toast(a.dataset.yes === "1" ? "Разрешено" : "Отказано"); } catch (err) { toast(err.message); } refreshView(); return; }
+  const c = e.target.closest("[data-cancel]");
+  if (c) { if (!confirm(`Отменить задачу #${c.dataset.cancel}?`)) return; await api(`/api/tasks/${c.dataset.cancel}/cancel`, { method: "POST" }); toast("Отменено"); refreshView(); return; }
+  const o = e.target.closest("[data-open-task]");
+  if (o) { openTask(+o.dataset.openTask); return; }
+  const call = e.target.closest("[data-call]");
+  if (call) { openCall(+call.dataset.call); return; }
+  const img = e.target.closest("img[data-zoom]");
+  if (img) { modal(`<img src="${img.src}" style="width:100%;border-radius:12px">`); }
+});
+document.addEventListener("submit", async (e) => {
+  const f = e.target.closest("[data-answer]"); if (!f) return;
+  e.preventDefault(); const v = $("input", f).value.trim(); if (!v) return;
+  await api(`/api/tasks/${f.dataset.answer}/answer`, { method: "POST", body: { text: v } }); toast("Передал задаче"); refreshView();
+});
+
+// composer
+const input = $("#input");
+function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px"; palette(); }
+input.addEventListener("input", autosize);
+input.addEventListener("keydown", (e) => {
+  const pal = $("#palette");
+  if (!pal.classList.contains("hidden")) {
+    const items = $$("div", pal);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); S.palIdx = (S.palIdx + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; items.forEach((d, i) => d.classList.toggle("sel", i === S.palIdx)); return; }
+    if ((e.key === "Enter" || e.key === "Tab") && items[S.palIdx]) { e.preventDefault(); pickCommand(items[S.palIdx].dataset.cmd); return; }
+    if (e.key === "Escape") { pal.classList.add("hidden"); return; }
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && window.matchMedia("(min-width: 861px)").matches) { e.preventDefault(); send(); }
+});
+function palette() {
+  const v = input.value, pal = $("#palette");
+  const m = v.match(/^\/(\S*)$/);
+  if (!m) { pal.classList.add("hidden"); return; }
+  const items = S.commands.filter(([c, d]) => c.startsWith(m[1].toLowerCase()) || d.toLowerCase().includes(m[1].toLowerCase()));
+  if (!items.length) { pal.classList.add("hidden"); return; }
+  S.palIdx = 0;
+  pal.innerHTML = items.map(([c, d], i) => `<div data-cmd="${c}" class="${i ? "" : "sel"}"><b>/${c}</b><span>${esc(d)}</span></div>`).join("");
+  pal.classList.remove("hidden");
+}
+$("#palette").addEventListener("click", (e) => { const d = e.target.closest("[data-cmd]"); if (d) pickCommand(d.dataset.cmd); });
+function pickCommand(c) { input.value = "/" + c + " "; $("#palette").classList.add("hidden"); input.focus(); autosize(); }
+const MODES = [["💬 Чат", ""], ["🧭 Большой проект", "/deep "], ["💻 Код", "/code "], ["🌐 Браузер", "/web "], ["🎬 Монтаж", "/edit "], ["🎨 Картинка", "/gen "], ["🎮 Unity", "/unity "], ["🖥 Экран", "/pc "], ["🧬 Самоулучшение", "/upgrade now "]];
+function buildChips() {
+  $("#modeChips").innerHTML = MODES.map(([l, p]) => `<button data-prefix="${p}">${l}</button>`).join("");
+  $("#modeChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-prefix]"); if (!b) return;
+    const text = input.value.replace(/^\/\S+\s*/, "");
+    input.value = b.dataset.prefix + text; input.focus(); autosize();
+    $$("#modeChips button").forEach((x) => x.classList.toggle("on", x === b && b.dataset.prefix));
+  });
+}
+$("#composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+$("#fileInput").addEventListener("change", async (e) => {
+  const files = [...e.target.files]; e.target.value = ""; if (!files.length) return;
+  if (!S.conv) await ensureConv("Файлы");
+  const fd = new FormData(); fd.append("conv", S.conv); files.forEach((f) => fd.append("file", f, f.name));
+  toast("Загружаю " + files.length + " файл(ов)…");
+  try { const r = await api("/api/upload", { method: "POST", body: fd }); S.attached.push(...r.files); renderAttached(); toast("Загружено"); }
+  catch (err) { toast("Не загрузилось: " + err.message); }
+});
+function renderAttached() { $("#attached").innerHTML = S.attached.map((f, i) => `<span class="file-chip">📎 ${esc(base(f))} <a data-unattach="${i}">✕</a></span>`).join(""); }
+$("#attached").addEventListener("click", (e) => { const i = e.target.dataset.unattach; if (i !== undefined) { S.attached.splice(+i, 1); renderAttached(); } });
+async function ensureConv(title) { const r = await api("/api/convs", { method: "POST", body: { title } }); S.conv = r.id; localStorageSet("bruce.conv", r.id); await loadConvs(); }
+async function send() {
+  const text = input.value.trim(); if ((!text && !S.attached.length) || S.busy) return;
+  S.busy = true; $("#sendBtn").disabled = true;
+  try {
+    if (!S.conv) await ensureConv("Новый чат");
+    const box = $("#messages"); if ($(".empty-chat", box)) box.innerHTML = "";
+    box.insertAdjacentHTML("beforeend", `<div class="msg user">${esc(text)}</div><div class="msg bruce"><div class="typing"><i></i><i></i><i></i></div></div>`);
+    box.scrollTop = box.scrollHeight;
+    input.value = ""; autosize();
+    await api(`/api/convs/${S.conv}/send`, { method: "POST", body: { text, files: S.attached } });
+    S.attached = []; renderAttached(); $$("#modeChips button").forEach((x) => x.classList.remove("on"));
+    await loadMessages(true); await loadConvs(); $("#title").textContent = S.convs.find((c) => c.id === S.conv)?.title || "Чат";
+  } catch (err) { toast(err.message); input.value = text; }
+  finally { S.busy = false; $("#sendBtn").disabled = false; }
+}
+
+// ---------- task detail ----------
+async function openTask(id) {
+  const t = await api("/api/tasks/" + id);
+  const ev = t.events.map((e) => `<div><span class="tm">${hhmm(e.at)}</span><span class="ev muted">${esc(e.event)}</span><span>${esc(e.detail || "")}</span></div>`).join("");
+  const kids = t.children.length ? `<h4>Подзадачи</h4><div class="list">${t.children.map((c) => `<div class="row-item" data-open-task="${c.id}"><div class="top"><span class="pill">#${c.id}</span><span class="g">${esc(c.goal)}</span>${pill(c.status)}</div></div>`).join("")}</div>` : "";
+  const calls = t.calls.length ? `<h4>Вызовы моделей</h4><div class="list">${t.calls.map(callRow).join("")}</div>` : "";
+  modal(`<h3>#${t.id} · ${esc(t.goal)}</h3><div>${pill(t.status)} <span class="pill">${KIND[t.kind] || t.kind}</span> <span class="pill">${t.priority_name}</span>${t.model ? ` <span class="pill">${esc(t.model)}</span>` : ""}</div>
+    ${askBox(t)}
+    <div class="kv"><span>Создана</span><span>${new Date(t.created_at * 1000).toLocaleString("ru")}</span><span>Обновлена</span><span>${ago(t.updated_at)}</span><span>Попыток</span><span>${t.attempts}</span>${t.parent_id ? `<span>Родитель</span><span><a data-open-task="${t.parent_id}">#${t.parent_id}</a></span>` : ""}</div>
+    <h4>Запрос</h4><pre class="block">${esc(t.request)}</pre>
+    ${t.result ? `<h4>Результат</h4><div class="md card">${md(t.result)}</div>` : ""}${t.error ? `<h4>Ошибка</h4><pre class="block" style="color:var(--bad)">${esc(t.error)}</pre>` : ""}
+    ${mediaBox(t.media)}
+    <h4>Ход работы</h4><div class="timeline">${ev || '<span class="muted">пусто</span>'}</div>${kids}${calls}
+    ${ACTIVE.includes(t.status) ? `<p><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}`);
+}
+function modal(html) { $("#modalBody").innerHTML = html; $("#modal").classList.remove("hidden"); }
+$("#modalClose").addEventListener("click", () => $("#modal").classList.add("hidden"));
+$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") $("#modal").classList.add("hidden"); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#modal").classList.add("hidden"); });
+
+// ---------- tasks view ----------
+$("#taskFilter").addEventListener("click", (e) => { const b = e.target.closest("[data-f]"); if (!b) return; S.taskFilter = b.dataset.f; $$("#taskFilter button").forEach((x) => x.classList.toggle("on", x === b)); loadTasks(); });
+async function loadTasks() {
+  const q = S.taskFilter === "active" ? "status=" + ACTIVE.join(",") : S.taskFilter === "failed" ? "status=failed" : "top=1";
+  const d = await api("/api/tasks?limit=120&" + q);
+  $("#taskCounts").textContent = Object.entries(d.counts).map(([k, v]) => `${STATUS[k] || k}: ${v}`).join(" · ");
+  $("#taskList").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="g">${esc(t.goal)}</span>${pill(t.status)}</div><div class="sub">${t.approval ? "🔐 " + esc(t.approval.question) : t.deferred_reason && ACTIVE.includes(t.status) ? "⏳ " + esc(t.deferred_reason) : esc((t.result || t.error || "").slice(0, 160))} · ${ago(t.updated_at)}${t.model ? " · " + esc(t.model) : ""}</div></div>`).join("") || '<div class="muted">Здесь пусто.</div>';
+}
+
+// ---------- monitor ----------
+async function loadMonitor() {
+  const [sys, w] = await Promise.all([api("/api/system"), api("/api/workers")]);
+  const h = sys.health, memUsed = h.mem_total_gb ? 100 - (100 * h.mem_available_gb) / h.mem_total_gb : 0;
+  const stat = (v, l, pct) => `<div class="stat"><div class="v">${v}</div><div class="l">${l}</div>${pct !== undefined ? `<div class="meter"><i style="width:${Math.min(100, pct)}%"></i></div>` : ""}</div>`;
+  $("#stats").innerHTML = [
+    stat(h.running_now?.length ?? 0, "задач работает сейчас"), stat((h.tasks.pending || 0) + (h.tasks.waiting || 0), "в очереди и ждут"),
+    stat(h.load_1m >= 0 ? h.load_1m : "—", "нагрузка CPU (1 мин)"), stat(memUsed.toFixed(0) + "%", `память (${h.mem_total_gb} ГБ)`, memUsed),
+    stat(h.disk_used_pct + "%", `диск, свободно ${h.disk_free_gb} ГБ`, h.disk_used_pct), stat(fmtUp(h.uptime_s), "работает без перезапуска"),
+    stat(h.mode === "FULL_AUTONOMY" ? "🟢" : "⏸", h.mode), stat(h.models_configured, "моделей подключено"),
+  ].join("");
+  $("#approvalsBox").innerHTML = sys.approvals.length ? `<h2>Ждут вашего решения</h2><div class="list">${sys.approvals.map((a) => `<div class="card"><b>#${a.task}</b> ${esc(a.question)}<div style="margin-top:8px;display:flex;gap:8px"><button class="btn small primary" data-approve="${a.task}" data-key="${esc(a.key)}" data-yes="1">Да</button><button class="btn small" data-approve="${a.task}" data-key="${esc(a.key)}" data-yes="0">Нет</button><a data-open-task="${a.task}" style="margin-left:auto">задача</a></div></div>`).join("")}</div>` : "";
+  const vm = w.vm ? `<div class="machine"><div class="h"><span class="dot ${w.vm.power === "running" ? "on" : w.vm.power === "deallocated" ? "" : "warn"}"></span>Azure VM<span class="pill" style="margin-left:auto">${esc(w.vm.power)}</span></div>
+      <div class="muted small">${w.vm.billing ? "💸 сейчас тратит кредиты" : "выключена, кредиты не тратит"}${w.vm.error ? " · " + esc(w.vm.error) : ""}</div>
+      <div style="display:flex;gap:8px"><button class="btn small" data-vm="start">Включить</button><button class="btn small" data-vm="stop">Выключить</button></div></div>` : "";
+  const active = {}; w.jobs.filter((j) => j.status === "leased").forEach((j) => (active[j.worker] = j));
+  $("#machines").innerHTML = vm + w.workers.map((x) => {
+    const j = active[x.name], info = x.info || {};
+    return `<div class="machine"><div class="h"><span class="dot ${x.online ? (info.paused ? "warn" : "on") : ""}"></span>${esc(x.name)}${x.personal ? ' <span class="pill">ваш ноутбук</span>' : ""}<span class="muted small" style="margin-left:auto">${x.online ? "онлайн" : "был " + ago(x.last_seen)}</span></div>
+      ${info.paused ? '<div class="small" style="color:var(--warn)">⏸ на паузе (от батареи)</div>' : ""}
+      ${x.personal ? `<div class="small muted">Доступ: ${{ on: "без вопросов", ask: "спрашивать", off: "запрещён" }[x.policy] || x.policy}</div>` : ""}
+      <div class="caps">${(x.capabilities || []).map((c) => `<span class="pill">${esc(c)}</span>`).join("")}</div>
+      ${j ? `<div class="small"><b>Задание ${j.id}</b> (${esc(j.capability)}, задача <a data-open-task="${j.task_id}">#${j.task_id}</a>): ${esc(j.progress || "работает…")}</div>` : '<div class="small muted">свободен</div>'}
+      ${x.shot ? `<img data-zoom src="${fileUrl(x.shot)}&t=${Math.floor(x.shot_at)}" alt="экран" loading="lazy"><div class="muted small">экран ${ago(x.shot_at)}</div>` : ""}</div>`;
+  }).join("") || '<div class="muted">Рабочих машин пока нет (Azure VM, ноутбук).</div>';
+  $("#jobs").innerHTML = "<tr><th>ID</th><th>Машина</th><th>Что</th><th>Задача</th><th>Статус</th><th>Прогресс</th><th>Когда</th></tr>" + w.jobs.map((j) => `<tr><td>${j.id}</td><td>${esc(j.worker || "—")}</td><td>${esc(j.capability)}</td><td><a data-open-task="${j.task_id}">#${j.task_id}</a></td><td>${pill({ queued: "pending", leased: "running", done: "completed" }[j.status] || j.status)}</td><td>${esc((j.error || j.progress || "").slice(0, 80))}</td><td>${ago(j.updated_at)}</td></tr>`).join("");
+  const up = sys.upgrade;
+  $("#upgradeBox").innerHTML = `<div>${esc(up.agent_line)}</div>${up.canary ? `<div class="small">🐤 на проверке: ${esc(up.canary.title)}</div>` : ""}
+    <div class="timeline">${up.journal.map((e) => `<div><span class="tm">${new Date(e.at * 1000).toLocaleDateString("ru")}</span><span class="ev">#${e.task} ${esc(e.status)}</span><span>${esc(e.title)} <span class="muted">${esc((e.detail || "").slice(0, 160))}</span></span></div>`).join("") || '<span class="muted">циклов пока не было</span>'}</div>
+    ${up.ideas.length ? `<div class="small muted">Идеи: ${up.ideas.map((i) => esc(i.text)).join(" · ")}</div>` : ""}`;
+  if (!$("#feed").children.length) { S.lastEvent = 0; S.lastCall = 0; await pollFeed(true); }
+}
+function fmtUp(s) { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d} д ${h} ч` : h ? `${h} ч ${m} м` : `${m} мин`; }
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-vm]"); if (!b) return;
+  if (b.dataset.vm === "stop" && !confirm("Выключить Azure VM? Задачи на ней прервутся.")) return;
+  try { await api("/api/vm/" + b.dataset.vm, { method: "POST" }); toast("Команда отправлена, займёт 1–3 минуты"); } catch (err) { toast(err.message); }
+});
+
+// ---------- models ----------
+async function loadModels() {
+  const d = await api("/api/models");
+  const st = d.settings, c = st.claude;
+  const ag = (n, on, s) => `<div class="agent"><span class="dot ${on ? "on" : ""}"></span><div><div class="n">${n}</div><div class="s">${s}</div></div></div>`;
+  $("#agentsBox").innerHTML = `<h3 style="margin:0 0 10px">Сильные агенты (ваши подписки)</h3><div class="agents">
+    ${ag("Claude Code", c.available && c.mode !== "OFF" && !c.resting_until, esc(c.status))}
+    ${ag("Antigravity (Google)", st.antigravity?.on, st.antigravity ? (st.antigravity.available ? (st.antigravity.on ? "включён" : "выключен") : "не установлен") : "нет")}
+    ${ag("ChatGPT / Codex", st.codex?.on, st.codex ? (st.codex.available ? (st.codex.on ? "включён" : "выключен") : "не установлен") : "нет")}
+    ${ag("Самоулучшение пишет", true, esc({ "claude-code": "Claude Code", antigravity: "Antigravity", codex: "ChatGPT/Codex", free: "бесплатные модели" }[st.upgrade.writer] || st.upgrade.writer))}</div>
+    ${d.agents.length ? `<div class="small muted" style="margin-top:10px">За сутки: ${d.agents.map((a) => `${esc(a.model)} — ${a.stats.calls} выз.`).join(" · ")}</div>` : ""}`;
+  $("#modelsInfo").textContent = `Режим: ${d.mode} · ${d.intelligence} · моделей: ${d.models.length}`;
+  const stateRu = { paused: "пауза", ok: "в порядке", untested: "ещё не вызывалась", rate_limit: "лимит", error: "ошибка" };
+  $("#modelCards").innerHTML = d.models.sort((a, b) => b.stats.calls - a.stats.calls || b.quality - a.quality).map((m) => {
+    const hs = m.health.state || "untested", dot = hs === "paused" ? "warn" : m.health.kind && m.health.kind !== "ok" ? "bad" : m.stats.calls ? "on" : "";
+    return `<div class="mcard" data-model="${esc(m.id)}"><div class="h"><span class="dot ${dot}"></span><span>${esc(m.id)}</span>${m.local ? '<span class="pill">локальная</span>' : ""}</div>
+      <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="качество ${m.quality}"><i style="width:${m.quality * 10}%"></i></div>
+      <div class="nums"><div><b>${m.stats.calls}</b>вызовов</div><div><b>${m.stats.failed}</b>ошибок</div><div><b>${ms(m.stats.avg_ms)}</b>в среднем</div></div>
+      <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · ⚠ учится на данных" : ""}</div>
+      ${m.health.last_error ? `<div class="small" style="color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.health.last_error)}</div>` : ""}</div>`;
+  }).join("");
+  await loadCalls(true);
+}
+$("#modelCards").addEventListener("click", (e) => { const m = e.target.closest("[data-model]"); if (m) { S.callsModel = S.callsModel === m.dataset.model ? null : m.dataset.model; loadCalls(true); $("#callsTitle").scrollIntoView({ behavior: "smooth" }); } });
+$("#agentsBox").addEventListener("click", () => {});
+let callsBefore = null;
+async function loadCalls(reset) {
+  if (reset) callsBefore = null;
+  const q = new URLSearchParams({ limit: 40 }); if (S.callsModel) q.set("model", S.callsModel); if (callsBefore) q.set("before", callsBefore);
+  const rows = await api("/api/calls?" + q);
+  $("#callsTitle").innerHTML = S.callsModel ? `Вызовы ${esc(S.callsModel)} <a class="small" id="clearModel">показать все</a>` : "Последние вызовы моделей";
+  $("#clearModel")?.addEventListener("click", () => { S.callsModel = null; loadCalls(true); });
+  const html = rows.map(callRow).join("");
+  if (reset) $("#callList").innerHTML = html || '<div class="muted">Вызовов ещё не было.</div>'; else $("#callList").insertAdjacentHTML("beforeend", html);
+  if (rows.length) callsBefore = rows[rows.length - 1].id;
+  $("#moreCalls").classList.toggle("hidden", rows.length < 40);
+}
+$("#moreCalls").addEventListener("click", () => loadCalls(false));
+function callRow(c) {
+  return `<div class="row-item" data-call="${c.id}"><div class="top"><span class="dot ${c.ok ? "on" : "bad"}"></span><span class="g">${esc(c.model)}</span>${c.source === "agent" ? '<span class="pill">агент</span>' : ""}${c.task_id ? `<span class="pill">#${c.task_id} ${KIND[c.kind] || c.kind || ""}</span>` : ""}<span class="muted small">${ms(c.latency_ms)} · ${hhmm(c.at)}</span></div>
+    <div class="sub">${c.ok ? "→ " + esc((c.output || "").replace(/\s+/g, " ").slice(0, 200)) : "✗ " + esc(c.error || "")}</div></div>`;
+}
+async function openCall(id) {
+  const c = await api("/api/calls/" + id);
+  modal(`<h3>${esc(c.model)} ${c.ok ? "" : '<span class="pill failed">ошибка</span>'}</h3>
+    <div class="kv"><span>Когда</span><span>${new Date(c.at * 1000).toLocaleString("ru")}</span><span>Время ответа</span><span>${ms(c.latency_ms)}</span>${c.task_id ? `<span>Задача</span><span><a data-open-task="${c.task_id}">#${c.task_id}</a> ${KIND[c.kind] || c.kind || ""}</span>` : ""}${c.competency ? `<span>Навык</span><span>${esc(c.competency)}</span>` : ""}<span>Тип</span><span>${c.source === "agent" ? "агент (CLI, правит файлы)" : "модель"}</span></div>
+    <h4>Что получила</h4><pre class="block">${esc(c.prompt)}</pre>
+    <h4>${c.ok ? "Что ответила" : "Ошибка"}</h4><pre class="block">${esc(c.ok ? c.output : c.error)}</pre>`);
+}
+
+// ---------- settings ----------
+async function loadSettings() { S.settings = await api("/api/settings"); renderSettings(); }
+function sw(key, on, disabled) { return `<label class="switch"><input type="checkbox" data-set="${key}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><span></span></label>`; }
+function sel(key, val, opts) { return `<select data-set="${key}">${opts.map(([v, l]) => `<option value="${v}" ${v === val ? "selected" : ""}>${l}</option>`).join("")}</select>`; }
+function renderSettings() {
+  const s = S.settings, c = s.claude, up = s.upgrade;
+  const row = (l, sub, ctl) => `<div class="set"><div class="lbl">${l}<small>${sub}</small></div>${ctl}</div>`;
+  const theme = document.documentElement.dataset.theme || "auto";
+  $("#settingsBox").innerHTML = `
+  <div class="set-group"><h3>Сильные ИИ (ваши подписки)</h3>
+    ${row("Claude Code", esc(c.status) + (c.available ? "" : " · установите на сервере (INSTALL_CLAUDE=1)"), sel("claude_mode", c.mode, [["OFF", "Выключен — лимиты не тратятся"], ["RESERVE", "Резерв: срочное и одобренное"], ["BALANCED", "Сбалансированно"], ["UNRESTRICTED", "Для любых задач"]]))}
+    ${row("Antigravity (Google)", "сильнейший после Claude: берёт его задачи, когда Claude выключен", sw("agy_on", s.antigravity?.on, !s.antigravity?.available))}
+    ${row("ChatGPT / Codex", "агент и «мозг» через вашу подписку", sw("gpt_on", s.codex?.on, !s.codex?.available))}
+    ${row("Мозг — ChatGPT", "понимание запросов, ответы и планы через ChatGPT (иначе бесплатные модели)", sw("brain_gpt", s.brain_gpt))}
+    ${row("Antigravity для тяжёлых задач", "дизайн-документы, код игр, большие планы", sw("agy_brain", s.agy_brain))}
+  </div>
+  <div class="set-group"><h3>Самоулучшение (upgrade control)</h3>
+    ${row("Включено", up.watchdog ? "сам улучшает свой код, проверяет тестами, откатывает при ухудшении" : "⚠ сторож на сервере не установлен: sudo bash scripts/install_updater.sh", sw("upgrade_enabled", up.enabled))}
+    ${row("Кто пишет код", "сейчас: " + esc({ "claude-code": "Claude Code", antigravity: "Antigravity", codex: "ChatGPT/Codex", free: "бесплатные модели" }[up.writer] || up.writer), sel("upgrade_agent", up.agent, [["auto", "Авто (Claude → Antigravity → ChatGPT → бесплатные)"], ["claude-code", "Claude Code"], ["antigravity", "Antigravity"], ["codex", "ChatGPT/Codex"], ["free", "Только бесплатные"]]))}
+    ${row("Как часто", "цикл раз в N часов, когда нет ваших задач", sel("upgrade_every_h", String(up.every_h), [["6", "6 ч"], ["12", "12 ч"], ["24", "24 ч"], ["48", "48 ч"]].map(([v, l]) => [v, l])))}
+  </div>
+  ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли Bruce брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}
+  <div class="set-group"><h3>Система</h3>
+    ${row("Брать новые задачи", s.mode === "FULL_AUTONOMY" ? "работает" : "пауза: " + esc(s.mode), sw("mode", s.mode === "FULL_AUTONOMY"))}
+    ${row("Обновить Bruce с GitHub", "соберёт новую версию и перезапустится (2–5 мин)", '<button class="btn small" id="doUpdate">Обновить</button>')}
+    ${row("Тема", "светлая, тёмная или как в системе", `<select id="themeSel">${[["auto", "Как в системе"], ["dark", "Тёмная"], ["light", "Светлая"]].map(([v, l]) => `<option value="${v}" ${v === theme ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
+    ${row("Выйти", "на этом устройстве", '<button class="btn small danger" id="logout">Выйти</button>')}
+  </div>`;
+}
+$("#settingsBox").addEventListener("change", async (e) => {
+  const el = e.target;
+  if (el.id === "themeSel") { setTheme(el.value); return; }
+  const key = el.dataset.set; if (!key) return;
+  let value = el.type === "checkbox" ? el.checked : el.value;
+  if (key === "mode") value = el.checked ? "FULL_AUTONOMY" : "MAINTENANCE";
+  if (key === "upgrade_every_h") value = +value;
+  try { S.settings = await api("/api/settings", { method: "POST", body: { key, value } }); renderSettings(); toast("Сохранено"); }
+  catch (err) { toast(err.message); loadSettings(); }
+});
+$("#settingsBox").addEventListener("click", async (e) => {
+  if (e.target.id === "logout") { await api("/api/logout", { method: "POST" }); showLogin(); }
+  if (e.target.id === "doUpdate") {
+    if (!confirm("Обновить Bruce сейчас? Он перезапустится на пару минут.")) return;
+    if (!S.conv) await ensureConv("Система");
+    await api(`/api/convs/${S.conv}/send`, { method: "POST", body: { text: "/update" } }); toast("Обновление запущено, результат придёт в Telegram");
+  }
+});
+function setTheme(t) { if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; localStorageSet("bruce.theme", t); }
+setTheme(localStorageGet("bruce.theme") || "auto");
+
+// ---------- live feed (polling) ----------
+const EV_RU = { created: "создана", running: "начала работу", completed: "готово", failed: "ошибка", cancelled: "отменена", waiting: "ждёт вас", pending: "в очереди", handoff: "передача", progress: "ход работы", approval: "решение", deferred: "отложена", paused: "пауза" };
+function startFeed() { stopFeed(); pollFeed(true); S.feedTimer = setInterval(() => { if (!document.hidden) pollFeed(); }, 2500); }
+function stopFeed() { clearInterval(S.feedTimer); S.feedTimer = null; }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.feedTimer) pollFeed(); });
+let polling = false, lastRefresh = 0;
+async function pollFeed(first) {
+  if (polling) return; polling = true;
+  try {
+    const d = await api(`/api/feed?since=${S.lastEvent}&calls=${S.lastCall}`);
+    setOnline(true);
+    const newEv = d.events.filter((e) => e.id > S.lastEvent), newCalls = d.calls.filter((c) => c.id > S.lastCall);
+    S.lastEvent = Math.max(S.lastEvent, d.last_event); S.lastCall = Math.max(S.lastCall, d.last_call);
+    const feed = $("#feed"), cf = $("#callFeed");
+    for (const e of newEv) feed.insertAdjacentHTML("afterbegin", `<div class="fe ${first ? "" : "new"}" data-open-task="${e.task_id}"><span class="tm">${hhmm(e.at)}</span><div class="tx"><div>#${e.task_id} ${KIND[e.kind] || e.kind}: <b>${EV_RU[e.event] || esc(e.event)}</b></div><div class="d">${esc(e.detail || e.goal || "")}</div></div></div>`);
+    for (const c of newCalls) cf.insertAdjacentHTML("afterbegin", `<div class="fe ${first ? "" : "new"}" data-call="${c.id}"><span class="tm">${hhmm(c.at)}</span><div class="tx"><div><span class="dot ${c.ok ? "on" : "bad"}" style="display:inline-block"></span> <b>${esc(c.model)}</b> ${c.task_id ? "· #" + c.task_id : ""} · ${ms(c.latency_ms)}</div><div class="d">${esc((c.ok ? c.output : c.error) || "").replace(/\s+/g, " ").slice(0, 160)}</div></div></div>`);
+    while (feed.children.length > 150) feed.lastChild.remove();
+    while (cf.children.length > 150) cf.lastChild.remove();
+    const run = d.running?.length || 0, ap = d.approvals.length, act = (d.counts.pending || 0) + (d.counts.running || 0) + (d.counts.waiting || 0);
+    $("#statusPill").textContent = `${run ? "⚙️ работает " + run : "💤 ждёт задач"}${ap ? " · 🔐 " + ap : ""}${d.mode !== "FULL_AUTONOMY" ? " · ⏸ " + d.mode : ""}`;
+    $("#badgeApprovals").textContent = ap; $("#badgeApprovals").classList.toggle("hidden", !ap);
+    $("#badgeTasks").textContent = act; $("#badgeTasks").classList.toggle("hidden", !act);
+    if (!first && S.view === "chat" && S.convLive && !newEv.length) loadMessages();
+    if (!first && (newEv.length || (S.view === "models" && newCalls.length)) && Date.now() - lastRefresh > 1500) {
+      lastRefresh = Date.now();
+      if (S.view === "chat") { if (S.conv && (S.convLive || newEv.some((e) => e.chat_id === -9000000 - S.conv || S.tasks[e.task_id]))) loadMessages(); }
+      else if (S.view !== "settings") refreshView();
+    }
+  } catch (err) { if (err.message !== "login") setOnline(false); }
+  finally { polling = false; }
+}
+function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on); }
+
+boot();

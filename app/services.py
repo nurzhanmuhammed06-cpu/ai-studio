@@ -55,6 +55,8 @@ class Services:
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
                    models_file: str = "data/models.yaml") -> Services:
     db = db or Database(settings.db_path)
+    from . import monitor
+    monitor.SECRETS[:] = settings.secret_values()  # masked in the model call log the web app shows
     tasks = TaskEngine(db)
     security = SecurityManager(db, settings.owner_telegram_ids)
     router = router or ModelRouter(db, load_registry(models_file, settings),

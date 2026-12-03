@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     # Remote workers (worker/agent.py on the Windows VM): API over Tailscale, see docs/09-worker.md
     worker_token: str = ""      # empty = Worker API off
     worker_api_port: int = 8787
+    web_password: str = ""      # the web app (same port, over Tailscale); empty = web app off
 
     # Free GPU: a private Kaggle notebook joins Tailscale and runs the worker with --gpu (docs/10-gpu.md)
     kaggle_username: str = ""
@@ -99,7 +100,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

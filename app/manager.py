@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any
 
+from . import monitor
 from .awareness import STATE_RULES
 from .claude_reserve import ClaudeCodeReserve
 from .executor import Deferred, PermanentError
@@ -145,9 +147,24 @@ class AIManager:
         return SYSTEM_PROMPT + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
 
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
-                   sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
-                   timeout_s: float | None = None, allow_claude: bool = True,
-                   strong: bool = False, heavy: bool = False) -> tuple[str, str]:
+                   sensitive: bool, **kw: Any) -> tuple[str, str]:
+        """_ask_impl plus the monitoring log (app/monitor.py): who was asked what, what it answered, how long."""
+        started = time.monotonic()
+        try:
+            text, model = await self._ask_impl(task, messages, competency=competency, sensitive=sensitive, **kw)
+        except Exception as e:
+            monitor.record(getattr(self.router, "db", None), model="—", task=task, prompt=monitor.preview_messages(messages),
+                           latency_ms=int((time.monotonic() - started) * 1000), ok=False,
+                           error=f"{type(e).__name__}: {e}", competency=competency)
+            raise
+        monitor.record(getattr(self.router, "db", None), model=model, task=task, prompt=monitor.preview_messages(messages),
+                       output=text, latency_ms=int((time.monotonic() - started) * 1000), competency=competency)
+        return text, model
+
+    async def _ask_impl(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
+                        sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
+                        timeout_s: float | None = None, allow_claude: bool = True,
+                        strong: bool = False, heavy: bool = False) -> tuple[str, str]:
         """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
         switching to another model or retrying after a restart needs no conversation replay.
 
@@ -171,9 +188,9 @@ class AIManager:
         if strong and min_quality < STRONG_QUALITY:
             # thinking without ChatGPT: the strongest free model that is available now, else the usual pick
             try:
-                return await self._ask(task, messages, competency=competency, sensitive=sensitive,
-                                       max_tokens=max_tokens, min_quality=STRONG_QUALITY, timeout_s=timeout_s,
-                                       allow_claude=False)
+                return await self._ask_impl(task, messages, competency=competency, sensitive=sensitive,
+                                            max_tokens=max_tokens, min_quality=STRONG_QUALITY,
+                                            timeout_s=timeout_s, allow_claude=False)
             except (Deferred, PermanentError):
                 pass
         try:

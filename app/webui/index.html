@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Bruce</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <form class="login-card" id="loginForm">
+    <img src="/static/icon.svg" alt="" class="login-logo">
+    <h1>Bruce</h1>
+    <p class="muted">Ваша AI-студия</p>
+    <input type="password" id="password" placeholder="Пароль (WEB_PASSWORD)" autocomplete="current-password" required>
+    <button class="btn primary" type="submit">Войти</button>
+    <p class="err" id="loginErr"></p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><img src="/static/icon.svg" alt=""><span>Bruce</span><span class="live" id="liveDot" title="связь"></span></div>
+    <button class="btn primary wide" id="newChat">＋ Новый чат</button>
+    <nav class="nav" id="nav">
+      <a data-view="chat" class="active">💬<span>Чат</span></a>
+      <a data-view="tasks">📋<span>Задачи</span><b class="badge hidden" id="badgeTasks"></b></a>
+      <a data-view="monitor">🖥<span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
+      <a data-view="models">🧠<span>Модели</span></a>
+      <a data-view="settings">⚙️<span>Настройки</span></a>
+    </nav>
+    <div class="convs-title muted">Чаты</div>
+    <div class="convs" id="convs"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn" id="menuBtn" aria-label="Меню">☰</button>
+      <div class="title" id="title">Чат</div>
+      <div class="status-pill" id="statusPill"></div>
+    </header>
+
+    <section class="view" id="view-chat">
+      <div class="messages" id="messages"></div>
+      <div class="composer-wrap">
+        <div class="chips" id="modeChips"></div>
+        <div class="palette hidden" id="palette"></div>
+        <div class="attached" id="attached"></div>
+        <form class="composer" id="composer">
+          <label class="icon-btn" title="Прикрепить файлы">📎<input type="file" id="fileInput" multiple hidden></label>
+          <textarea id="input" rows="1" placeholder="Сообщение для Bruce · / — команды"></textarea>
+          <button class="send" id="sendBtn" type="submit" aria-label="Отправить">➤</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-tasks">
+      <div class="toolbar">
+        <div class="seg" id="taskFilter">
+          <button data-f="active" class="on">Активные</button><button data-f="all">Все</button><button data-f="failed">Ошибки</button>
+        </div>
+        <div class="counts muted" id="taskCounts"></div>
+      </div>
+      <div class="list" id="taskList"></div>
+    </section>
+
+    <section class="view hidden" id="view-monitor">
+      <div class="grid stats" id="stats"></div>
+      <div id="approvalsBox"></div>
+      <h2>Машины</h2>
+      <div class="grid machines" id="machines"></div>
+      <div class="two">
+        <div>
+          <h2>Что происходит <span class="muted small">живой поток</span></h2>
+          <div class="feed card" id="feed"></div>
+        </div>
+        <div>
+          <h2>Вызовы моделей <span class="muted small">кто что получил и ответил</span></h2>
+          <div class="feed card" id="callFeed"></div>
+        </div>
+      </div>
+      <h2>Задания рабочих</h2>
+      <div class="card table-wrap"><table class="table" id="jobs"></table></div>
+      <h2>Самоулучшение</h2>
+      <div class="card" id="upgradeBox"></div>
+    </section>
+
+    <section class="view hidden" id="view-models">
+      <div class="card" id="agentsBox"></div>
+      <div class="toolbar"><div class="muted" id="modelsInfo"></div></div>
+      <div class="grid models" id="modelCards"></div>
+      <h2 id="callsTitle">Последние вызовы</h2>
+      <div class="list" id="callList"></div>
+      <button class="btn wide" id="moreCalls">Ещё</button>
+    </section>
+
+    <section class="view hidden" id="view-settings">
+      <div class="settings" id="settingsBox"></div>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar">
+    <a data-view="chat" class="active"><i>💬</i>Чат</a>
+    <a data-view="tasks"><i>📋</i>Задачи</a>
+    <a data-view="monitor"><i>🖥</i>Монитор</a>
+    <a data-view="models"><i>🧠</i>Модели</a>
+    <a data-view="settings"><i>⚙️</i>Ещё</a>
+  </nav>
+</div>
+
+<div class="modal hidden" id="modal"><div class="modal-card"><button class="icon-btn close" id="modalClose">✕</button><div id="modalBody"></div></div></div>
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -949,6 +949,16 @@ async def send_approval(bot: Bot, chat_id: int, task_id: int, approval: dict[str
 
 
 async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
+    from . import web
+    if web.is_web_chat(task.get("chat_id")):
+        # a task from the web app: it shows progress and results itself; questions also come to Telegram,
+        # so an approval is not missed while the web app is closed
+        web.on_notify(s, task)
+        if (task.get("approval") or task.get("input_request")) and s.settings.owner_telegram_ids:
+            await notify_owner(bot, s, {**task, "chat_id": s.settings.owner_telegram_ids[0]})
+        elif not task.get("progress"):
+            remember_outcome(s, task["chat_id"], task)
+        return
     if (task.get("checkpoint") or {}).get("quiet") and task["status"] != "waiting":
         return  # a milestone sub-task: its parent reports progress
     if task.get("progress"):

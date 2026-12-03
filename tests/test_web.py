@@ -1,0 +1,165 @@
+"""The web app: password and session, chat through tasks, approvals, model call log, files, the notify branch."""
+import asyncio
+import json
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from app import monitor, web
+from app.worker_api import make_app
+
+from .conftest import spec
+
+H = {"X-Bruce": "1"}
+
+
+async def wait(pred, n=300):
+    for _ in range(n):
+        if await pred() if asyncio.iscoroutinefunction(pred) else pred():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+@pytest.fixture
+async def client(make_services, settings):
+    settings.web_password = "correct horse"
+    settings.worker_token = "tok"
+    s, fake = make_services([spec("p", "p", comps=("writing", "reasoning", "coding"))])
+    app = make_app(s.workers, "tok", s.executor.wake, web.WebApp(s))
+    c = TestClient(TestServer(app))
+    await c.start_server()
+    s.executor.start()
+    yield c, s, fake
+    await s.executor.stop()
+    await c.close()
+
+
+async def login(c):
+    r = await c.post("/api/login", json={"password": "correct horse"})
+    assert r.status == 200
+
+
+@pytest.mark.asyncio
+async def test_login_required_and_wrong_password_locks(client):
+    c, _s, _ = client
+    assert (await c.get("/api/convs")).status == 401
+    assert (await c.get("/")).status == 200  # the page itself loads (it shows the login form)
+    for _ in range(5):
+        assert (await c.post("/api/login", json={"password": "nope"})).status == 401
+    assert (await c.post("/api/login", json={"password": "correct horse"})).status == 429  # locked
+    c.server.app[web.WEB_KEY].fails.clear()
+    await login(c)
+    assert (await c.get("/api/convs")).status == 200
+    assert (await c.post("/api/convs", json={})).status == 403  # no X-Bruce header: refused
+    # the worker API still wants its own token
+    assert (await c.post("/worker/heartbeat", json={"name": "w"})).status == 401
+    assert (await c.post("/worker/heartbeat", json={"name": "w", "capabilities": []},
+                         headers={"Authorization": "Bearer tok"})).status == 200
+
+
+@pytest.mark.asyncio
+async def test_chat_message_becomes_a_task_and_the_answer_and_model_call_show(client):
+    c, s, _fake = client
+    await login(c)
+    cid = (await (await c.post("/api/convs", json={}, headers=H)).json())["id"]
+    r = await c.post(f"/api/convs/{cid}/send", json={"text": "Привет, как дела?"}, headers=H)
+    tid = (await r.json())["task_id"]
+    task = s.tasks.get(tid)
+    assert task["kind"] == "chat" and task["chat_id"] == web.chat_of(cid)
+
+    async def done():
+        d = await (await c.get(f"/api/convs/{cid}/messages")).json()
+        t = d["tasks"].get(str(tid))
+        return t and t["status"] == "completed" and d
+    assert await wait(done)
+    d = await (await c.get(f"/api/convs/{cid}/messages")).json()
+    assert d["conv"]["title"].startswith("Привет") and "answer from p" in d["tasks"][str(tid)]["result"]
+    calls = await (await c.get(f"/api/calls?task={tid}")).json()
+    assert calls and calls[0]["model"] == "p" and calls[0]["ok"]
+    full = await (await c.get(f"/api/calls/{calls[0]['id']}")).json()
+    assert "Привет, как дела?" in full["prompt"] and "answer from p" in full["output"]
+    models = await (await c.get("/api/models")).json()
+    assert models["models"][0]["stats"]["calls"] >= 1
+    feed = await (await c.get("/api/feed?since=0&calls=0")).json()
+    assert any(e["task_id"] == tid for e in feed["events"]) and feed["last_call"] >= 1
+    detail = await (await c.get(f"/api/tasks/{tid}")).json()
+    assert detail["events"] and detail["calls"]
+
+
+@pytest.mark.asyncio
+async def test_commands_approvals_and_answers(client):
+    c, s, _ = client
+    await login(c)
+    cid = (await (await c.post("/api/convs", json={}, headers=H)).json())["id"]
+    r = await (await c.post(f"/api/convs/{cid}/send", json={"text": "/upgrade agent agy"}, headers=H)).json()
+    assert r["task_id"] is None and s.db.get_setting("upgrade_agent") == "antigravity"
+    await c.post(f"/api/convs/{cid}/send", json={"text": "/stop"}, headers=H)
+    assert s.security.mode.value == "MAINTENANCE"
+    await c.post(f"/api/convs/{cid}/send", json={"text": "/resume"}, headers=H)
+    # a waiting task: the web app answers its question
+    from app.approvals import stamp
+    from app.tasks import Status
+    tid = s.tasks.create("x", kind="noop_kind", chat_id=web.chat_of(cid))
+    s.tasks.checkpoint(tid, {"approval": stamp("Опубликовать?", "pub")})
+    s.tasks.set_status(tid, Status.WAITING)
+    feed = await (await c.get("/api/feed?since=0&calls=0")).json()
+    assert feed["approvals"] and feed["approvals"][0]["task"] == tid
+    ok = await (await c.post(f"/api/tasks/{tid}/approve", json={"key": "pub", "yes": True}, headers=H)).json()
+    assert ok["ok"] and s.tasks.get(tid)["checkpoint"]["approvals"]["pub"] == "yes"
+    st = await (await c.post("/api/settings", json={"key": "claude_mode", "value": "OFF"}, headers=H)).json()
+    assert st["claude"]["mode"] == "OFF"
+    assert (await c.post("/api/settings", json={"key": "nope", "value": 1}, headers=H)).status == 400
+
+
+@pytest.mark.asyncio
+async def test_files_upload_into_the_bin_and_no_path_escape(client, tmp_path):
+    c, s, _ = client
+    await login(c)
+    cid = (await (await c.post("/api/convs", json={}, headers=H)).json())["id"]
+    import aiohttp
+    form = aiohttp.FormData()
+    form.add_field("conv", str(cid))
+    form.add_field("file", b"VIDEO", filename="../../evil clip.mp4", content_type="video/mp4")
+    r = await (await c.post("/api/upload", data=form, headers=H)).json()
+    path = r["files"][0]
+    assert "evil clip.mp4" in path and "/inputs/web/" in path
+    from app.editor import bin_files
+    assert bin_files(s.db, web.chat_of(cid)) == [path]
+    got = await c.get("/api/file", params={"path": path})
+    assert got.status == 200 and await got.read() == b"VIDEO"
+    outside = tmp_path.parent / "secret.txt"
+    outside.write_text("no")
+    assert (await c.get("/api/file", params={"path": str(outside)})).status == 404
+    assert (await c.get("/api/file", params={"path": str(s.settings.data_dir / ".." / "secret.txt")})).status == 404
+
+
+@pytest.mark.asyncio
+async def test_web_task_questions_also_go_to_telegram(make_services):
+    from app.bot import notify_owner
+    s, _ = make_services([spec("p", "p")])
+    web.init(s.db)
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat_id, text, **kw):
+            sent.append((chat_id, text))
+    tid = s.tasks.create("x", kind="chat", chat_id=web.chat_of(1))
+    await notify_owner(Bot(), s, {**s.tasks.get(tid), "progress": "шаг 1 из 3"})
+    assert not sent and any(e["detail"] == "шаг 1 из 3" for e in s.tasks.history(tid))
+    await notify_owner(Bot(), s, {**s.tasks.get(tid), "approval": {"key": "k", "question": "Можно?"}})
+    assert sent and sent[0][0] == s.settings.owner_telegram_ids[0]
+
+
+def test_monitor_masks_secrets_and_vision(db):
+    monitor.SECRETS[:] = ["supersecretvalue"]
+    try:
+        monitor.record(db, model="m", prompt=monitor.preview_messages(
+            [{"role": "user", "content": [{"type": "text", "text": "ключ supersecretvalue"},
+                                          {"type": "image_url", "image_url": {"url": "data:..."}}]}]),
+            output="ok")
+        row = monitor.calls(db, full=True)[0]
+        assert "supersecretvalue" not in row["prompt"] and "[картинка]" in row["prompt"]
+        assert json.loads(monitor.as_json(row))["model"] == "m"
+    finally:
+        monitor.SECRETS[:] = []

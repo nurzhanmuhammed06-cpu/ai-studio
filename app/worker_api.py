@@ -10,6 +10,9 @@ PUT  /worker/file/{job_id}/{filename}?name=…   raw bytes   → {ok}
 GET  /worker/input/{job_id}/{filename}?name=…               → the job's input file (only for its worker)
 POST /worker/complete   {name, job_id, ok, result, error}  → {ok}
 GET  /health                                               → ok (no token)
+
+The same server also serves the web app (app/web.py, its own password) when WEB_PASSWORD is set; the worker
+token guards only /worker/… paths.
 """
 from __future__ import annotations
 
@@ -25,14 +28,17 @@ log = logging.getLogger(__name__)
 MAX_UPLOAD = 1024 ** 3  # one file up to 1 GB (a Unity build archive)
 
 
-def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = None) -> web.Application:
-    if not token:
+def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = None,
+             webapp=None) -> web.Application:
+    if not token and webapp is None:
         raise ValueError("WORKER_TOKEN is empty")
 
     @web.middleware
     async def auth(request: web.Request, handler):
-        if request.path == "/health":
+        if not request.path.startswith("/worker/"):
             return await handler(request)
+        if not token:
+            return web.json_response({"error": "worker api off"}, status=404)
         given = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         if not hmac.compare_digest(given.encode(), token.encode()):
             log.warning("worker api: bad token from %s", request.remote)
@@ -106,7 +112,11 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
     async def health(_request: web.Request):
         return web.Response(text="ok")
 
-    app = web.Application(middlewares=[auth], client_max_size=MAX_UPLOAD)
+    app = web.Application(middlewares=[auth] + ([webapp.guard] if webapp else []), client_max_size=MAX_UPLOAD)
+    if webapp is not None:
+        app.add_routes(webapp.routes())
+        from .web import WEB_KEY
+        app[WEB_KEY] = webapp
     app.add_routes([web.post("/worker/heartbeat", heartbeat), web.post("/worker/lease", lease),
                     web.post("/worker/progress", progress), web.put("/worker/file/{job_id}/{filename}", upload),
                     web.get("/worker/input/{job_id}/{filename}", download),
@@ -114,8 +124,8 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
     return app
 
 
-async def serve(hub: WorkerHub, token: str, port: int, on_change=None) -> web.AppRunner:
-    runner = web.AppRunner(make_app(hub, token, on_change), access_log=None)
+async def serve(hub: WorkerHub, token: str, port: int, on_change=None, webapp=None) -> web.AppRunner:
+    runner = web.AppRunner(make_app(hub, token, on_change, webapp), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("worker api listening on :%s", port)

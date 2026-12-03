@@ -144,9 +144,15 @@ async def run() -> None:
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
                         upgrade_watch(s, bot))
     api = None
-    if settings.worker_token:
+    if settings.worker_token or settings.web_password:
         from .worker_api import serve
-        api = await serve(s.workers, settings.worker_token, settings.worker_api_port, on_change=s.executor.wake)
+        webapp = None
+        if settings.web_password:
+            from .web import WebApp
+            webapp = WebApp(s)
+            log.info("web app on :%s", settings.worker_api_port)
+        api = await serve(s.workers, settings.worker_token, settings.worker_api_port, on_change=s.executor.wake,
+                          webapp=webapp)
     try:
         try:
             await set_commands(bot)

@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import monitor
+
 LIMIT_HINTS = ("limit", "quota", "rate", "exceeded", "usage", "лимит", "429", "credit")
 
 
@@ -80,6 +82,9 @@ class CLIAgent:
         text, errs = out.decode(errors="replace"), err.decode(errors="replace")
         ok = proc.returncode == 0
         self._log(task_id, started, ok, None if ok else errs[-300:])
+        monitor.record(self.db, model=self.name, task_id=task_id, source="agent", prompt=prompt,
+                       output=self.parse(text) if ok else text, latency_ms=int((time.time() - started) * 1000),
+                       ok=ok, error=None if ok else errs[-400:])
         if not ok:
             blob = (text + errs).lower()
             return AgentResult(self.name, False, (errs or text)[-500:], any(h in blob for h in LIMIT_HINTS))

@@ -1,0 +1,758 @@
+"""Bruce web app: chat like ChatGPT/Claude, commands, tasks and live monitoring of the VM, workers and models.
+
+Served by the same aiohttp server as the worker API (WORKER_API_PORT, 8787), reached over Tailscale from the
+owner's phone and laptop. It is on only when WEB_PASSWORD is set in .env.
+
+Security: one owner password (WEB_PASSWORD) → an HMAC-signed session cookie (HttpOnly, SameSite=Strict,
+30 days); five wrong passwords from one address lock it for 10 minutes; every state-changing call must carry
+the X-Bruce header (a cross-site form cannot set it); files are served only from inside the data folder.
+
+Each web conversation is its own chat for Bruce (chat_id = WEB_CHAT_BASE - conv_id): its own dialogue memory and
+its own editing bin. Answers are the tasks' results; approvals and questions of web tasks also go to Telegram.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import mimetypes
+import re
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+from aiohttp import web
+
+from . import approvals, monitor
+from .dispatch import start_work
+from .intent import quick_intent
+from .manager import classify
+from .security import SystemMode
+from .tasks import PRIORITY_NAMES
+
+log = logging.getLogger(__name__)
+
+WEB_KEY = web.AppKey("web", object)
+WEB_CHAT_BASE = -9_000_000
+UI_DIR = Path(__file__).resolve().parent / "webui"
+COOKIE = "bruce_session"
+SESSION_S = 30 * 86400
+LOCK_AFTER, LOCK_S = 5, 600
+MAX_UPLOAD = 1024 ** 3
+MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a",
+             ".zip", ".pdf", ".txt", ".glb", ".blend", ".srt"}
+START_KINDS = {"deep", "project", "project_edit", "video", "web", "code", "unity", "blender", "image", "gen",
+               "music", "edit", "desktop"}
+SLASH = {"deep": "deep", "project": "project", "video": "video", "web": "web", "code": "code", "unity": "unity",
+         "blender": "blender", "image": "image", "gen": "gen", "music": "music", "edit": "edit", "pc": "desktop",
+         "plan": "plan", "win": "remote", "project_edit": "project_edit"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS web_convs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS web_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conv_id INTEGER NOT NULL,
+    role TEXT NOT NULL,             -- user | bruce
+    text TEXT NOT NULL,
+    task_id INTEGER,
+    files TEXT NOT NULL DEFAULT '[]',
+    at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_messages_conv ON web_messages(conv_id, id);
+"""
+
+COMMANDS = [  # shown in the command palette of the web app
+    ("deep", "Большой проект по шагам (игра, сайт, программа)"), ("project", "Проект быстро"),
+    ("code", "Код в песочнице"), ("web", "Задача в браузере"), ("video", "Ролик с озвучкой"),
+    ("edit", "Монтаж из загруженных файлов"), ("recut", "Перемонтаж: /recut ID что поменять"),
+    ("trailer", "Трейлер Unity-игры: /trailer ID"), ("unity", "Игра на Unity"), ("blender", "3D в Blender"),
+    ("image", "Картинка в GIMP"), ("gen", "Генерация картинки"), ("music", "Музыка"),
+    ("pc", "Управлять экраном (VM или ноутбук)"), ("win", "Команда PowerShell на Windows"),
+    ("plan", "Разбить на план и выполнить"), ("cancel", "Отменить задачу: /cancel ID"),
+    ("answer", "Ответить задаче: /answer ID текст"), ("bin", "Монтажная корзина (/bin clear)"),
+    ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить Bruce с GitHub"),
+    ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"),
+    ("gpt", "ChatGPT: on|off"), ("stop", "Не брать новые задачи"), ("resume", "Снова работать"),
+    ("help", "Что я умею"),
+]
+
+
+def is_web_chat(chat_id: int | None) -> bool:
+    return bool(chat_id) and chat_id <= WEB_CHAT_BASE
+
+
+def chat_of(conv_id: int) -> int:
+    return WEB_CHAT_BASE - conv_id
+
+
+def conv_of(chat_id: int) -> int:
+    return WEB_CHAT_BASE - chat_id
+
+
+def init(db) -> None:
+    with db._lock:
+        db.conn.executescript(SCHEMA)
+
+
+def on_notify(s, task: dict[str, Any]) -> None:
+    """Executor notifications of a web chat's task: progress lines go into the task's history (the web app shows
+    them on the task card); the rest the web app reads from the task itself."""
+    if task.get("progress"):
+        s.tasks.note(task["id"], "progress", str(task["progress"])[:2000])
+
+
+# --- helpers --------------------------------------------------------------------------------------------------
+def _media(s, cp: Any, out: list[str] | None = None, depth: int = 0) -> list[str]:
+    """Files a task produced (screenshot, video, zip, …): any existing path inside the data folder."""
+    out = [] if out is None else out
+    if depth > 4:
+        return out
+    if isinstance(cp, dict):
+        for v in cp.values():
+            _media(s, v, out, depth + 1)
+    elif isinstance(cp, list):
+        for v in cp[:40]:
+            _media(s, v, out, depth + 1)
+    elif isinstance(cp, str) and len(cp) < 500 and Path(cp).suffix.lower() in MEDIA_EXT:
+        p = _inside(s, cp)
+        if p and p.is_file() and str(p) not in out:
+            out.append(str(p))
+    return out
+
+
+def _inside(s, path: str) -> Path | None:
+    try:
+        root = Path(s.settings.data_dir).resolve()
+        p = Path(path)
+        p = (p if p.is_absolute() else Path.cwd() / p).resolve()
+    except (OSError, ValueError):
+        return None
+    return p if p == root or root in p.parents else None
+
+
+def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
+    cp = t.get("checkpoint") or {}
+    if isinstance(cp, str):
+        try:
+            cp = json.loads(cp)
+        except ValueError:
+            cp = {}
+    v = {k: t.get(k) for k in ("id", "parent_id", "kind", "status", "goal", "priority", "model", "result", "error",
+                               "attempts", "chat_id", "created_at", "updated_at", "not_before")}
+    v["priority_name"] = PRIORITY_NAMES.get(t.get("priority"), "")
+    v["approval"] = cp.get("approval")
+    v["input_request"] = {k: cp["input_request"].get(k) for k in ("question",)} if cp.get("input_request") else None
+    v["deferred_reason"] = cp.get("deferred_reason")
+    v["media"] = _media(s, cp)
+    v["stage"] = cp.get("stage") or cp.get("step")
+    if events:
+        v["events"] = s.db.all("SELECT id, event, detail, at FROM task_events WHERE task_id=? ORDER BY id DESC "
+                               "LIMIT 80", (t["id"],))[::-1]
+        v["children"] = s.db.all("SELECT id, kind, status, goal, updated_at FROM tasks WHERE parent_id=? "
+                                 "ORDER BY id", (t["id"],))
+        v["calls"] = monitor.calls(s.db, task_id=t["id"], limit=50)
+        v["request"] = t.get("request")
+    return v
+
+
+def _agents(s) -> list:
+    return [a for a in (s.claude_agent, s.antigravity, s.codex) if a is not None]
+
+
+def settings_view(s) -> dict[str, Any]:
+    from . import self_update as su
+    from . import upgrade as up
+    from .cli_agents import successor
+    d = su.update_dir(s.settings.data_dir)
+    who, _ = successor(_agents(s), up.agent_choice(s.db))
+
+    def agent(a):
+        return None if a is None else {"available": a.available(), "on": a.is_on()}
+    laptops = [w["name"] for w in (s.workers.list() if s.workers else []) if s.workers.personal(w)
+               and not w["name"].endswith("-desktop")]
+    return {
+        "claude": {"available": s.claude.available(), "mode": s.claude.mode.value, "status": s.claude.status(),
+                   "resting_until": s.claude.resting_until() if s.claude.resting() else None},
+        "antigravity": agent(s.antigravity), "codex": agent(s.codex),
+        "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", True)),
+        "upgrade": {"enabled": up.enabled(s.db), "every_h": up.every_h(s.db), "agent": up.agent_choice(s.db),
+                    "writer": who, "watchdog": su.installed(d)},
+        "laptops": {n: s.workers.policy(n) for n in laptops} if s.workers else {},
+        "mode": s.security.mode.value, "model_mode": s.router.mode.value,
+    }
+
+
+# --- the app --------------------------------------------------------------------------------------------------
+class WebApp:
+    def __init__(self, s):
+        self.s = s
+        self.db = s.db
+        init(self.db)
+        self.secret = self._secret()
+        self.fails: dict[str, list[float]] = {}
+
+    def _secret(self) -> bytes:
+        sec = self.db.get_setting("web_secret")
+        if not sec:
+            sec = secrets.token_hex(32)
+            self.db.set_setting("web_secret", sec)
+        # a new password logs every session out
+        return hashlib.sha256((sec + "|" + self.s.settings.web_password).encode()).digest()
+
+    # ---- auth ----
+    def _sign(self, exp: int) -> str:
+        return f"{exp}.{hmac.new(self.secret, str(exp).encode(), hashlib.sha256).hexdigest()}"
+
+    def authed(self, request: web.Request) -> bool:
+        raw = request.cookies.get(COOKIE, "")
+        exp, _, _sig = raw.partition(".")
+        if not exp.isdigit() or int(exp) < time.time():
+            return False
+        return hmac.compare_digest(raw, self._sign(int(exp)))
+
+    def _locked(self, ip: str) -> bool:
+        now = time.time()
+        self.fails[ip] = [t for t in self.fails.get(ip, []) if now - t < LOCK_S]
+        return len(self.fails[ip]) >= LOCK_AFTER
+
+    async def login(self, request: web.Request):
+        ip = request.remote or "?"
+        if self._locked(ip):
+            return web.json_response({"error": "Слишком много попыток. Подождите 10 минут."}, status=429)
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001
+            data = {}
+        given = str(data.get("password") or "")
+        if not hmac.compare_digest(given.encode(), self.s.settings.web_password.encode()):
+            self.fails.setdefault(ip, []).append(time.time())
+            log.warning("web: wrong password from %s", ip)
+            await asyncio.sleep(1)
+            return web.json_response({"error": "Неверный пароль"}, status=401)
+        self.fails.pop(ip, None)
+        resp = web.json_response({"ok": True})
+        resp.set_cookie(COOKIE, self._sign(int(time.time() + SESSION_S)), max_age=SESSION_S, httponly=True,
+                        samesite="Strict", secure=request.secure, path="/")
+        self.db.audit(f"web:{ip}", "web_login", "ADMIN", None, "ok")
+        return resp
+
+    async def logout(self, _request: web.Request):
+        resp = web.json_response({"ok": True})
+        resp.del_cookie(COOKIE, path="/")
+        return resp
+
+    @web.middleware
+    async def guard(self, request: web.Request, handler):
+        path = request.path
+        if not path.startswith("/api/") or path == "/api/login":
+            return await handler(request)
+        if not self.authed(request):
+            return web.json_response({"error": "login"}, status=401)
+        if request.method not in ("GET", "HEAD") and request.headers.get("X-Bruce") != "1":
+            return web.json_response({"error": "csrf"}, status=403)
+        try:
+            return await handler(request)
+        except web.HTTPException:
+            raise
+        except Exception as e:
+            log.exception("web api %s failed", path)
+            return web.json_response({"error": f"{type(e).__name__}: {monitor.mask(str(e))[:300]}"}, status=500)
+
+    # ---- static ----
+    async def index(self, _request: web.Request):
+        return web.FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    # ---- conversations ----
+    async def me(self, _request: web.Request):
+        return web.json_response({"ok": True, "name": "Bruce", "commands": COMMANDS})
+
+    async def convs(self, _request: web.Request):
+        rows = self.db.all("SELECT c.*, (SELECT text FROM web_messages m WHERE m.conv_id=c.id ORDER BY id DESC "
+                           "LIMIT 1) AS last FROM web_convs c ORDER BY updated_at DESC LIMIT 200")
+        return web.json_response(rows)
+
+    def _new_conv(self, title: str) -> int:
+        now = time.time()
+        return self.db.execute("INSERT INTO web_convs(title, created_at, updated_at) VALUES(?,?,?)",
+                               (title[:80] or "Новый чат", now, now)).lastrowid
+
+    async def conv_create(self, request: web.Request):
+        data = await _json(request)
+        cid = self._new_conv(str(data.get("title") or "Новый чат"))
+        return web.json_response({"id": cid})
+
+    def _conv(self, request: web.Request) -> dict[str, Any]:
+        cid = int(request.match_info["cid"])
+        row = self.db.one("SELECT * FROM web_convs WHERE id=?", (cid,))
+        if not row:
+            raise web.HTTPNotFound(text="no such conversation")
+        return row
+
+    async def conv_patch(self, request: web.Request):
+        c = self._conv(request)
+        data = await _json(request)
+        if data.get("title"):
+            self.db.execute("UPDATE web_convs SET title=? WHERE id=?", (str(data["title"])[:80], c["id"]))
+        return web.json_response({"ok": True})
+
+    async def conv_delete(self, request: web.Request):
+        c = self._conv(request)
+        self.db.execute("DELETE FROM web_messages WHERE conv_id=?", (c["id"],))
+        self.db.execute("DELETE FROM web_convs WHERE id=?", (c["id"],))
+        return web.json_response({"ok": True})
+
+    async def messages(self, request: web.Request):
+        c = self._conv(request)
+        rows = self.db.all("SELECT * FROM web_messages WHERE conv_id=? ORDER BY id DESC LIMIT 300", (c["id"],))[::-1]
+        tids = {r["task_id"] for r in rows if r["task_id"]}
+        tasks = {}
+        for tid in tids:
+            t = self.s.tasks.get(tid)
+            if t:
+                tasks[tid] = task_view(self.s, t)
+        for r in rows:
+            r["files"] = json.loads(r["files"] or "[]")
+        return web.json_response({"conv": c, "messages": rows, "tasks": tasks})
+
+    def _say(self, cid: int, role: str, text: str, task_id: int | None = None, files: list[str] | None = None) -> int:
+        now = time.time()
+        self.db.execute("UPDATE web_convs SET updated_at=? WHERE id=?", (now, cid))
+        return self.db.execute("INSERT INTO web_messages(conv_id, role, text, task_id, files, at) VALUES(?,?,?,?,?,?)",
+                               (cid, role, text, task_id, json.dumps(files or []), now)).lastrowid
+
+    async def send(self, request: web.Request):
+        c = self._conv(request)
+        data = await _json(request)
+        text = str(data.get("text") or "").strip()
+        files = [f for f in (data.get("files") or []) if isinstance(f, str) and _inside(self.s, f)]
+        if not text and not files:
+            raise web.HTTPBadRequest(text="empty")
+        self._say(c["id"], "user", text or "(файлы)", files=files)
+        if c["title"] == "Новый чат" and text:
+            self.db.execute("UPDATE web_convs SET title=? WHERE id=?", (re.sub(r"\s+", " ", text)[:60], c["id"]))
+        if not text:
+            self._say(c["id"], "bruce", f"📎 Файлов в монтажной корзине чата: {len(self._bin(c['id']))}. "
+                                         "Напишите /edit что сделать — смонтирую.")
+            return web.json_response({"ok": True})
+        reply, tid = self.route(c["id"], text, request.remote or "?")
+        self._say(c["id"], "bruce", reply, task_id=tid)
+        return web.json_response({"ok": True, "task_id": tid})
+
+    def _bin(self, cid: int) -> list[str]:
+        from .editor import bin_files
+        return bin_files(self.db, chat_of(cid))
+
+    def route(self, cid: int, text: str, ip: str) -> tuple[str, int | None]:
+        """A message from the web chat, as the Telegram bot would take it. Returns (reply, task id)."""
+        s = self.s
+        chat = chat_of(cid)
+        actor = f"web:{ip}"
+        from .bot import HELP, parse_priority
+        if text.startswith("/"):
+            word, _, rest = text[1:].partition(" ")
+            word, rest = word.lower().split("@")[0], rest.strip()
+            res = self.command(chat, word, rest, actor)
+            if res is not None:
+                return res
+            if word not in SLASH:
+                return (re.sub(r"<[^>]+>", "", HELP), None)
+            kind, text = SLASH[word], rest
+            if not text:
+                return ("Напишите, что сделать, после команды. Например: /" + word + " …", None)
+        else:
+            kind = None
+        if not s.security.accepts_new_work():
+            return (f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.", None)
+        prio, text = parse_priority(text)
+        if kind is None:
+            kind, text = classify(text)
+            if kind == "chat":
+                kind = quick_intent(text) or "chat"
+        if kind == "remote":
+            tid = s.tasks.create(text, kind="remote", goal=f"PowerShell: {text[:120]}", chat_id=chat)
+            s.db.audit(actor, "remote_command", "EXECUTE", str(tid), "ok")
+            s.executor.wake()
+            return (f"🕓 #{tid}: выполню на Windows-машине (если выключена — включу).", tid)
+        if kind in START_KINDS:
+            before = self.db.one("SELECT COALESCE(MAX(id), 0) AS id FROM tasks")["id"]
+            reply = start_work(s, chat, kind, text, prio, actor=actor)
+            s.executor.wake()
+            row = self.db.one("SELECT MIN(id) AS id FROM tasks WHERE id>? AND chat_id=?", (before, chat))
+            return reply, (row["id"] if row and row["id"] else _id_in(reply))
+        tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=chat, dedupe=True)
+        s.db.audit(actor, "task_create", "WRITE", str(tid), "ok")
+        s.executor.wake()
+        if kind == "chat":
+            return ("", tid)  # the answer itself appears in place of this message
+        return (f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята." + (" Сначала составлю план." if kind == "plan"
+                                                                        else ""), tid)
+
+    def command(self, chat: int, word: str, rest: str, actor: str) -> tuple[str, int | None] | None:
+        """Service commands of the web chat; None = not one of them (a work command or unknown)."""
+        s = self.s
+        from . import self_update as su
+        from . import upgrade as up
+        d = su.update_dir(s.settings.data_dir)
+        if word == "help":
+            return None
+        if word == "cancel" and rest.lstrip("#").isdigit():
+            tid = int(rest.lstrip("#"))
+            ok = s.tasks.cancel(tid)
+            if ok and s.workers:
+                s.workers.cancel_task_jobs(tid)
+            return (f"⏹ #{tid} отменена." if ok else f"#{tid} уже не выполняется.", None)
+        if word == "answer":
+            parts = rest.split(maxsplit=1)
+            if len(parts) == 2 and parts[0].lstrip("#").isdigit():
+                tid = int(parts[0].lstrip("#"))
+                ok = approvals.provide(s.tasks, tid, parts[1]) is not None
+                return (f"Передал задаче #{tid}." if ok else f"Задача #{tid} сейчас ничего не спрашивает.", None)
+            return ("Формат: /answer ID текст", None)
+        if word == "bin":
+            from .editor import bin_clear, bin_files
+            if rest.lower() in ("clear", "очисти", "очистить"):
+                bin_clear(s.db, chat)
+                return ("🗑 Монтажная корзина очищена.", None)
+            files = bin_files(s.db, chat)
+            return (("🎞 В корзине:\n" + "\n".join(f"• {Path(f).name}" for f in files)) if files
+                    else "Корзина пуста: прикрепите видео, фото или музыку (скрепка).", None)
+        if word in ("stop", "resume"):
+            s.security.set_mode(SystemMode.MAINTENANCE if word == "stop" else SystemMode.FULL_AUTONOMY, actor)
+            s.executor.wake()
+            return ("⏸ Новые задачи не берутся." if word == "stop" else "▶️ Система работает.", None)
+        if word == "update":
+            if not su.installed(d):
+                return (su.INSTALL_HELP, None)
+            ok = su.request(d, s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else 0)
+            s.db.audit(actor, "update", "ADMIN", None, "requested")
+            return ("🔄 Проверяю обновления, результат пришлю в Telegram." if ok else "Обновление уже идёт.", None)
+        if word == "upgrade":
+            w, _, r = rest.partition(" ")
+            w = w.lower()
+            if w in ("on", "off"):
+                up.set_enabled(s.db, d, w == "on")
+                s.db.audit(actor, f"upgrade_{w}", "ADMIN", None, "ok")
+            elif w == "now":
+                tid = up.start_cycle(s, r or "внеплановое самоулучшение", asked=bool(r))
+                return ((f"🧬 #{tid}: начинаю цикл самоулучшения." if tid else "Цикл уже идёт."), tid)
+            elif w == "idea" and r:
+                return (f"💡 Идея {up.add_idea(s.db, r)} в очереди.", None)
+            elif w == "agent" and r:
+                if not up.set_agent_choice(s.db, r.lower()):
+                    return ("Использование: /upgrade agent auto|claude|agy|gpt|free", None)
+            elif w == "every" and r.replace(".", "", 1).isdigit():
+                s.db.set_setting("upgrade_every_h", max(1.0, float(r)))
+            return (up.status_text(s.db, d, _agents(s)), None)
+        if word == "laptop":
+            names = list(settings_view(s)["laptops"]) or ["laptop"]
+            if rest in ("on", "ask", "off"):
+                for n in names:
+                    s.workers.set_policy(n, rest)
+            return (f"💻 Ноутбук: {rest or ', '.join(f'{n}: {s.workers.policy(n)}' for n in names)}", None)
+        if word in ("claude", "agy", "gpt"):
+            a = {"claude": s.claude_agent, "agy": s.antigravity, "gpt": s.codex}[word]
+            if a is None:
+                return ("Этот агент не настроен.", None)
+            if rest in ("on", "off"):
+                a.set_on(rest == "on")
+                s.db.audit(actor, f"{word}_{rest}", "EXECUTE", word, "ok")
+            st = "включён" if a.is_on() else "выключен"
+            return (f"{word}: {st}" + (f" · {s.claude.status()}" if word == "claude" else "")
+                    + ("" if a.available() else " (не установлен на сервере)"), None)
+        if word == "recut":
+            parts = rest.split(maxsplit=1)
+            base = s.tasks.get(int(parts[0].lstrip("#"))) if parts and parts[0].lstrip("#").isdigit() else None
+            if len(parts) < 2 or not base or base["kind"] != "edit":
+                return ("Формат: /recut ID что поменять (ID — задача монтажа)", None)
+            tid = s.tasks.create(parts[1], kind="edit", goal=f"Перемонтаж #{base['id']}: {parts[1][:120]}", chat_id=chat)
+            s.tasks.checkpoint(tid, {"base": base["id"]})
+            s.executor.wake()
+            return (f"🕓 #{tid}: перемонтирую.", tid)
+        if word == "trailer":
+            parts = rest.split(maxsplit=1)
+            game = s.tasks.get(int(parts[0].lstrip("#"))) if parts and parts[0].lstrip("#").isdigit() else None
+            if not game or game["kind"] != "unity" or game["status"] != "completed":
+                return ("Формат: /trailer ID готовой Unity-игры [пожелания]", None)
+            tid = s.remote.start_trailer({"chat_id": chat}, game["id"], parts[1] if len(parts) > 1 else "")
+            s.executor.wake()
+            return (f"🕓 #{tid}: запишу геймплей и смонтирую трейлер.", tid)
+        return None
+
+    # ---- uploads and files ----
+    async def upload(self, request: web.Request):
+        from .editor import bin_add
+        reader = await request.multipart()
+        cid, saved = None, []
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "conv":
+                cid = int((await part.text()) or 0)
+                continue
+            if part.name != "file" or cid is None:
+                continue
+            if not self.db.one("SELECT id FROM web_convs WHERE id=?", (cid,)):
+                raise web.HTTPNotFound(text="no such conversation")
+            raw = unquote(part.filename or "file").replace("\\", "/")
+            name = re.sub(r"[^\w.\-() ]+", "_", raw.rsplit("/", 1)[-1]).strip(" .")[:120] or "file"
+            dest = Path(self.s.settings.data_dir) / "inputs" / "web" / str(cid) / f"{int(time.time())}-{name}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            size = 0
+            with dest.open("wb") as f:
+                while chunk := await part.read_chunk(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        f.close()
+                        dest.unlink(missing_ok=True)
+                        raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=size)
+                    f.write(chunk)
+            bin_add(self.db, chat_of(cid), str(dest.resolve()))
+            saved.append(str(dest.resolve()))
+        return web.json_response({"files": saved})
+
+    async def file(self, request: web.Request):
+        p = _inside(self.s, request.query.get("path", ""))
+        if p is None or not p.is_file():
+            raise web.HTTPNotFound()
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        headers = {"Content-Type": ctype, "Cache-Control": "private, max-age=300"}
+        if request.query.get("dl"):
+            headers["Content-Disposition"] = f'attachment; filename="{p.name}"'
+        return web.FileResponse(p, headers=headers)
+
+    # ---- tasks ----
+    async def tasks(self, request: web.Request):
+        q = request.query
+        where, params = [], []
+        if q.get("status"):
+            st = [x for x in q["status"].split(",") if x]
+            where.append(f"status IN ({','.join('?' * len(st))})")
+            params += st
+        if q.get("top"):
+            where.append("parent_id IS NULL")
+        sql = "SELECT * FROM tasks" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
+        rows = self.db.all(sql, (*params, min(300, int(q.get("limit", 80)))))
+        return web.json_response({"tasks": [task_view(self.s, r) for r in rows], "counts": self.s.tasks.counts(),
+                                  "running": self.s.executor.active})
+
+    def _task(self, request: web.Request) -> dict[str, Any]:
+        t = self.s.tasks.get(int(request.match_info["tid"]))
+        if not t:
+            raise web.HTTPNotFound(text="no such task")
+        return t
+
+    async def task(self, request: web.Request):
+        return web.json_response(task_view(self.s, self._task(request), events=True))
+
+    async def task_cancel(self, request: web.Request):
+        t = self._task(request)
+        ok = self.s.tasks.cancel(t["id"])
+        if ok and self.s.workers:
+            self.s.workers.cancel_task_jobs(t["id"])
+        self.db.audit("web", "task_cancel", "EXECUTE", str(t["id"]), "ok" if ok else "noop")
+        return web.json_response({"ok": ok})
+
+    async def task_approve(self, request: web.Request):
+        t = self._task(request)
+        data = await _json(request)
+        q = approvals.decide(self.s.tasks, t["id"], str(data.get("key") or ""), bool(data.get("yes")))
+        if q:
+            self.db.audit("web", "approval_" + ("yes" if data.get("yes") else "no"), "EXECUTE", str(t["id"]), "ok")
+            self.s.executor.wake()
+        return web.json_response({"ok": q is not None})
+
+    async def task_answer(self, request: web.Request):
+        t = self._task(request)
+        data = await _json(request)
+        ok = approvals.provide(self.s.tasks, t["id"], str(data.get("text") or "")) is not None
+        return web.json_response({"ok": ok})
+
+    # ---- live feed ----
+    async def feed(self, request: web.Request):
+        since = int(request.query.get("since", 0) or 0)
+        since_call = int(request.query.get("calls", 0) or 0)
+        ev = self.db.all("SELECT e.id, e.task_id, e.event, e.detail, e.at, t.kind, t.goal, t.status, t.chat_id "
+                         "FROM task_events e JOIN tasks t ON t.id=e.task_id WHERE e.id>? ORDER BY e.id DESC LIMIT 60",
+                         (since,))[::-1]
+        if not since:
+            ev = ev[-30:]
+        calls = monitor.calls(self.db, since_id=since_call, limit=30) if since_call >= 0 else []
+        last_ev = self.db.one("SELECT MAX(id) AS id FROM task_events")["id"] or 0
+        return web.json_response({
+            "events": ev, "last_event": last_ev, "calls": calls[::-1],
+            "last_call": max([since_call] + [c["id"] for c in calls]),
+            "approvals": approvals.pending(self.s.tasks), "running": self.s.executor.active,
+            "counts": self.s.tasks.counts(), "mode": self.s.security.mode.value, "now": time.time()})
+
+    # ---- monitoring ----
+    async def models(self, _request: web.Request):
+        r = self.s.router
+        health = {h["id"]: h for h in r.health()}
+        st = monitor.stats(self.db, 24)
+        models = []
+        for m in r.models:
+            models.append({"id": m.id, "provider": m.provider, "model": m.model, "quality": m.quality,
+                           "competencies": m.competencies, "rpm": m.rpm, "rpd": m.rpd, "local": m.local,
+                           "trains_on_data": m.trains_on_data, "health": health.get(m.id, {}),
+                           "stats": st.get(m.id, {"calls": 0, "failed": 0, "avg_ms": 0, "last": None})})
+        known = {m["id"] for m in models}
+        brains = {"chatgpt": "ChatGPT (ваша подписка)", "antigravity": "Antigravity (Google)",
+                  "claude-code": "Claude Code (ваша подписка)", "codex": "Codex (агент)"}
+        extra = [{"id": k, "provider": "subscription", "model": v, "stats": st.get(k), "agent": True}
+                 for k, v in brains.items() if st.get(k)]
+        extra += [{"id": k, "provider": "?", "model": k, "stats": v} for k, v in st.items()
+                  if k not in known and k not in brains and k != "—"]
+        usage = r.usage_summary(24)
+        return web.json_response({"models": models, "agents": extra, "usage": usage, "mode": r.mode.value,
+                                  "intelligence": r.intelligence_mode().value, "settings": settings_view(self.s)})
+
+    async def calls(self, request: web.Request):
+        q = request.query
+        rows = monitor.calls(self.db, since_id=int(q.get("since", 0) or 0),
+                             before_id=int(q["before"]) if q.get("before") else None, model=q.get("model") or None,
+                             task_id=int(q["task"]) if q.get("task") else None, limit=int(q.get("limit", 60)))
+        return web.json_response(rows)
+
+    async def call(self, request: web.Request):
+        row = monitor.call(self.db, int(request.match_info["id"]))
+        if not row:
+            raise web.HTTPNotFound()
+        return web.json_response(row)
+
+    async def workers(self, _request: web.Request):
+        s = self.s
+        ws = s.workers.list() if s.workers else []
+        for w in ws:
+            w["personal"] = s.workers.personal(w)
+            w["policy"] = s.workers.policy(w["name"]) if w["personal"] else None
+            w.get("info", {}).pop("token", None)
+            row = self.db.one("SELECT id FROM remote_jobs WHERE worker=? AND capability='desktop' ORDER BY id DESC "
+                              "LIMIT 1", (w["name"],)) if s.workers else None
+            shot = s.workers.job_dir(row["id"]) / "shot.png" if row else None
+            w["shot"] = str(shot) if shot and shot.exists() else None
+            w["shot_at"] = shot.stat().st_mtime if w["shot"] else None
+        jobs = self.db.all("SELECT id, task_id, capability, status, worker, progress, error, attempts, created_at, "
+                           "updated_at FROM remote_jobs ORDER BY id DESC LIMIT 40") if s.workers else []
+        return web.json_response({"workers": ws, "jobs": jobs, "vm": await self._vm_status()})
+
+    async def _vm_status(self) -> dict[str, Any] | None:
+        if self.s.vm is None:
+            return None
+        try:
+            st = await asyncio.wait_for(self.s.vm.status(), 8)
+            return {"power": st.power, "ip": st.ip, "billing": st.billing}
+        except Exception as e:  # noqa: BLE001
+            return {"power": "unknown", "error": monitor.mask(str(e))[:200]}
+
+    async def vm_action(self, request: web.Request):
+        if self.s.vm is None:
+            raise web.HTTPNotFound(text="VM не настроена")
+        act = request.match_info["act"]
+        if act == "start":
+            await self.s.vm.start()
+        elif act == "stop":
+            await self.s.vm.stop()
+        else:
+            raise web.HTTPBadRequest()
+        self.db.audit("web", f"vm_{act}", "ADMIN", None, "ok")
+        return web.json_response({"ok": True})
+
+    async def system(self, _request: web.Request):
+        from . import self_update as su
+        from . import upgrade as up
+        from .health import snapshot
+        d = su.update_dir(self.s.settings.data_dir)
+        return web.json_response({
+            "health": snapshot(self.s), "version": su.version(d), "update": su.read_result(d),
+            "upgrade": {"journal": up.journal(self.db)[-20:][::-1], "ideas": up.ideas(self.db),
+                        "canary": self.db.get_setting("upgrade_canary"),
+                        "agent_line": up.agent_line(self.db, _agents(self.s))},
+            "approvals": approvals.pending(self.s.tasks), "settings": settings_view(self.s)})
+
+    async def settings_get(self, _request: web.Request):
+        return web.json_response(settings_view(self.s))
+
+    async def settings_set(self, request: web.Request):
+        """One change at a time: {"key": ..., "value": ...}."""
+        from . import self_update as su
+        from . import upgrade as up
+        from .claude_reserve import ClaudeMode
+        s = self.s
+        data = await _json(request)
+        key, val = str(data.get("key") or ""), data.get("value")
+        if key == "claude_mode" and val in ClaudeMode.__members__:
+            s.claude.set_mode(ClaudeMode(val))
+        elif key in ("agy_on", "gpt_on") and isinstance(val, bool):
+            a = s.antigravity if key == "agy_on" else s.codex
+            if a is not None:
+                a.set_on(val)
+        elif key == "brain_gpt" and isinstance(val, bool):
+            s.db.set_setting("brain", "gpt" if val else "free")
+        elif key == "agy_brain" and isinstance(val, bool):
+            s.db.set_setting("agy_brain", val)
+            if val:
+                s.db.set_setting("agy_brain_cooldown_until", 0)
+        elif key == "upgrade_enabled" and isinstance(val, bool):
+            up.set_enabled(s.db, su.update_dir(s.settings.data_dir), val)
+        elif key == "upgrade_every_h" and isinstance(val, (int, float)):
+            s.db.set_setting("upgrade_every_h", max(1.0, float(val)))
+        elif key == "upgrade_agent" and isinstance(val, str) and up.set_agent_choice(s.db, val):
+            pass
+        elif key.startswith("laptop:") and val in ("on", "ask", "off") and s.workers:
+            s.workers.set_policy(key.split(":", 1)[1], val)
+        elif key == "mode" and val in ("FULL_AUTONOMY", "MAINTENANCE"):
+            s.security.set_mode(SystemMode(val), "web")
+            s.executor.wake()
+        else:
+            raise web.HTTPBadRequest(text="unknown setting")
+        self.db.audit("web", f"set_{key}", "ADMIN", str(val)[:40], "ok")
+        return web.json_response(settings_view(s))
+
+    def routes(self) -> list:
+        return [
+            web.get("/", self.index), web.get("/app", self.index),
+            web.static("/static", UI_DIR, show_index=False),
+            web.post("/api/login", self.login), web.post("/api/logout", self.logout), web.get("/api/me", self.me),
+            web.get("/api/convs", self.convs), web.post("/api/convs", self.conv_create),
+            web.patch("/api/convs/{cid}", self.conv_patch), web.delete("/api/convs/{cid}", self.conv_delete),
+            web.get("/api/convs/{cid}/messages", self.messages), web.post("/api/convs/{cid}/send", self.send),
+            web.post("/api/upload", self.upload), web.get("/api/file", self.file),
+            web.get("/api/tasks", self.tasks), web.get("/api/tasks/{tid}", self.task),
+            web.post("/api/tasks/{tid}/cancel", self.task_cancel), web.post("/api/tasks/{tid}/approve", self.task_approve),
+            web.post("/api/tasks/{tid}/answer", self.task_answer),
+            web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/calls", self.calls),
+            web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
+            web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),
+            web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
+        ]
+
+
+async def _json(request: web.Request) -> dict[str, Any]:
+    try:
+        data = await request.json()
+    except Exception as e:
+        raise web.HTTPBadRequest(text="json expected") from e
+    return data if isinstance(data, dict) else {}
+
+
+def _id_in(text: str) -> int | None:
+    m = re.search(r"#(\d+)", text or "")
+    return int(m.group(1)) if m else None
+
+
+def make_app(s) -> web.Application:
+    app = WebApp(s)
+    wa = web.Application(middlewares=[app.guard], client_max_size=MAX_UPLOAD)
+    wa.add_routes(app.routes())
+    wa[WEB_KEY] = app
+    return wa

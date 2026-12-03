@@ -86,13 +86,20 @@
   ревью → request action=self → сторож (scripts/wayne_updater.sh, установлен в /usr/local/lib/wayne) →
   canary в настройке `upgrade_canary`, `tick()` из `upgrade_watch` (main.py) → revert. Стоп-флаг
   var/update/upgrade.off проверяет сторож. Dockerfile копирует tests и requirements-dev.txt.
+- **Веб-приложение** (docs/14-web.md, `app/web.py`, `app/webui/`): тот же aiohttp-сервер, что worker API (:8787),
+  токен рабочих охраняет только /worker/…; веб — пароль WEB_PASSWORD → HMAC-cookie, блок после 5 ошибок,
+  заголовок X-Bruce на изменениях, файлы только из data_dir. Веб-чат = отдельный chat_id (WEB_CHAT_BASE − id),
+  маршрутизация как в any_text; notify_owner для веб-чатов пишет прогресс в task_events и шлёт вопросы в Telegram.
+  Журнал вызовов моделей — `app/monitor.py` (обёртка AIManager._ask → _ask_impl, CLIAgent.run), маскирует секреты.
+- **Claude Code выкл/лимит**: `/claude off` или лимит подписки (отдых 5 ч, `claude_rest_until`) → `cli_agents.successor`
+  отдаёт работу Antigravity → Codex → бесплатным; `/upgrade agent auto|claude|agy|gpt|free`.
 - **Ноутбук владельца** (docs/13-laptop.md, `worker/install-laptop.ps1`, `agent.py --laptop`): info.personal;
   `WorkerHub.policy/grant/may_use/undecided` (настройки `worker_policy:<name>`, `worker_grants:<name>`);
   `lease` даёт личной машине только разрешённые задачи; `RemoteRunner._ensure_worker` сначала спрашивает
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (149 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (156 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
