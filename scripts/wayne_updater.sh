@@ -80,11 +80,31 @@ PY
     git_ log -1 --format='{"rev":"%H","subject":"%s","date":"%cI"}' > "$U/version.json" 2>/dev/null || true
     chown 10001:10001 "$U/version.json" 2>/dev/null || true
   }
+  rollback() {  # back to $OLD, files included; a half-done reset (e.g. on a full disk) must not leave old files
+    # under a new HEAD, so a failed --keep is followed by --hard and the outcome is written down
+    git_ reset -q --keep "$OLD" >>"$LOG" 2>&1 && return 0
+    git_ reset -q --hard "$OLD" >>"$LOG" 2>&1 && return 0
+    echo "ROLLBACK FAILED: files may not match HEAD" >>"$LOG"
+    ROLLBACK_BROKEN=1; return 1
+  }
+  free_gb() { df -Pk "$REPO" 2>/dev/null | awk 'NR==2 {print int($4 / 1048576)}'; }
+  make_room() {  # a Docker build needs several GB; clean Docker's leftovers first, never start on a full disk
+    local need="${WAYNE_MIN_FREE_GB:-4}" have
+    have="$(free_gb)"; have="${have:-0}"
+    [ "$have" -ge "$need" ] && return 0
+    echo "low disk: ${have} GB free, cleaning Docker build cache and dangling images" >>"$LOG"
+    docker builder prune -af >>"$LOG" 2>&1
+    docker image prune -f >>"$LOG" 2>&1
+    have="$(free_gb)"; have="${have:-0}"
+    [ "$have" -ge "$need" ] && return 0
+    result done 0 0 0 "мало места на диске: свободно ${have} ГБ, для сборки нужно ${need} ГБ (обновление не начато, работает прежняя версия)"
+    exit 0
+  }
   deploy() {  # build and start HEAD; on failure go back to $OLD. Prints nothing, writes result, exits.
     cd "$REPO" || exit 1
     if ! docker compose build studio sandbox >>"$LOG" 2>&1; then
-      git_ reset -q --keep "$OLD" >>"$LOG" 2>&1
-      NEW="$OLD"; result done 0 1 1 "новая версия не собралась (старая продолжает работать)"; exit 0
+      rollback
+      NEW="$OLD"; result done 0 1 1 "новая версия не собралась (старая продолжает работать)$(broken_note)"; exit 0
     fi
     local T; T="$(date +%s)"
     rm -f "$U/booted"
@@ -102,15 +122,24 @@ PY
       fi
     done
     docker compose logs --tail 60 studio >>"$LOG" 2>&1
-    git_ reset -q --keep "$OLD" >>"$LOG" 2>&1
+    rollback
     docker compose up -d --build studio sandbox >>"$LOG" 2>&1
     version
-    NEW="$OLD"; result done 0 1 1 "новая версия не запустилась за 4 минуты"
+    NEW="$OLD"; result done 0 1 1 "новая версия не запустилась за 4 минуты$(broken_note)"
     exit 0
   }
 
+  ROLLBACK_BROKEN=0
+  broken_note() { [ "$ROLLBACK_BROKEN" = "1" ] && echo "; ВНИМАНИЕ: откат файлов не удался, на сервере: cd $REPO && git status"; }
   OLD="$(git_ rev-parse HEAD)"; NEW="$OLD"; CHANGES=""
   result running 0 0 0 "обновляюсь"
+  if [ -n "$(git_ status --porcelain --untracked-files=no 2>>"$LOG")" ]; then
+    # tracked files differ from HEAD (an interrupted rollback, a hand edit): building now would ship a mix
+    git_ status --short --untracked-files=no 2>&1 | head -20 >>"$LOG"
+    result done 0 0 0 "файлы на сервере не совпадают с версией в git (обновление не начато). На сервере: cd $REPO && git stash && /update"
+    exit 0
+  fi
+  make_room
 
   if [ "$ACTION" = "self" ]; then
     if [ -f "$U/upgrade.off" ]; then

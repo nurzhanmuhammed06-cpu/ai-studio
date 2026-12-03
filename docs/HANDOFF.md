@@ -101,6 +101,11 @@
 - **Параллельная разработка** (docs/17-parallel.md, CLAUDE.md): цикл upgrade начинается с этапа sync (/update,
   результат с task=id и action=update); конфликт → setting upgrade_blocked (пауза циклов и bug control до удачного
   /update). Сторож пушит HEAD сервера в bruce/self-upgrades после self/revert/слияния и при конфликте (share()).
+- **Сторож и диск** (scripts/wayne_updater.sh): до начала обновления — проверка, что отслеживаемые файлы совпадают с
+  HEAD (иначе отказ с подсказкой `git stash`), и make_room(): при < WAYNE_MIN_FREE_GB (4) чистит `docker builder
+  prune -af` + `image prune -f`, если всё равно мало — не начинает. rollback(): reset --keep, при неудаче --hard,
+  при полной неудаче — пометка в результате. Причина: 03.12 на AWS сборка упала на полном диске, откат не смог
+  переписать файлы, и Bruce остался на старом коде под новым HEAD.
 - **GitHub Copilot** (`cli_agents.CopilotAgent`, /copilot, setting copilot_on): третий в SUCCESSION
   (claude-code → antigravity → copilot → codex). HOME=var/copilot-home; COPILOT_GITHUB_TOKEN передаётся только ему.
   Сборка: INSTALL_COPILOT=1 (npm @github/copilot).
@@ -130,7 +135,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (186 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (190 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

@@ -178,3 +178,28 @@ def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_s
     assert subprocess.run(["git", "-C", str(tmp / "origin"), "rev-parse", "bruce/self-upgrades"],
                           capture_output=True, text=True).stdout.strip() == srv
     assert "слей самоулучшения Bruce" in su.format_result(res)
+
+
+def test_updater_refuses_a_full_disk_and_a_half_rolled_back_tree(server):
+    # what happened on the server: a build on a full disk failed, the rollback could not rewrite the files,
+    # and old files stayed under a new HEAD. Now the updater cleans Docker first and never builds on a full disk,
+    # and it refuses to build when tracked files do not match HEAD.
+    tmp, run_update, push, head = server
+    repo = tmp / "srv"
+    push("новая версия")
+    (tmp / "bin" / "df").write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
+                                    "echo '/dev/root 30000000 29000000 1048576 97% /'\n")  # 1 GB free
+    (tmp / "bin" / "df").chmod(0o755)
+    old = head()
+    res = run_update()
+    assert not res["ok"] and "мало места" in res["message"] and head() == old
+    log = (tmp / "docker.log").read_text()
+    assert "builder prune -af" in log and "image prune -f" in log and "compose build" not in log
+    (tmp / "bin" / "df").unlink()
+
+    (repo / "a.txt").write_text("старый файл под новым HEAD")
+    res = run_update()
+    assert not res["ok"] and "не совпадают" in res["message"] and "git stash" in res["message"] and head() == old
+    _git(repo, "checkout", "--", "a.txt")
+    res = run_update()
+    assert res["ok"] and res["changed"] and head() != old
