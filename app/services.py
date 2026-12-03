@@ -18,7 +18,7 @@ from .video import VideoBuilder
 from .web_agent import WebAgent
 from .studio import DeepProject
 from .coder import CodeAgent, Sandbox
-from .cli_agents import AgyBrain, AntigravityAgent, ClaudeCodeAgent, CodexAgent, GPTBrain
+from .cli_agents import AgyBrain, AntigravityAgent, ClaudeCodeAgent, CodexAgent, GPTBrain, Terminal
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -78,6 +78,13 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
                       agents=[antigravity, codex, claude_agent])  # Google plan first, Claude kept in reserve
+    # Every model gets a terminal in the isolated sandbox: the CLI agents and brains through an MCP server,
+    # the free models in chat through <run>…</run>, the free-model coder through its "run" tool.
+    terminal = Terminal(settings.data_dir / "projects", settings.sandbox_url, settings.sandbox_token,
+                        settings.data_dir / "terminal")
+    for agent in (codex, antigravity, claude_agent):
+        agent.terminal = terminal
+    manager.sandbox = coder.sandbox
     deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
     vm = AzureVM.from_settings(settings)
     hub = WorkerHub(db, settings.data_dir / "workers")

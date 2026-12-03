@@ -4,9 +4,12 @@
 - ChatGPT / Codex (`codex exec`, "Sign in with ChatGPT", the owner's ChatGPT plan) — /gpt on|off.
 
 The coding agent hands a task to the first enabled CLI; if it fails or hits a limit, the next one takes over,
-and the free-model agent always finishes by running and checking the result in the sandbox. The CLIs only
-edit files in the project folder: Claude Code gets file tools only (no shell), Codex runs in its
-workspace-write sandbox, and both get an environment without the bot's secrets.
+and the free-model agent always finishes by running and checking the result in the sandbox.
+
+Every agent works like a developer at a terminal: besides its file tools it gets Bruce's terminal, the MCP
+server app/sandbox_mcp.py, whose `run` tool executes bash in the isolated sandbox container (no secrets, only
+the project folders) in the agent's own project folder. So agents run tests, install packages, read errors and
+fix them until the tests pass. The CLIs themselves get an environment without the bot's secrets.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +25,52 @@ from pathlib import Path
 from . import monitor
 
 LIMIT_HINTS = ("limit", "quota", "rate", "exceeded", "usage", "лимит", "429", "credit")
+
+
+TERMINAL_HINT = (
+    "\n\nУ тебя есть терминал: инструмент `run` (MCP-сервер `sandbox`) выполняет bash-команды в изолированной "
+    "Linux-песочнице прямо в этой папке проекта (Python, pip, node, npm, git; есть интернет для установки пакетов). "
+    "Работай как разработчик: запускай программу и тесты сам, читай ошибки, исправляй и запускай снова, пока всё не "
+    "заработает. Каждый вызов — новая оболочка в той же папке (файлы сохраняются, `cd` и переменные — нет). "
+    "Не запускай интерактивные программы; серверы — только с `timeout N` или в фоне. Не говори, что проверил, "
+    "если не запускал.")
+SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")
+
+
+class Terminal:
+    """Bruce's terminal for the CLI agents: per-run MCP config pointing at the sandbox container.
+
+    The sandbox sees the projects folder as its root, so a project folder is addressed relative to it; work
+    outside it (the brains' empty scratch folders) gets a scratch folder in the sandbox instead."""
+
+    def __init__(self, projects_dir: Path, url: str, token: str, conf_dir: Path):
+        self.projects = Path(projects_dir).resolve()
+        self.url, self.token, self.conf_dir = url, token, Path(conf_dir)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url and self.token)
+
+    def sandbox_cwd(self, cwd: Path, task_id: int) -> str:
+        try:
+            return Path(cwd).resolve().relative_to(self.projects).as_posix() or "."
+        except ValueError:
+            return f"scratch/{task_id}"
+
+    def config(self, cwd: Path, task_id: int) -> Path | None:
+        """Write the MCP server's config (0600), or None when there is no sandbox."""
+        if not self.enabled:
+            return None
+        self.conf_dir.mkdir(parents=True, exist_ok=True)
+        path = self.conf_dir / f"term-{task_id}-{time.time_ns()}.json"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"url": self.url, "token": self.token, "cwd": self.sandbox_cwd(cwd, task_id)}, f)
+        return path
+
+    @staticmethod
+    def server(conf: Path) -> dict:
+        return {"command": sys.executable, "args": [str(SANDBOX_MCP), str(conf)]}
 
 
 @dataclass
@@ -46,6 +96,7 @@ class CLIAgent:
         self.db = db
         self.path = path
         self.installed_enabled = installed_enabled
+        self.terminal: Terminal | None = None  # set by build_services
 
     def available(self) -> bool:
         return self.installed_enabled and shutil.which(self.path) is not None
@@ -60,8 +111,17 @@ class CLIAgent:
     def set_on(self, on: bool) -> None:
         self.db.set_setting(self.setting, bool(on))
 
-    def command(self, prompt: str, cwd: Path) -> list[str]:
+    def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
         raise NotImplementedError
+
+    def term_config(self, cwd: Path, task_id: int) -> Path | None:
+        return self.terminal.config(cwd, task_id) if self.terminal is not None else None
+
+    def attach_terminal(self, cwd: Path, term: Path) -> None:
+        """Agents that read MCP servers from a file in the project (Antigravity) put it there."""
+
+    def detach_terminal(self, cwd: Path) -> None:
+        pass
 
     def parse(self, out: str) -> str:
         return out
@@ -71,14 +131,23 @@ class CLIAgent:
 
     async def run(self, prompt: str, cwd: Path, task_id: int, timeout_s: int = 1800) -> AgentResult:
         started = time.time()
-        proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd), cwd=str(cwd), env=self.env(),
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        term = self.term_config(cwd, task_id)
+        if term:
+            prompt += TERMINAL_HINT
+            self.attach_terminal(cwd, term)
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except TimeoutError:
-            proc.kill()
-            self._log(task_id, started, False, "timeout")
-            return AgentResult(self.name, False, "таймаут")
+            proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd, term), cwd=str(cwd), env=self.env(),
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            except TimeoutError:
+                proc.kill()
+                self._log(task_id, started, False, "timeout")
+                return AgentResult(self.name, False, "таймаут")
+        finally:
+            if term:
+                self.detach_terminal(cwd)
+                term.unlink(missing_ok=True)
         text, errs = out.decode(errors="replace"), err.decode(errors="replace")
         ok = proc.returncode == 0
         self._log(task_id, started, ok, None if ok else errs[-300:])
@@ -124,9 +193,15 @@ class ClaudeCodeAgent(CLIAgent):
         # RESERVE / BALANCED keep the owner's Claude limits for urgent or approved tasks; /claude on = any task.
         return self.allowed_now() and self.reserve.may_use(task["id"], task.get("priority", 2))
 
-    def command(self, prompt: str, cwd: Path) -> list[str]:
-        return [self.path, "-p", prompt, "--output-format", "json", "--permission-mode", "acceptEdits",
-                "--allowedTools", "Read,Write,Edit,MultiEdit,Glob,Grep,LS"]
+    TOOLS = "Read,Write,Edit,MultiEdit,Glob,Grep,LS,TodoWrite,Task,WebSearch,WebFetch"
+
+    def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
+        cmd = [self.path, "-p", prompt, "--output-format", "json", "--permission-mode", "acceptEdits",
+               "--allowedTools", self.TOOLS + (",mcp__sandbox__run" if term else "")]
+        if term:  # its own Bash stays off: commands go to the isolated sandbox, not the bot's container
+            cmd += ["--mcp-config", json.dumps({"mcpServers": {"sandbox": Terminal.server(term)}}),
+                    "--strict-mcp-config", "--disallowedTools", "Bash"]
+        return cmd
 
     def parse(self, out: str) -> str:
         try:
@@ -139,16 +214,26 @@ class CodexAgent(CLIAgent):
     name = "codex"
     setting = "codex_on"
 
-    def command(self, prompt: str, cwd: Path) -> list[str]:
-        return [self.path, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-C", str(cwd), prompt]
+    def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
+        return [self.path, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
+                *codex_terminal_args(term), "-C", str(cwd), prompt]
+
+
+def codex_terminal_args(term: Path | None) -> list[str]:
+    """Codex reads MCP servers from config overrides (TOML values; JSON strings and arrays are valid TOML)."""
+    if not term:
+        return []
+    srv = Terminal.server(term)
+    return ["-c", f"mcp_servers.sandbox.command={json.dumps(srv['command'])}",
+            "-c", f"mcp_servers.sandbox.args={json.dumps(srv['args'])}"]
 
 
 class AntigravityAgent(CLIAgent):
     """Google Antigravity CLI (`agy`, successor of Gemini CLI) under the owner's Google AI plan (Google One).
 
     Headless `agy -p` is allowed by Google's terms and uses the plan's quota. Runs in --mode accept-edits:
-    it may edit files in the project folder but not run shell commands (running and checking happen in
-    Wayne's isolated sandbox afterwards). /agy on|off."""
+    it edits files in the project folder and runs commands through Bruce's terminal (the `sandbox` MCP server
+    in the project's .agents/mcp_config.json, written for the run and removed afterwards). /agy on|off."""
     name = "antigravity"
     setting = "agy_on"
 
@@ -163,8 +248,35 @@ class AntigravityAgent(CLIAgent):
             env["HOME"] = self.home
         return env
 
-    def command(self, prompt: str, cwd: Path) -> list[str]:
+    def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
         return [self.path, "-p", prompt, "--output-format", "json", "--mode", "accept-edits"]
+
+    def attach_terminal(self, cwd: Path, term: Path) -> None:
+        conf = Path(cwd) / ".agents" / "mcp_config.json"
+        if conf.exists():  # the project's own config: keep its servers, add ours, restore it afterwards
+            backup = conf.with_name("mcp_config.json.bruce-backup")
+            shutil.copy2(conf, backup)
+            try:
+                data = json.loads(conf.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                data = {}
+        else:
+            data = {}
+        data.setdefault("mcpServers", {})["sandbox"] = Terminal.server(term)
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def detach_terminal(self, cwd: Path) -> None:
+        conf = Path(cwd) / ".agents" / "mcp_config.json"
+        backup = conf.with_name("mcp_config.json.bruce-backup")
+        if backup.exists():
+            backup.replace(conf)
+            return
+        conf.unlink(missing_ok=True)
+        try:
+            conf.parent.rmdir()  # only if we made it and it is empty
+        except OSError:
+            pass
 
     def parse(self, out: str) -> str:
         try:
@@ -214,13 +326,19 @@ class GPTBrain:
         return "ChatGPT (ваша подписка)"
 
     @staticmethod
-    def render(messages: list[dict[str, str]]) -> str:
+    def render(messages: list[dict[str, str]], terminal: bool = False) -> str:
         parts = []
         for m in messages:
             label = {"system": "ИНСТРУКЦИИ", "user": "ПОЛЬЗОВАТЕЛЬ", "assistant": "ТЫ РАНЬШЕ ОТВЕТИЛ"}.get(m["role"], m["role"])
             parts.append(f"### {label}\n{m['content']}")
-        parts.append("### ЗАДАНИЕ\nОтветь на последнее сообщение пользователя, следуя инструкциям. Только текст "
-                     "ответа: не запускай команды и не меняй файлы.")
+        if terminal:
+            parts.append("### ЗАДАНИЕ\nОтветь на последнее сообщение пользователя, следуя инструкциям. Если для "
+                         "точного ответа нужно что-то посчитать, проверить кодом или посмотреть в интернете — "
+                         "используй терминал: инструмент `run` (MCP-сервер `sandbox`, изолированная песочница). "
+                         "Файлы не меняй. В ответе — только текст ответа.")
+        else:
+            parts.append("### ЗАДАНИЕ\nОтветь на последнее сообщение пользователя, следуя инструкциям. Только текст "
+                         "ответа: не запускай команды и не меняй файлы.")
         return "\n\n".join(parts)
 
     async def ask(self, messages: list[dict[str, str]], task_id: int, timeout_s: int = 240) -> str | None:
@@ -229,8 +347,10 @@ class GPTBrain:
             return None
         self.workdir.mkdir(parents=True, exist_ok=True)
         out_file = self.workdir / f"answer-{task_id}-{time.time_ns()}.txt"
+        term = self.codex.term_config(self.workdir, task_id)  # commands run in the sandbox, not here
         cmd = [self.codex.path, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
-               "-C", str(self.workdir), "--output-last-message", str(out_file), self.render(messages)]
+               *codex_terminal_args(term), "-C", str(self.workdir), "--output-last-message", str(out_file),
+               self.render(messages, terminal=bool(term))]
         started = time.time()
         try:
             proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(self.workdir), env=clean_env(),
@@ -244,6 +364,9 @@ class GPTBrain:
         except OSError as e:
             self.codex._log(task_id, started, False, f"brain: {e}")
             return None
+        finally:
+            if term:
+                term.unlink(missing_ok=True)
         try:
             text = out_file.read_text(encoding="utf-8").strip() if out_file.exists() else ""
         finally:
@@ -320,9 +443,13 @@ class AgyBrain:
         scratch = self.workdir / f"t{task_id}-{time.time_ns()}"  # empty: nothing for it to edit
         scratch.mkdir(parents=True, exist_ok=True)
         started = time.time()
+        term = self.agy.term_config(scratch, task_id)
+        if term:
+            self.agy.attach_terminal(scratch, term)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *self.agy.command(GPTBrain.render(messages), scratch), cwd=str(scratch), env=self.agy.env(),
+                *self.agy.command(GPTBrain.render(messages, terminal=bool(term)), scratch, term), cwd=str(scratch),
+                env=self.agy.env(),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
@@ -335,6 +462,8 @@ class AgyBrain:
             return None
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+            if term:
+                term.unlink(missing_ok=True)
         text = self.agy.parse(out.decode(errors="replace")).strip() if proc.returncode == 0 else ""
         ok = bool(text)
         self._log(task_id, started, ok, None if ok else err.decode(errors="replace")[-300:])
@@ -366,14 +495,14 @@ def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[s
 
 
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
-                   skip: set[str] = frozenset()) -> tuple[AgentResult | None, list[str]]:
+                   skip: set[str] = frozenset(), timeout_s: int = 1800) -> tuple[AgentResult | None, list[str]]:
     """Try allowed agents in order; return (first success or None, names tried)."""
     tried: list[str] = []
     for a in agents:
         if a.name in skip or not a.allowed(task):
             continue
         tried.append(a.name)
-        res = await a.run(prompt, cwd, task["id"])
+        res = await a.run(prompt, cwd, task["id"], timeout_s)
         note(task["id"], "handoff", f"→ {a.name}: {'ok' if res.ok else ('лимит' if res.limited else 'ошибка')}")
         if res.ok:
             return res, tried

@@ -25,6 +25,15 @@ from .tasks import TaskEngine
 
 log = logging.getLogger(__name__)
 
+CHAT_RUN_ROUNDS = 3
+RUN_RE = re.compile(r"<run(?:\s+timeout=\"?(\d+)\"?)?>(.*?)</run>", re.S)
+TERMINAL_RULES = (
+    "У тебя есть терминал — изолированная Linux-песочница (Python, pip, node, интернет для пакетов, без секретов). "
+    "Если для точного ответа нужно что-то посчитать, проверить кодом, скачать или посмотреть — вместо ответа "
+    "напиши ровно одну команду: <run>bash-команда</run> (можно <run timeout=\"300\">…</run>, до 600 с). "
+    "Получишь её вывод и продолжишь; так можно до 3 раз. Когда данных хватает — дай обычный ответ без <run>. "
+    "Не говори, что запускал, если не запускал.")
+
 SYSTEM_PROMPT = (
     "Ты — Bruce (раньше назывался Wayne), личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
     "Отвечай по-русски, кратко и по делу, удобно для чтения на смартфоне. "
@@ -167,6 +176,7 @@ class AIManager:
         self._bg: set = set()
         # set by build_services: GPTBrain (ChatGPT through the owner's plan) for the thinking calls
         self.brain = None
+        self.sandbox = None  # coder.Sandbox: the terminal for the free models in chat
         self.heavy_brain = None  # AgyBrain: Antigravity for heavy=True calls
 
     @property
@@ -322,14 +332,45 @@ class AIManager:
                            "используй, если речь о том же):\n" + other)
         messages = [{"role": "system", "content": system}, *history,
                     {"role": "user", "content": text}]
+        terminal = not sensitive and self.sandbox is not None and self.sandbox.enabled
+        if terminal:
+            messages[0]["content"] += "\n\n" + TERMINAL_RULES
         answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=sensitive,
                                         strong=True)
+        if terminal:
+            answer, model = await self._terminal_rounds(task, messages, answer, model, text)
         if self.memory and task.get("chat_id"):
             self.memory.add_turn(task["chat_id"], "user", text)
             self.memory.add_turn(task["chat_id"], "assistant", answer)
             if not sensitive:
                 self._learn_later(task)
         return f"{answer}\n\n— {model}"
+
+    async def _terminal_rounds(self, task: dict[str, Any], messages: list[dict[str, str]], answer: str, model: str,
+                               text: str) -> tuple[str, str]:
+        """The model asked for a command: run it in the sandbox, give it the output, ask again (a few rounds)."""
+        cwd = f"scratch/chat-{abs(int(task.get('chat_id') or task['id']))}"
+        for _ in range(CHAT_RUN_ROUNDS):
+            m = RUN_RE.search(answer)
+            if not m:
+                break
+            cmd, timeout = m.group(2).strip(), min(int(m.group(1) or 120), 600)
+            if self.tasks is not None:
+                self.tasks.note(task["id"], "progress", f"терминал: {cmd[:200]}")
+            try:
+                r = await self.sandbox.run(cwd, cmd, timeout)
+                out = (f"exit code: {r.get('code')}\n{(r.get('stdout') or '')[-6000:]}"
+                       f"\n{(r.get('stderr') or '')[-3000:]}").strip()
+            except Exception as e:  # noqa: BLE001 — the sandbox being down must not break the answer
+                out = f"песочница недоступна: {e}"
+            messages += [{"role": "assistant", "content": m.group(0)},
+                         {"role": "user", "content": f"Вывод команды:\n{out}\n\nПродолжай: ещё одна <run> или "
+                                                     f"окончательный ответ на «{text[:300]}»."}]
+            answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=False,
+                                            strong=True)
+        if RUN_RE.search(answer):  # out of rounds: no raw tags in the reply
+            answer = RUN_RE.sub("", answer).strip() or "Не успел довести проверку до конца — спросите ещё раз."
+        return answer, model
 
     def _learn_later(self, task: dict[str, Any]) -> None:
         """Every few messages: durable facts from the dialog go into long-term memory, in the background."""

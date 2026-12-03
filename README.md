@@ -9,6 +9,8 @@
 модели заранее (`/schedule каждый день 9:00 @claude …`, [docs/15-schedule.md](docs/15-schedule.md)).
 Bruce сам ловит свои ошибки и исправляет их (с тестами, выкаткой и откатом): `/bugs`, «исправь эту ошибку» —
 [docs/16-bugs.md](docs/16-bugs.md). Чат помнит другие чаты, задачи и сам пополняет долговременную память.
+Терминал есть у всех моделей: у Claude Code, ChatGPT/Codex, Antigravity и у бесплатных моделей в чате.
+Это изолированная песочница без ключей, подробнее — [docs/18-terminal.md](docs/18-terminal.md).
 
 ## Phase 0 — исследование и аудит (готово 01.12.2026)
 
@@ -144,8 +146,10 @@ Wayne может отдавать задачи `/code` сильным агент
 - `/gpt on|off`, `/claude on|off` — включить или выключить агента (`/claude off` полностью отключает Claude,
   ваши лимиты Claude не тратятся, его задачи берёт Antigravity → ChatGPT → бесплатные). На лимите подписки Claude
   сам отдыхает 5 ч. Без аргумента — текущее состояние.
-- Агенты получают окружение без ключей бота. Claude Code работает только с файловыми инструментами (без shell),
-  Codex — в своём режиме `workspace-write`.
+- Агенты получают окружение без ключей бота. У каждого есть терминал Bruce — MCP-инструмент `run`, который
+  выполняет команды в изолированной песочнице, в папке проекта ([docs/18-terminal.md](docs/18-terminal.md)).
+  Агенты сами запускают тесты и исправляют ошибки. Свой Bash у Claude Code выключен, Codex работает в режиме
+  `workspace-write`.
 - Установка на сервере: в `.env` `INSTALL_CODEX=1 CODEX_ENABLED=true` и/или `INSTALL_CLAUDE=1 CLAUDE_ENABLED=true`,
   затем `docker compose build studio && docker compose up -d`. Вход делает сам владелец:
   `docker compose exec studio codex login --device-auth` (код вводится в вашем браузере) и
@@ -166,8 +170,8 @@ Wayne может отдавать задачи `/code` сильным агент
 ## Antigravity из Google One (/agy)
 
 Агент кода Google (`agy`, преемник Gemini CLI) под вашим входом Google AI (Google One). Wayne вызывает
-`agy -p … --output-format json --mode accept-edits`: агент правит файлы проекта, но не запускает команды —
-запуск и проверка идут в песочнице Wayne. Квота — из вашего тарифа; при лимите задачу подхватывает следующий агент.
+`agy -p … --output-format json --mode accept-edits`: агент правит файлы проекта, а команды запускает через
+терминал Bruce в песочнице (MCP-сервер в `.agents/mcp_config.json` проекта, только на время работы). Квота — из вашего тарифа; при лимите задачу подхватывает следующий агент.
 Ставится при сборке сам (официальный установщик с проверкой SHA-512, `INSTALL_AGY=1` по умолчанию) и включён
 (`ANTIGRAVITY_ENABLED=true`). Один раз войдите своим аккаунтом Google:
 `docker compose exec -it -e HOME=/srv/var/agy-home studio agy` — вход хранится в `var/agy-home` и переживает пересборку.

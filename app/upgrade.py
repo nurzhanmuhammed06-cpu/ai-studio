@@ -43,7 +43,7 @@ BUG_CANARY_S = 3600  # a bug fix is small and targeted: watch it for an hour, so
 DEPLOY_WAIT_S = 40 * 60
 DEPLOY_POLL_S = 20
 MAX_PATCH_LINES = 4000
-MAX_FIX_ROUNDS = 1
+MAX_FIX_ROUNDS = 2  # agents test their own work in the terminal; two more tries after a failed exam
 JOURNAL_MAX = 100
 SYNC_FRESH_S = 15 * 60  # a sync this recent is enough for the next cycle
 
@@ -83,13 +83,14 @@ CODE_PROMPT = (
     "Ты улучшаешь собственный код ИИ-студии Bruce. В этой папке — копия его исходников: app (код), tests "
     "(pytest), scripts, data. Задача этого цикла:\n{proposal}\n\n"
     "Сделай изменение полностью и аккуратно, в стиле существующего кода. Добавь или обнови тесты в tests/, "
-    "которые доказывают улучшение. Проверка: `bash .upgrade/exam.sh install` (один раз ставит зависимости), "
-    "затем `bash .upgrade/exam.sh` — все тесты должны пройти. Не удаляй и не ослабляй существующие тесты, "
+    "которые доказывают улучшение. Проверяй сам в терминале (инструмент run): `bash .upgrade/exam.sh install` "
+    "(один раз ставит зависимости), затем `bash .upgrade/exam.sh` или только нужные тесты `bash .upgrade/exam.sh "
+    "tests/test_x.py`; исправляй и запускай снова, пока все тесты не пройдут. Не удаляй и не ослабляй существующие тесты, "
     "если изменение их не отменяет по смыслу. Не трогай папку .upgrade.\n" + RULES)
 
 FIX_PROMPT = (
     "Изменение «{title}» в этой папке не прошло экзамен (тесты). Исправь код (не ослабляя тесты), чтобы все "
-    "тесты прошли. Проверка: `bash .upgrade/exam.sh`.\n\nИтог экзамена:\n{exam}")
+    "тесты прошли. Запусти `bash .upgrade/exam.sh` в терминале (инструмент run), исправляй и повторяй, пока всё не пройдёт.\n\nИтог экзамена:\n{exam}")
 
 REVIEW_PROMPT = (
     "Ты — строгий ревьюер изменений, которые ИИ-студия Bruce сделала в своём коде сама. Изменение уже прошло "
@@ -98,7 +99,8 @@ REVIEW_PROMPT = (
     'Ответь ТОЛЬКО JSON: {"verdict":"ship|reject","notes":"коротко, по-русски, что хорошо и что плохо"}.')
 
 EXAM_SH = """#!/usr/bin/env bash
-# Upgrade control's exam, run in the sandbox container (no secrets): `install` once, then the test suite.
+# Upgrade control's exam, run in the sandbox container (no secrets): `install` once, then the test suite
+# (or the tests named as arguments: `bash .upgrade/exam.sh tests/test_x.py`).
 V=/work/.upgrade-venv
 if [ "$1" = "install" ]; then
   [ -x "$V/bin/python" ] || python -m venv "$V" || exit 3
@@ -106,7 +108,7 @@ if [ "$1" = "install" ]; then
     || { tail -30 /tmp/upgrade-pip.log; exit 3; }
   echo "deps ok"; exit 0
 fi
-"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" --continue-on-collection-errors -rfE 2>&1 | tail -80
+"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" --continue-on-collection-errors -rfE "$@" 2>&1 | tail -80
 exit "${PIPESTATUS[0]}"
 """
 
@@ -545,6 +547,7 @@ class UpgradeControl:
                                 priority=task.get("priority", 3), parent_id=tid)
         who, skip = successor(self.agents, agent_choice(self.db))
         self.tasks.checkpoint(cid, {"project": f"upgrade-{tid}", "quiet": True, "max_steps": 40,
+                                    "agent_timeout_s": 3600,  # time to run the tests and fix in the terminal
                                     "prefer_agent": who, "skip_agents": skip})
         self.tasks.note(tid, "handoff", f"код пишет: {AGENT_LABELS.get(who, who)}")
         if self.claude is not None and who == "claude-code":

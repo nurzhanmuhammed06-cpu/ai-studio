@@ -101,6 +101,11 @@
 - **Параллельная разработка** (docs/17-parallel.md, CLAUDE.md): цикл upgrade начинается с этапа sync (/update,
   результат с task=id и action=update); конфликт → setting upgrade_blocked (пауза циклов и bug control до удачного
   /update). Сторож пушит HEAD сервера в bruce/self-upgrades после self/revert/слияния и при конфликте (share()).
+- **Терминал у всех моделей** (docs/18-terminal.md): `app/sandbox_mcp.py` — MCP-сервер (stdio, stdlib),
+  инструмент `run` → POST /run песочницы. `cli_agents.Terminal` пишет конфиг на запуск (0600, удаляется):
+  Claude `--mcp-config` + `mcp__sandbox__run` (Bash запрещён), Codex `-c mcp_servers.sandbox.*`, Antigravity
+  `.agents/mcp_config.json` в проекте (временно); GPTBrain/AgyBrain — то же в scratch/{task}. Бесплатные модели
+  в чате: `<run>…</run>` → manager._terminal_rounds (до 3 раз, scratch/chat-{chat}).
 - **Bug finder** (`app/bug_finder.py`, main.bugfinder_watch): patrol через aiohttp TestServer с кодом WebApp (GET API,
   SAFE_COMMANDS в тестовом веб-чате, upload/file, расписание), Playwright по вкладкам (компьютер и телефон),
   check_data; находки → bugs.record(source="finder", kind=…). Отчёт — web-чат «🔎 Bug finder» (setting bugfinder_conv).
@@ -122,7 +127,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (179 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (185 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
