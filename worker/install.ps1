@@ -63,8 +63,35 @@ Register-ScheduledTask -TaskName "WayneWorker" -Action $action -Trigger $trigger
     -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Highest -Force | Out-Null
 Start-ScheduledTask -TaskName "WayneWorker"
 
+# 5. Computer use (/pc): a second copy of the worker in the visible Windows session. Windows logs this user in
+#    automatically at boot (Sysinternals Autologon keeps the password encrypted as an LSA secret), so when Wayne
+#    switches the VM on, the desktop is there without RDP.
+Write-Host "== Desktop control: automatic logon + desktop worker"
+$al = "$dir\Autologon64.exe"
+if (-not (Test-Path $al)) {
+    Invoke-WebRequest "https://live.sysinternals.com/Autologon64.exe" -OutFile $al -UseBasicParsing
+}
+$user = $cred.GetNetworkCredential()
+& $al /accepteula $user.UserName $(if ($user.Domain) { $user.Domain } else { $env:USERDOMAIN }) $user.Password | Out-Null
+$runDesk = "`"$dir\agent.py`" --env `"$dir\worker.env`" --desktop"
+$deskAction = New-ScheduledTaskAction -Execute "$dir\python\pythonw.exe" -Argument $runDesk -WorkingDirectory $dir
+$deskPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName "WayneDesktop" -Action $deskAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) `
+    -Principal $deskPrincipal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName "WayneDesktop"
+# Closing RDP with the X locks the screen and Wayne cannot see it; this shortcut leaves RDP but keeps the desktop.
+@"
+@echo off
+for /f "skip=1 tokens=3" %%s in ('query user %USERNAME%') do (%windir%\System32\tscon.exe %%s /dest:console)
+"@ | Set-Content "$dir\keep-desktop.cmd" -Encoding ASCII
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:PUBLIC\Desktop\Wayne - disconnect, keep screen.lnk")
+$lnk.TargetPath = "powershell.exe"
+$lnk.Arguments = "-WindowStyle Hidden -Command `"Start-Process '$dir\keep-desktop.cmd' -Verb RunAs`""
+$lnk.Save()
+
 Write-Host ""
 Write-Host "DONE. Worker '$Name' is running and will start at every boot."
 Write-Host "Check in Telegram: /workers (it should be green)."
 Write-Host "Next: install Unity Hub + Unity 6 (with WebGL Build Support), Blender, GIMP 3."
 Write-Host "After installing programs: Stop-ScheduledTask WayneWorker; Start-ScheduledTask WayneWorker"
+Write-Host "Leave RDP with the desktop shortcut 'Wayne - disconnect, keep screen' (not the X), so /pc can see the screen."

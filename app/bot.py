@@ -58,7 +58,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (Wayne и сам включает её под задачу и выключает после)
-<b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине)
+<b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
@@ -68,7 +68,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -370,15 +370,16 @@ def build_router(s: Services) -> Router:
             return
         await m.answer(start_work(s, m.chat.id, "deep", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
 
-    @r.message(Command("unity", "blender", "image", "win"))
+    @r.message(Command("unity", "blender", "image", "win", "pc"))
     async def remote_work(m: Message, command: CommandObject):
-        kind = {"win": "remote"}.get(command.command, command.command)
+        kind = {"win": "remote", "pc": "desktop"}.get(command.command, command.command)
         text = (command.args or "").strip()
         if not text:
             examples = {"unity": "/unity 3D-раннер: шар катится по платформам, монеты, препятствия",
                         "blender": "/blender низкополигональный домик у озера на закате",
                         "image": "/image постер для игры: космос, корабль, крупный заголовок",
-                        "remote": "/win Get-ChildItem C:\\"}
+                        "remote": "/win Get-ChildItem C:\\",
+                        "desktop": "/pc открой Unity Hub и проверь, какая версия редактора установлена"}
             await m.answer(f"Например: {examples[kind]}", parse_mode=None)
             return
         if not s.security.accepts_new_work():

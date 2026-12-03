@@ -10,6 +10,8 @@ Capabilities (found automatically, sent with every heartbeat):
 - blender    Blender (BLENDER_PATH or the default install): run a bpy script in background mode;
 - photoshop  Adobe Photoshop if installed (PHOTOSHOP_PATH): run an ExtendScript .jsx;
 - gimp       GIMP 3 (GIMP_PATH): run a Python-Fu script in batch mode (the free replacement for Photoshop).
+- desktop    (`--desktop`, a second copy started at logon in the visible Windows session) computer use:
+             screenshot of the screen, mouse clicks, typing, keys. The core's vision model decides each step.
 
 Config (worker.env next to this file, or environment): CORE_URL, WORKER_TOKEN, WORKER_NAME, WORK_DIR.
 Run:  python agent.py --env worker.env
@@ -36,7 +38,7 @@ from pathlib import Path
 WINDOWS = os.name == "nt"
 POLL_S = 5
 PROGRESS_S = 60
-VERSION = "1"
+VERSION = "2"
 
 
 def log(msg: str) -> None:
@@ -460,7 +462,239 @@ def job_script(job: Job, work: Path, tools: dict) -> dict:
             "files": files}
 
 
-JOBS = {"shell": job_shell, "unity": job_unity, "blender": job_script, "photoshop": job_script, "gimp": job_script}
+# --- desktop (computer use) --------------------------------------------------------------------------------
+class DesktopError(RuntimeError):
+    pass
+
+
+def png_bytes(w: int, h: int, bgra: bytes) -> bytes:
+    """Encode a top-down BGRA screen buffer as an RGB PNG (stdlib only)."""
+    import struct
+    import zlib
+    rgb = bytearray(w * h * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
+    stride = w * 3
+    raw = b"".join(b"\x00" + bytes(rgb[y * stride:(y + 1) * stride]) for y in range(h))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+VK = {"enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "backspace": 0x08, "delete": 0x2E,
+      "del": 0x2E, "space": 0x20, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,
+      "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D, "ctrl": 0x11, "control": 0x11, "shift": 0x10,
+      "alt": 0x12, "win": 0x5B, "windows": 0x5B, "menu": 0x5D, "printscreen": 0x2C,
+      **{f"f{i}": 0x6F + i for i in range(1, 13)}}
+
+
+def key_codes(combo: str) -> list[int]:
+    """'ctrl+shift+s' → virtual-key codes, pressed in order and released in reverse."""
+    out = []
+    for part in str(combo).lower().replace(" ", "").split("+"):
+        if part in VK:
+            out.append(VK[part])
+        elif len(part) == 1 and (part.isalnum()):
+            out.append(ord(part.upper()))
+        else:
+            raise DesktopError(f"неизвестная клавиша: {part}")
+    if not out:
+        raise DesktopError("пустое сочетание клавиш")
+    return out
+
+
+class WinDesktop:
+    """Screen, mouse and keyboard of the visible Windows session through user32/gdi32 (ctypes)."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as wt
+        self.c = ctypes
+        self.user32, self.gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels, so clicks land where the model saw
+        except Exception:  # noqa: BLE001
+            self.user32.SetProcessDPIAware()
+        vp = ctypes.c_void_p
+        for name, args, res in (("GetDC", [vp], vp), ("ReleaseDC", [vp, vp], ctypes.c_int)):
+            f = getattr(self.user32, name)
+            f.argtypes, f.restype = args, res
+        for name, args, res in (
+                ("CreateCompatibleDC", [vp], vp), ("CreateCompatibleBitmap", [vp, ctypes.c_int, ctypes.c_int], vp),
+                ("SelectObject", [vp, vp], vp), ("DeleteObject", [vp], wt.BOOL), ("DeleteDC", [vp], wt.BOOL),
+                ("BitBlt", [vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int,
+                            ctypes.c_int, wt.DWORD], wt.BOOL),
+                ("GetDIBits", [vp, vp, wt.UINT, wt.UINT, vp, vp, wt.UINT], ctypes.c_int)):
+            f = getattr(self.gdi32, name)
+            f.argtypes, f.restype = args, res
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
+                        ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                        ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", ctypes.c_ulong), ("wParamL", ctypes.c_ushort), ("wParamH", ctypes.c_ushort)]
+
+        class U(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong), ("u", U)]
+        self.MOUSEINPUT, self.KEYBDINPUT, self.INPUT = MOUSEINPUT, KEYBDINPUT, INPUT
+
+    def size(self) -> tuple[int, int]:
+        return self.user32.GetSystemMetrics(0), self.user32.GetSystemMetrics(1)
+
+    def screenshot(self, path: Path) -> tuple[int, int]:
+        c = self.c
+        w, h = self.size()
+        hdc = self.user32.GetDC(None)
+        if not hdc:
+            raise DesktopError("нет доступа к экрану")
+        mdc = self.gdi32.CreateCompatibleDC(hdc)
+        bmp = self.gdi32.CreateCompatibleBitmap(hdc, w, h)
+        try:
+            self.gdi32.SelectObject(mdc, bmp)
+            ok = self.gdi32.BitBlt(mdc, 0, 0, w, h, hdc, 0, 0, 0x00CC0020 | 0x40000000)  # SRCCOPY|CAPTUREBLT
+            header = (c.c_uint32 * 11)(40, w & 0xFFFFFFFF, (-h) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0)
+            buf = c.create_string_buffer(w * h * 4)
+            lines = self.gdi32.GetDIBits(mdc, bmp, 0, h, buf, header, 0)
+        finally:
+            self.gdi32.DeleteObject(bmp)
+            self.gdi32.DeleteDC(mdc)
+            self.user32.ReleaseDC(None, hdc)
+        raw = buf.raw
+        if not ok or lines != h or not any(raw[i] for i in range(0, len(raw), 4093)):
+            raise DesktopError("экран недоступен: Windows заблокирована или сеанс RDP отключён. Перезапустите "
+                               "машину (/vm stop, затем задача включит её сама) или выйдите из RDP ярлыком "
+                               "«Wayne: отключиться, не закрывая экран»")
+        path.write_bytes(png_bytes(w, h, raw))
+        return w, h
+
+    def _send(self, *inputs) -> None:
+        arr = (self.INPUT * len(inputs))(*inputs)
+        self.user32.SendInput(len(inputs), arr, self.c.sizeof(self.INPUT))
+
+    def _mouse(self, flags: int, data: int = 0):
+        i = self.INPUT(type=0)
+        i.u.mi = self.MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, 0)
+        return i
+
+    def _key(self, vk: int = 0, scan: int = 0, flags: int = 0):
+        i = self.INPUT(type=1)
+        i.u.ki = self.KEYBDINPUT(vk, scan, flags, 0, 0)
+        return i
+
+    def move(self, x: int, y: int) -> None:
+        self.user32.SetCursorPos(int(x), int(y))
+
+    def click(self, x: int, y: int, button: str = "left", count: int = 1) -> None:
+        down, up = {"left": (2, 4), "right": (8, 0x10), "middle": (0x20, 0x40)}.get(button, (2, 4))
+        self.move(x, y)
+        time.sleep(0.05)
+        for _ in range(max(1, min(3, count))):
+            self._send(self._mouse(down), self._mouse(up))
+            time.sleep(0.08)
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        self.move(x1, y1)
+        self._send(self._mouse(2))
+        for k in range(1, 11):
+            self.move(x1 + (x2 - x1) * k // 10, y1 + (y2 - y1) * k // 10)
+            time.sleep(0.03)
+        self._send(self._mouse(4))
+
+    def scroll(self, x: int, y: int, amount: int) -> None:
+        self.move(x, y)
+        self._send(self._mouse(0x0800, int(amount) * 120))  # positive: up
+
+    def keys(self, combo: str) -> None:
+        codes = key_codes(combo)
+        self._send(*[self._key(vk) for vk in codes], *[self._key(vk, flags=2) for vk in reversed(codes)])
+
+    def type(self, text: str) -> None:
+        for ch in str(text):
+            if ch == "\n":
+                self.keys("enter")
+                continue
+            units = ch.encode("utf-16-le")
+            for k in range(0, len(units), 2):
+                code = int.from_bytes(units[k:k + 2], "little")
+                self._send(self._key(scan=code, flags=4), self._key(scan=code, flags=4 | 2))
+            time.sleep(0.01)
+
+
+DESKTOP = None  # WinDesktop on Windows; tests put a fake here
+
+
+def do_action(d, a: dict) -> str:
+    kind = a.get("action")
+    num = lambda k: int(float(a.get(k) or 0))  # noqa: E731
+    if kind == "click":
+        d.click(num("x"), num("y"), str(a.get("button") or "left"), int(a.get("count") or 1))
+    elif kind == "double_click":
+        d.click(num("x"), num("y"), "left", 2)
+    elif kind == "right_click":
+        d.click(num("x"), num("y"), "right", 1)
+    elif kind == "move":
+        d.move(num("x"), num("y"))
+    elif kind == "drag":
+        d.drag(num("x"), num("y"), num("x2"), num("y2"))
+    elif kind == "scroll":
+        d.scroll(num("x"), num("y"), int(a.get("amount") or -3))
+    elif kind == "type":
+        d.type(str(a.get("text") or "")[:5000])
+    elif kind == "key":
+        d.keys(str(a.get("keys") or ""))
+    elif kind == "wait":
+        time.sleep(max(0.0, min(15.0, float(a.get("seconds") or 1))))
+    elif kind == "run":
+        target = str(a.get("target") or "")
+        if not target:
+            raise DesktopError("run: не указано, что запустить")
+        subprocess.Popen(["cmd", "/c", "start", "", target] if WINDOWS else [target])
+    else:
+        raise DesktopError(f"неизвестное действие: {kind}")
+    return kind
+
+
+def job_desktop(job: Job, work: Path, tools: dict) -> dict:
+    global DESKTOP
+    if DESKTOP is None:
+        if not WINDOWS:
+            return {"ok": False, "error": "управление экраном есть только на Windows"}
+        DESKTOP = WinDesktop()
+    d = DESKTOP
+    actions = list(job.payload.get("actions") or [])[:20]
+    done, errors = [], []
+    job.say(f"действия: {len(actions)}")
+    for a in actions:
+        if job.stopped.is_set():
+            break
+        try:
+            done.append(do_action(d, a))
+        except Exception as e:  # noqa: BLE001 — tell the model, it decides what next
+            errors.append(f"{a.get('action')}: {e}")
+            break
+        time.sleep(0.4)
+    time.sleep(float(job.payload.get("settle") or 1.0))
+    out = work / "desktop" / f"shot-{job.id}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        w, h = d.screenshot(out)
+    except DesktopError as e:
+        return {"ok": False, "error": str(e), "result": {"fatal": True, "done": done, "errors": errors}}
+    final = out.with_name("shot.png")
+    shutil.copyfile(out, final)
+    return {"ok": True, "files": [final], "result": {"w": w, "h": h, "done": done, "errors": errors}}
+
+
+JOBS = {"desktop": job_desktop, "shell": job_shell, "unity": job_unity, "blender": job_script, "photoshop": job_script, "gimp": job_script}
 
 
 def run_job(core: Core, raw: dict, work: Path, tools: dict) -> None:
@@ -491,6 +725,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=str(Path(__file__).with_name("worker.env")))
     ap.add_argument("--once", action="store_true", help="exit after one job (tests)")
+    ap.add_argument("--desktop", action="store_true",
+                    help="computer use only: run in the visible Windows session (started at logon)")
     args = ap.parse_args()
     read_env(args.env)
     url, token = os.environ.get("CORE_URL", ""), os.environ.get("WORKER_TOKEN", "")
@@ -501,6 +737,9 @@ def main() -> int:
     work = Path(os.environ.get("WORK_DIR") or (Path.home() / "wayne-work"))
     tools = find_tools()
     caps = ["shell", *[c for c in ("unity", "blender", "photoshop", "gimp") if c in tools]]
+    poll = POLL_S
+    if args.desktop:
+        name, caps, poll = f"{name}-desktop", ["desktop"], 1  # quick steps: the model waits for each screenshot
     info = {"os": platform.platform(), "version": VERSION, "tools": {k: os.path.basename(v) for k, v in tools.items()}}
     core = Core(url, token, name)
     log(f"worker {name}: {', '.join(caps)} → {url}")
@@ -515,13 +754,13 @@ def main() -> int:
                 continue
         except urllib.error.HTTPError as e:
             log(f"core answered {e.code}" + (" — wrong WORKER_TOKEN?" if e.code == 401 else ""))
-            time.sleep(60 if e.code == 401 else POLL_S)
+            time.sleep(60 if e.code == 401 else poll)
             continue
         except (urllib.error.URLError, OSError) as e:
             log(f"core unreachable: {e}")
             time.sleep(30)
             continue
-        time.sleep(POLL_S)
+        time.sleep(poll)
 
 
 if __name__ == "__main__":

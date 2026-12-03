@@ -44,7 +44,7 @@ VM_BOOT_WAIT_S = 20 * 60    # how long to wait for the worker after switching th
 JOB_TIMEOUT_S = 3 * 3600
 IDLE_STOP_S = 20 * 60
 CHECK_S = 30
-VM_CAPS = {"shell", "unity", "blender", "photoshop", "gimp"}  # what the Azure Windows VM's worker can do
+VM_CAPS = {"shell", "unity", "blender", "photoshop", "gimp", "desktop"}  # what the Azure Windows VM's worker can do
 
 WORKER_HELP = ("Как подключить: docs/09-worker.md (Tailscale на сервере и на Windows-машине, затем одна "
                "команда PowerShell на машине).")
@@ -206,8 +206,9 @@ class RemoteRunner:
 
     @property
     def handlers(self):
+        from .desktop import DesktopRunner
         return {"remote": self.handle_shell, "unity": self.handle_unity, "blender": self.handle_script,
-                "image": self.handle_script}
+                "image": self.handle_script, "desktop": DesktopRunner(self, self.m, self.tasks).handle}
 
     def _known_caps(self) -> set[str]:
         """Capabilities of every worker seen so far (online or not): what the VM can do once switched on."""
