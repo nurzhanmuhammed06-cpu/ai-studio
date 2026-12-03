@@ -471,4 +471,5 @@ async function pollFeed(first) {
 }
 function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on); }
 
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 boot();

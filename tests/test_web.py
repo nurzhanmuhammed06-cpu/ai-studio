@@ -45,6 +45,7 @@ async def test_login_required_and_wrong_password_locks(client):
     c, _s, _ = client
     assert (await c.get("/api/convs")).status == 401
     assert (await c.get("/")).status == 200  # the page itself loads (it shows the login form)
+    assert (await c.get("/sw.js")).status == 200 and (await c.get("/static/manifest.webmanifest")).status == 200
     for _ in range(5):
         assert (await c.post("/api/login", json={"password": "nope"})).status == 401
     assert (await c.post("/api/login", json={"password": "correct horse"})).status == 429  # locked

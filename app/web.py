@@ -268,6 +268,10 @@ class WebApp:
             return web.json_response({"error": f"{type(e).__name__}: {monitor.mask(str(e))[:300]}"}, status=500)
 
     # ---- static ----
+    async def service_worker(self, _request: web.Request):
+        return web.FileResponse(UI_DIR / "sw.js", headers={"Content-Type": "application/javascript",
+                                                           "Cache-Control": "no-cache"})
+
     async def index(self, _request: web.Request):
         return web.FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -720,7 +724,7 @@ class WebApp:
 
     def routes(self) -> list:
         return [
-            web.get("/", self.index), web.get("/app", self.index),
+            web.get("/", self.index), web.get("/app", self.index), web.get("/sw.js", self.service_worker),
             web.static("/static", UI_DIR, show_index=False),
             web.post("/api/login", self.login), web.post("/api/logout", self.logout), web.get("/api/me", self.me),
             web.get("/api/convs", self.convs), web.post("/api/convs", self.conv_create),
