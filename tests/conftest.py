@@ -16,7 +16,7 @@ def spec(id_, provider, *, quality=5, local=False, trains=False, cost=0.0, comps
 
 
 class FakeLLM:
-    """httpx transport: per-host behaviour ('ok' | 'fail' | '429')."""
+    """httpx transport: per-host behaviour ('ok' | 'fail' (500) | '429' | 'quota' | any status code)."""
 
     def __init__(self, behaviour: dict[str, str] | None = None, delay: float = 0.0, responder=None):
         self.behaviour = behaviour or {}
@@ -39,6 +39,10 @@ class FakeLLM:
             return httpx.Response(500, json={"error": "boom"})
         if b == "429":
             return httpx.Response(429, json={"error": "rate"})
+        if b == "quota":
+            return httpx.Response(429, json={"error": {"message": "Quota exceeded for metric: requests per day"}})
+        if b.isdigit():
+            return httpx.Response(int(b), json={"error": f"status {b}"})
         return httpx.Response(200, json={
             "choices": [{"message": {"content": self.responder(body["messages"]) if self.responder
                                      else f"answer from {host}"}}],

@@ -2,37 +2,59 @@
 from __future__ import annotations
 
 import html
+from pathlib import Path
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BotCommand, Message, TelegramObject
+from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+                           Message, TelegramObject)
 
+from . import approvals
+from .azure_vm import POWER_RU, AzureVMError
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
+from .dispatch import start_work
+from .intent import quick_intent
 from .manager import classify
 from .memory import SECTIONS, SecretRefused
 from .router import RouterMode
 from .security import Permission, SystemMode
 from .services import Services
 from .tasks import PRIORITY_NAMES
+from .tasks import Status as TaskStatus
 
 log = logging.getLogger(__name__)
 TG_LIMIT = 4000
 
+PROJECT_ACCEPTED = (" Работаю на бесплатных моделях, без Claude: спланирую файлы, напишу их по одному, проверю "
+                    "и пришлю архив. Это может занять 10–30 минут; если модели заняты, продолжу сам. "
+                    "Ход работы: /task ID")
+
+VIDEO_ACCEPTED = (" Без Claude: напишу сценарий, озвучу, сделаю слайды и смонтирую MP4 с обложкой. "
+                  "Обычно 5–15 минут. Ход работы: /task ID")
+
 STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting": "⏳",
                "failed": "❌", "completed": "✅", "cancelled": "🚫"}
 
-HELP = """<b>Steinway</b> · Autonomous AI Studio
+HELP = """<b>Wayne</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
-<b>Модели</b>: /models /model_mode [режим] /usage
-<b>Claude Code</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
+<b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
+<b>Сильные агенты</b> (ваши подписки): /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
+<b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
+<b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
+<b>Ролик</b> (озвучка, слайды, монтаж): /video тема
+<b>Программист</b>: /code задача (пишет, запускает, тестирует, исправляет)
+<b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
+<b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет»)
+<b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
+<b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
 Приоритет можно указать в начале: <code>!p0 срочно ...</code> или <code>!p3 ...</code>
@@ -40,10 +62,10 @@ HELP = """<b>Steinway</b> · Autonomous AI Studio
 
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
-    ("health", "Здоровье сервера"), ("models", "Доступные модели"), ("usage", "Использование моделей"),
-    ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
+    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+    ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
 
@@ -101,7 +123,7 @@ def build_router(s: Services) -> Router:
         h = snapshot(s)
         c = h["tasks"]
         await m.answer(
-            f"<b>Режим</b>: {h['mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
+            f"<b>Режим</b>: {h['mode']} · {h['operating_mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
             f"<b>Claude Code</b>: {h['claude_mode']} · {'доступен' if h['claude_available'] else 'не подключён'}\n"
             f"<b>Задачи</b>: в очереди {c.get('pending', 0)}, выполняются {c.get('running', 0)}, "
             f"ждут {c.get('waiting', 0)}, готово {c.get('completed', 0)}, ошибки {c.get('failed', 0)}\n"
@@ -154,6 +176,11 @@ def build_router(s: Services) -> Router:
             await m.answer("Использование: /task ID")
             return
         body = t["result"] or t["error"] or ""
+        cp = t.get("checkpoint") or {}
+        if t["kind"] == "project" and cp.get("plan") and t["status"] != "completed":
+            files = cp["plan"]["files"]
+            body = (f"Проект «{cp['plan']['name']}»: написано файлов {len(cp.get('done') or [])} из {len(files)}\n"
+                    + body)
         text = (f"{STATUS_ICON.get(t['status'], '')} <b>#{t['id']}</b> · {t['status']} · "
                 f"{PRIORITY_NAMES[t['priority']]} · попыток {t['attempts']}\n"
                 f"<i>{html.escape(t['request'][:300])}</i>\n\n{html.escape(body)}")
@@ -193,6 +220,62 @@ def build_router(s: Services) -> Router:
                  for x in s.router.models]
         await m.answer(f"Режим: <b>{s.router.mode.value}</b>\n" + "\n".join(lines))
 
+    def model_keyboard() -> InlineKeyboardMarkup:
+        pref = s.router.preferred
+        rows = [[InlineKeyboardButton(text=("✅ " if pref is None else "") + "Авто (лучшая доступная)",
+                                      callback_data="md:auto")]]
+        for i, x in enumerate(s.router.models):
+            rows.append([InlineKeyboardButton(text=("✅ " if x.id == pref else "") + f"{x.id} · q{x.quality}",
+                                              callback_data=f"md:{i}")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    @r.message(Command("model"))
+    async def model_pick(m: Message):
+        if not s.router.models:
+            await m.answer("Ни один провайдер не настроен.")
+            return
+        await m.answer("Какой моделью работать? Выбранная пробуется первой; если у неё кончился лимит, "
+                       "Wayne сам переходит на следующую.", reply_markup=model_keyboard())
+
+    @r.callback_query(F.data.startswith("md:"))
+    async def model_chosen(c: CallbackQuery):
+        if not s.security.is_owner(c.from_user.id):
+            await c.answer("Нет доступа")
+            return
+        arg = c.data[3:]
+        if arg == "auto":
+            s.router.set_preferred(None)
+            text = "Модель: авто"
+        elif arg.isdigit() and int(arg) < len(s.router.models):
+            mid = s.router.models[int(arg)].id
+            s.router.set_preferred(mid)
+            text = f"Модель: {mid}"
+        else:
+            await c.answer("Список изменился, откройте /model снова")
+            return
+        s.db.audit(f"tg:{c.from_user.id}", "model_pick", Permission.EXECUTE, arg, "ok")
+        await c.message.edit_reply_markup(reply_markup=model_keyboard())
+        await c.answer(text)
+
+    @r.message(Command("providers"))
+    async def providers(m: Message):
+        rows = s.router.health()
+        if not rows:
+            await m.answer("Ни один провайдер не настроен.")
+            return
+        icon = {"ok": "🟢", "untested": "⚪", "paused": "⏸"}
+        lines = []
+        for x in rows:
+            line = f"{icon.get(x['state'], '🟠')} <b>{x['id']}</b>"
+            if x["state"] == "paused":
+                line += f" · {x['kind']} · ещё {x['resume_in_s'] // 60 + 1} мин"
+            if x["last_error"] and x["state"] != "ok":
+                line += f" · {html.escape(x['last_error'][:80])}"
+            lines.append(line)
+        deferred = s.tasks.deferred()
+        await m.answer(f"Режим: <b>{s.modes.mode.value}</b>\n" + "\n".join(lines)
+                       + (f"\nОтложено задач: {len(deferred)}" if deferred else ""))
+
     @r.message(Command("model_mode"))
     async def model_mode(m: Message, command: CommandObject):
         arg = (command.args or "").strip().upper()
@@ -211,6 +294,35 @@ def build_router(s: Services) -> Router:
         await m.answer("За 24 ч:\n" + "\n".join(
             f"• {u['provider']}/{u['model']}: {u['calls']} вызовов, ok {u['ok']}, {u['tokens'] or 0} ток., ${u['cost']}"
             for u in rows))
+
+    def agent_line(a, label: str) -> str:
+        if a is None or not a.available():
+            return f"{label}: не установлен на сервере"
+        extra = ""
+        if a.is_on() and getattr(a, "reserve", None) and a.reserve.mode != ClaudeMode.UNRESTRICTED:
+            extra = f" (режим {a.reserve.mode.value}: только срочные или одобренные задачи)"
+        return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}"
+
+    for cmd, attr, label in (("gpt", "codex", "ChatGPT (Codex)"), ("claude", "claude_agent", "Claude Code")):
+        def make_toggle(attr=attr, label=label, cmd=cmd):
+            async def h(m: Message, command: CommandObject):
+                a = getattr(s, attr)
+                arg = (command.args or "").strip().lower()
+                if arg in ("on", "вкл", "включить"):
+                    a.set_on(True)
+                elif arg in ("off", "выкл", "выключить"):
+                    a.set_on(False)
+                elif arg:
+                    await m.answer(f"Использование: /{cmd} on · /{cmd} off")
+                    return
+                if arg:
+                    s.db.audit(f"tg:{m.from_user.id}", f"{cmd}_{arg}", Permission.EXECUTE, cmd, "ok")
+                note = "" if a.available() else ("\nЧтобы он заработал, его надо установить на сервере и войти "
+                                                 "в свой аккаунт (это сделаю я вместе с вами).")
+                await m.answer(agent_line(a, label) + note
+                               + (f"\nВключить: /{cmd} on · выключить: /{cmd} off" if not arg else ""))
+            return h
+        r.message(Command(cmd))(make_toggle())
 
     @r.message(Command("claude_status"))
     async def claude_status(m: Message):
@@ -238,6 +350,140 @@ def build_router(s: Services) -> Router:
         resumed = s.tasks.resume(tid)
         s.executor.wake()
         await m.answer(f"Claude Code разрешён для #{tid}." + (" Задача снова в очереди." if resumed else ""))
+
+    @r.message(Command("project"))
+    async def project(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /project описание\nНапример: /project 2D-платформер: герой, прыжки, "
+                           "монеты, 3 уровня")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        tid = s.tasks.create(text, kind="project", goal="Проект: " + text[:150], chat_id=m.chat.id)
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Проект #{tid} принят.{PROJECT_ACCEPTED}")
+
+    @r.message(Command("code"))
+    async def code(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /code задача\nНапример: /code напиши Telegram-бота-напоминалку на Python и проверь, что он запускается")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        await m.answer(start_work(s, m.chat.id, "code", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+
+    @r.message(Command("web"))
+    async def web(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /web задача\nНапример: /web найди 3 бесплатных курса по Unity и дай ссылки")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        tid = s.tasks.create(text, kind="web", goal="Браузер: " + text[:150], chat_id=m.chat.id)
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Задача в браузере #{tid} принята. Перед важными нажатиями спрошу «Да» кнопками. "
+                       "Пароли не ввожу. Итог пришлю со скриншотом.")
+
+    @r.message(Command("video"))
+    async def video(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /video тема\nНапример: /video 5 фактов о чёрных дырах")
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        tid = s.tasks.create(text, kind="video", goal="Ролик: " + text[:150], chat_id=m.chat.id)
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Ролик #{tid} принят.{VIDEO_ACCEPTED}")
+
+    @r.message(Command("approvals"))
+    async def approvals_list(m: Message):
+        items = approvals.pending(s.tasks)
+        if not items:
+            await m.answer("Нет вопросов, ждущих вашего «Да».")
+            return
+        for a in items:
+            await send_approval(m.bot, m.chat.id, a["task"], a)
+
+    @r.message(Command("import"))
+    async def import_project(m: Message, command: CommandObject):
+        folder = s.settings.data_dir / "imports"
+        zips = sorted(folder.glob("*.zip")) if folder.exists() else []
+        name = (command.args or "").strip()
+        if not name:
+            await m.answer(("Архивы для импорта:\n" + "\n".join(f"• {z.stem} ({z.stat().st_size // 1024} КБ)"
+                                                              for z in zips) + "\n\n/import имя — открыть как проект")
+                           if zips else f"Нет архивов. Положите .zip в {folder} на сервере.")
+            return
+        z = next((x for x in zips if x.stem.lower() == name.lower()), None)
+        if z is None:
+            await m.answer("Не нашёл такой архив. /import — список.")
+            return
+        tid = s.tasks.create(f"Импорт проекта {z.stem}", kind="project", goal=f"Проект {z.stem}", chat_id=m.chat.id)
+        try:
+            plan = s.projects.import_zip(z, tid)
+        except Exception as e:  # noqa: BLE001
+            s.tasks.set_status(tid, TaskStatus.FAILED, error=str(e)[:500])
+            await m.answer(f"⚠️ Не удалось импортировать: {html.escape(str(e)[:300])}")
+            return
+        s.tasks.set_status(tid, TaskStatus.COMPLETED, result=plan["summary"])
+        s.db.audit(f"tg:{m.from_user.id}", "project_import", Permission.WRITE, str(tid), "ok")
+        await m.answer(f"✅ Проект <b>{html.escape(plan['name'])}</b> импортирован как #{tid} ({plan['engine']}), "
+                       f"файлов для правки: {len(plan['files'])}.\nТеперь: <code>/project_edit {tid} что улучшить</code>"
+                       + (f"\nЗапуск: {html.escape(plan['run'])}" if plan["run"] else ""))
+
+    @r.message(Command("project_edit"))
+    async def project_edit(m: Message, command: CommandObject):
+        parts = (command.args or "").strip().split(maxsplit=1)
+        src = s.tasks.get(int(parts[0])) if parts and parts[0].isdigit() else None
+        if len(parts) < 2 or not src or src["kind"] != "project":
+            await m.answer("Использование: /project_edit ID что изменить\nНапример: /project_edit 12 добавь врагов")
+            return
+        if src["status"] != "completed":
+            await m.answer(f"Проект #{src['id']} ещё не готов ({src['status']}).")
+            return
+        tid = s.tasks.create(parts[1], kind="project_edit", goal=f"Правка проекта #{src['id']}", chat_id=m.chat.id)
+        s.tasks.checkpoint(tid, {"project": src["id"]})
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 Правка #{tid} проекта #{src['id']} принята. Пришлю обновлённый архив.")
+
+    @r.message(Command("vm"))
+    async def vm(m: Message, command: CommandObject):
+        if s.vm is None:
+            await m.answer("Управление Azure-машиной ещё не настроено. Один раз запустите в Azure Cloud Shell "
+                           "скрипт azure/vm_relay/setup.sh (команда wayne_relay) и добавьте выданную строку "
+                           "AZURE_VM_RELAY_URL в .env сервера. До этого включайте ВМ в portal.azure.com "
+                           "или в приложении Azure.")
+            return
+        arg = (command.args or "status").strip().lower()
+        try:
+            if arg in ("start", "on", "запуск"):
+                await s.vm.start()
+                s.db.audit(f"tg:{m.from_user.id}", "azure_vm_start", Permission.EXECUTE, s.vm.name, "ok")
+                await m.answer("▶️ Запускаю машину, через 1–2 мин можно подключаться"
+                               + (f": <code>mstsc /v:{s.vm.ip}</code>" if s.vm.ip else ".")
+                               + "\nНе забудьте потом /vm stop.")
+            elif arg in ("stop", "off", "стоп"):
+                await s.vm.stop()
+                s.db.audit(f"tg:{m.from_user.id}", "azure_vm_stop", Permission.EXECUTE, s.vm.name, "ok")
+                await m.answer("⏹ Останавливаю машину (deallocate), кредит больше не тратится.")
+            else:
+                st = await s.vm.status()
+                await m.answer(f"<b>{s.vm.name}</b>: {POWER_RU.get(st.power, st.power)}"
+                               + (f"\nIP: <code>{st.ip}</code>" if st.ip else ""))
+        except AzureVMError as e:
+            await m.answer(f"⚠️ {html.escape(str(e))}")
 
     @r.message(Command("resources"))
     async def resources(m: Message):
@@ -319,17 +565,59 @@ def build_router(s: Services) -> Router:
             return
         prio, text = parse_priority(m.text)
         kind, text = classify(text)
+        if kind == "chat":
+            kind = quick_intent(text) or "chat"
+        if kind in ("project", "project_edit", "video", "web", "code"):
+            await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+            return
         tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)
         s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
         s.executor.wake()
         await m.answer(f"🕓 Задача #{tid} ({PRIORITY_NAMES[prio]}) принята."
-                       + (" Сначала составлю план." if kind == "plan" else ""))
+                       + (" Сначала составлю план." if kind == "plan" else "")
+                       + (PROJECT_ACCEPTED if kind == "project" else "")
+                       + (VIDEO_ACCEPTED if kind == "video" else ""))
 
     @r.message(F.document | F.photo)
     async def files(m: Message):
         await m.answer("Файлы начнут обрабатываться в Phase 3 (Education/File Management). Пока опишите задачу текстом.")
 
+    @r.callback_query(F.data.startswith("ap:"))
+    async def approval_answer(cb: CallbackQuery):
+        if not s.security.is_owner(cb.from_user.id):
+            s.db.audit(f"tg:{cb.from_user.id}", "approval", Permission.EXECUTE, cb.data, "denied: not owner")
+            await cb.answer()
+            return
+        try:
+            _, tid, key, ans = cb.data.split(":")
+            tid_i = int(tid)
+        except ValueError:
+            await cb.answer("Неверная кнопка")
+            return
+        yes = ans == "y"
+        question = approvals.decide(s.tasks, tid_i, key, yes)
+        if question is None:
+            await cb.answer("Этот вопрос уже не актуален")
+            return
+        s.db.audit(f"tg:{cb.from_user.id}", "approval", Permission.EXECUTE, f"{tid}:{key}", "yes" if yes else "no")
+        s.executor.wake()
+        await cb.answer("Принято")
+        if cb.message:
+            await cb.message.edit_text(f"{'✅ Да' if yes else '❌ Нет'} · #{tid}\n\n{question}", parse_mode=None)
+
     return r
+
+
+def approval_keyboard(task_id: int, key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Да", callback_data=f"ap:{task_id}:{key}:y"),
+        InlineKeyboardButton(text="❌ Нет", callback_data=f"ap:{task_id}:{key}:n"),
+    ]])
+
+
+async def send_approval(bot: Bot, chat_id: int, task_id: int, approval: dict[str, Any]) -> None:
+    await bot.send_message(chat_id, f"❓ #{task_id} просит подтверждения:\n\n{approval['question']}",
+                           reply_markup=approval_keyboard(task_id, approval["key"]), parse_mode=None)
 
 
 async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
@@ -339,10 +627,27 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
         if task["status"] == "completed" or not s.settings.owner_telegram_ids:
             return
         chat_id = s.settings.owner_telegram_ids[0]
+    if task.get("approval"):
+        await send_approval(bot, chat_id, task["id"], task["approval"])
+        return
     icon = STATUS_ICON.get(task["status"], "")
-    body = task["result"] if task["status"] == "completed" else (task["error"] or "")
+    if task.get("deferred"):
+        reason = (task.get("checkpoint") or {}).get("deferred_reason", "")
+        icon, body = "⏳", f"Отложено: {reason}\nЗадача сохранена и продолжится автоматически, когда появится подходящая модель."
+    else:
+        body = task["result"] if task["status"] == "completed" else (task["error"] or "")
     for part in chunks(f"{icon} #{task['id']}\n\n{body}"):
         await bot.send_message(chat_id, part, parse_mode=None)
+    shot = (task.get("checkpoint") or {}).get("screenshot") if task["status"] == "completed" else None
+    if shot and Path(shot).exists():
+        await bot.send_photo(chat_id, FSInputFile(shot), caption=f"Скриншот #{task['id']}")
+    video_path = (task.get("checkpoint") or {}).get("video") if task["status"] == "completed" else None
+    if video_path and Path(video_path).exists() and Path(video_path).stat().st_size < 49 * 1024 * 1024:
+        await bot.send_video(chat_id, FSInputFile(video_path), caption=f"Ролик #{task['id']}",
+                             supports_streaming=True)
+    zip_path = (task.get("checkpoint") or {}).get("zip") if task["status"] == "completed" else None
+    if zip_path and Path(zip_path).exists():
+        await bot.send_document(chat_id, FSInputFile(zip_path), caption=f"Проект #{task['id']}")
 
 
 def build_dispatcher(s: Services) -> Dispatcher:
@@ -351,5 +656,11 @@ def build_dispatcher(s: Services) -> Dispatcher:
     return dp
 
 
+BOT_NAME = "Wayne"
+
+
 async def set_commands(bot: Bot) -> None:
     await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS])
+    me = await bot.get_my_name()
+    if me.name != BOT_NAME:  # Telegram rate-limits renames, so only when it differs
+        await bot.set_my_name(name=BOT_NAME)

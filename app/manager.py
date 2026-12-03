@@ -13,7 +13,8 @@ import re
 from typing import Any
 
 from .claude_reserve import ClaudeCodeReserve
-from .executor import PermanentError
+from .executor import Deferred, PermanentError
+from .intent import ROUTER_PROMPT, looks_like_action, parse_route
 from .memory import Memory
 from .router import ModelRouter, NoModelAvailable
 from .tasks import TaskEngine
@@ -21,11 +22,15 @@ from .tasks import TaskEngine
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "Ты — Steinway, личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
+    "Ты — Wayne, личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
     "Отвечай по-русски, кратко и по делу, удобно для чтения на смартфоне. "
     "Будь честным: не выдумывай факты, источники и результаты, разделяй факты и предположения. "
     "Не утверждай, что выполнил действие, если оно не подтверждено. "
-    "Не совершай и не обещай платных действий без подтверждения пользователя."
+    "Не совершай и не обещай платных действий без подтверждения пользователя. "
+    "Ты умеешь (через свои конвейеры): делать игры, сайты и веб-приложения из нескольких файлов и присылать "
+    "архив со скриншотом; дорабатывать проекты пользователя (в т.ч. его игры Unity и Construct 3); делать "
+    "ролики с озвучкой; работать в браузере; писать, запускать и отлаживать программы в песочнице; включать задачи по расписанию напоминаний. Никогда не говори, "
+    "что не умеешь это — такие просьбы запускаются автоматически."
 )
 
 PLANNER_PROMPT = (
@@ -46,6 +51,9 @@ COMPETENCY_HINTS = {
 }
 
 MAX_STEPS = 6
+# Planning a task graph needs a reasonably strong model; a weak local model would produce a bad plan,
+# so in local-only mode planning waits for a cloud model instead (audit §11.3: safe deferral).
+PLAN_MIN_QUALITY = 6
 PLAN_THRESHOLD_CHARS = 350
 
 
@@ -65,6 +73,18 @@ def is_sensitive(text: str) -> bool:
 def classify(text: str) -> tuple[str, str]:
     """Returns (kind, cleaned_text)."""
     t = text.strip()
+    for prefix in ("!code", "!код"):
+        if t.lower().startswith(prefix):
+            return "code", t[len(prefix):].strip()
+    for prefix in ("!web", "!браузер", "!сайт"):
+        if t.lower().startswith(prefix):
+            return "web", t[len(prefix):].strip()
+    for prefix in ("!video", "!ролик", "!видео"):
+        if t.lower().startswith(prefix):
+            return "video", t[len(prefix):].strip()
+    for prefix in ("!project", "!проект", "!игра"):
+        if t.lower().startswith(prefix):
+            return "project", t[len(prefix):].strip() if prefix != "!игра" else t[1:].strip()
     if t.lower().startswith("!plan"):
         return "plan", t[5:].strip()
     if len(t) > PLAN_THRESHOLD_CHARS and len(re.findall(r"(?m)^\s*(\d+[.)]|[-•])\s+", t)) >= 2:
@@ -97,6 +117,8 @@ class AIManager:
         self.claude = claude
         self.tasks = tasks
         self.memory = memory
+        # set by build_services: start_work(chat_id, kind, text, priority, project_hint) -> message
+        self.dispatch = None
 
     @property
     def handlers(self):
@@ -113,24 +135,41 @@ class AIManager:
         return SYSTEM_PROMPT + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
 
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
-                   sensitive: bool, max_tokens: int = 2048) -> tuple[str, str]:
+                   sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
+                   timeout_s: float | None = None, allow_claude: bool = True) -> tuple[str, str]:
+        """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
+        switching to another model or retrying after a restart needs no conversation replay."""
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
-                                         task_id=task["id"], max_tokens=max_tokens)
+                                         task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality,
+                                         timeout_s=timeout_s)
+            if self.tasks and len(res.attempts) > 1:
+                self.tasks.note(task["id"], "handoff", " → ".join(res.attempts))
             return res.text, res.model_id
         except NoModelAvailable as e:
-            if self.claude.may_use(task["id"], task["priority"]):
+            if allow_claude and self.claude.may_use(task["id"], task["priority"]):
                 prompt = "\n\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
+                if self.tasks:
+                    self.tasks.note(task["id"], "handoff", "→ claude-code")
                 return await self.claude.run(prompt, task["id"]), "claude-code"
-            raise PermanentError(
-                f"{e}. Добавьте API-ключ бесплатного провайдера в .env или разрешите Claude Code: "
-                f"/claude_approve {task['id']}"
-            ) from e
+            if e.retry_at is None:  # nothing configured at all: waiting will not help
+                raise PermanentError(
+                    f"{e}. Добавьте API-ключ бесплатного провайдера в .env или разрешите Claude Code: "
+                    f"/claude_approve {task['id']}"
+                ) from e
+            raise Deferred(str(e), e.retry_at) from e
 
     # ---- handlers ---------------------------------------------------------
     async def handle_chat(self, task: dict[str, Any]) -> str:
         text = task["request"]
         sensitive = is_sensitive(text)
+        if self.dispatch and task.get("chat_id") and looks_like_action(text):
+            raw, _ = await self._ask(task, [{"role": "system", "content": ROUTER_PROMPT},
+                                            {"role": "user", "content": text}],
+                                     competency=None, sensitive=sensitive, max_tokens=100, allow_claude=False)
+            route = parse_route(raw)
+            if route["kind"] != "chat":
+                return self.dispatch(task["chat_id"], route["kind"], text, task["priority"], route["project"])
         history = self.memory.recent_dialog(task["chat_id"]) if (self.memory and task.get("chat_id")) else []
         messages = [{"role": "system", "content": self._system(text, sensitive)}, *history,
                     {"role": "user", "content": text}]
@@ -147,7 +186,8 @@ class AIManager:
         sensitive = is_sensitive(text)
         raw, _ = await self._ask(task, [{"role": "system", "content": PLANNER_PROMPT},
                                         {"role": "user", "content": text}],
-                                 competency="reasoning", sensitive=sensitive, max_tokens=1200)
+                                 competency="reasoning", sensitive=sensitive, max_tokens=1200,
+                                 min_quality=PLAN_MIN_QUALITY)
         try:
             steps = parse_plan(raw)
         except (ValueError, json.JSONDecodeError) as e:
