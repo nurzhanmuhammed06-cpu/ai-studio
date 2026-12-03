@@ -17,7 +17,8 @@ KIND_RU = {"chat": "вопрос", "plan": "план", "step": "шаг план�
            "project": "проект", "deep": "глубокий проект", "project_edit": "правка проекта", "video": "ролик", "web": "браузер",
            "code": "программист", "remote": "команда на Windows-машине",
            "unity": "игра в Unity", "blender": "Blender", "image": "картинка в Photoshop/GIMP",
-           "desktop": "работа на экране Windows"}
+           "desktop": "работа на экране Windows",
+           "gen": "картинка нейросетью", "music": "музыка", "upscale": "увеличение фото", "subs": "субтитры"}
 STATUS_RU = {"pending": "в очереди", "running": "выполняется", "waiting": "ждёт", "paused": "на паузе",
              "completed": "готово", "failed": "ошибка", "cancelled": "отменена"}
 ACTIVE = ["running", "waiting", "pending", "paused"]

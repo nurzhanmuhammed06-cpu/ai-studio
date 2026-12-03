@@ -61,7 +61,13 @@
   делает действия и снимок экрана через ctypes (user32 SendInput, gdi32 BitBlt, свой PNG-кодер). Ядро даёт
   снимок со шкалой (Pillow, ширина до 1280, координаты масштабируются обратно) модели vision → до 5 действий
   за шаг, до 40 шагов; рискованные шаги (`confirm` от модели, слова RISKY, пароли/карты) — через «Да».
-- Тесты: `.venv/bin/python -m pytest -q` (122 проходят). Перед коммитом — все тесты зелёные.
+- **GPU Kaggle** (`app/gpu.py`, `job_gpu` в `worker/agent.py`, docs/10-gpu.md): задачи `gen` (SDXL), `music`
+  (MusicGen), `upscale` (Real-ESRGAN через spandrel), `subs` (faster-whisper; для видео ffmpeg вшивает .srt).
+  `KaggleGPU` пушит приватный блокнот `wayne-gpu` CLI `kaggle` (KAGGLE_USERNAME/KEY), блокнот ставит Tailscale
+  в userspace (TAILSCALE_AUTHKEY, эфемерный) и запускает `agent.py --gpu --idle-exit 900` через HTTP-прокси
+  tailscaled. Входные файлы: `hub.put_input` → GET /worker/input. Telegram: /gen, /music, /gpu, фото/видео/аудио.
+  DaVinci Resolve на Kaggle/Colab невозможен (GUI, OpenGL, кодеки Linux free, скрипты только в Studio).
+- Тесты: `.venv/bin/python -m pytest -q` (129 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
@@ -92,7 +98,7 @@
 2. ✅ Рабочий на Azure-ВМ установлен. Дальше — живые проверки /win, /image, /blender, /unity и исправление
    найденного (после изменений ядра — `/update` в Telegram, когда служба обновления установлена).
 3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.
-4. Kaggle/Colab-воркер для GPU: субтитры (Whisper), апскейл, генерация картинок/звуков/музыки.
+4. ✅ GPU Kaggle сделан (/gen, /music, увеличь, субтитры). Нужна настройка ключей (docs/10-gpu.md) и живая проверка.
 5. ✅ Computer use на ВМ сделан (/pc). Нужна живая проверка: перезапустить install.ps1 на ВМ.
 6. (в самом конце, по просьбе владельца) Фриланс: поиск заказов на биржах (Kwork, FL.ru и др.) с оценкой,
    подборкой в Telegram и черновиком отклика; отклики и переписка — только после «Да»; аккаунты владелец

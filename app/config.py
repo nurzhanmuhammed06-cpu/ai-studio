@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     worker_token: str = ""      # empty = Worker API off
     worker_api_port: int = 8787
 
+    # Free GPU: a private Kaggle notebook joins Tailscale and runs the worker with --gpu (docs/10-gpu.md)
+    kaggle_username: str = ""
+    kaggle_key: str = ""
+    kaggle_cli_path: str = "kaggle"
+    tailscale_authkey: str = ""   # reusable + ephemeral key from the Tailscale admin console
+    gpu_core_url: str = ""        # default: http://<WORKER_API_BIND>:<port>
+    gpu_idle_exit_s: int = 900
+
     # Coding agent sandbox (docker-compose service "sandbox"); empty URL = commands disabled
     sandbox_url: str = ""
     sandbox_token: str = ""
@@ -89,7 +97,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

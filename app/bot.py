@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+import time
 from pathlib import Path
 import logging
 from collections.abc import Awaitable, Callable
@@ -58,6 +59,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (Wayne и сам включает её под задачу и выключает после)
+<b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu
 <b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
@@ -68,7 +70,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -370,7 +372,7 @@ def build_router(s: Services) -> Router:
             return
         await m.answer(start_work(s, m.chat.id, "deep", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
 
-    @r.message(Command("unity", "blender", "image", "win", "pc"))
+    @r.message(Command("unity", "blender", "image", "win", "pc", "gen", "music"))
     async def remote_work(m: Message, command: CommandObject):
         kind = {"win": "remote", "pc": "desktop"}.get(command.command, command.command)
         text = (command.args or "").strip()
@@ -379,6 +381,8 @@ def build_router(s: Services) -> Router:
                         "blender": "/blender низкополигональный домик у озера на закате",
                         "image": "/image постер для игры: космос, корабль, крупный заголовок",
                         "remote": "/win Get-ChildItem C:\\",
+                        "gen": "/gen уютная кофейня в дождливом Токио, вечер, неон, фотореализм",
+                        "music": "/music спокойный лоу-фай для учёбы, 30 секунд",
                         "desktop": "/pc открой Unity Hub и проверь, какая версия редактора установлена"}
             await m.answer(f"Например: {examples[kind]}", parse_mode=None)
             return
@@ -706,9 +710,59 @@ def build_router(s: Services) -> Router:
                        + (PROJECT_ACCEPTED if kind == "project" else "")
                        + (VIDEO_ACCEPTED if kind == "video" else ""))
 
-    @r.message(F.document | F.photo)
+    @r.message(Command("gpu"))
+    async def gpu_cmd(m: Message):
+        k = s.gpu.k if s.gpu else None
+        online = s.workers.online("gpu") if s.workers else False
+        if online:
+            state = "🟢 видеокарта Kaggle работает (выключится сама после 15 мин без заданий)"
+        elif k and k.configured():
+            state = "⚪ видеокарта выключена, включу сама под задачу"
+        else:
+            miss = ", ".join(k.missing()) if k else ""
+            state = "🔴 не настроено" + (f" (нет: {miss})" if miss else "") + "\nКак настроить: docs/10-gpu.md"
+        status = ""
+        if k and k.configured() and not online and s.db.get_setting("gpu_launched_at", 0):
+            status = f"\nKaggle: {await k.status()}"
+        await m.answer(f"🎛 GPU: {state}{status}\n\n/gen картинка · /music музыка · фото с подписью «увеличь» · "
+                       "видео или аудио с подписью «субтитры»", parse_mode=None)
+
+    @r.message(F.document | F.photo | F.audio | F.voice | F.video | F.video_note)
     async def files(m: Message):
-        await m.answer("Файлы начнут обрабатываться в Phase 3 (Education/File Management). Пока опишите задачу текстом.")
+        caption = (m.caption or "").strip()
+        media = m.photo[-1] if m.photo else (m.document or m.audio or m.voice or m.video or m.video_note)
+        mime = getattr(media, "mime_type", "") or ("image/jpeg" if m.photo else "")
+        name = getattr(media, "file_name", None) or {"image": "photo.jpg", "audio": "audio.ogg",
+                                                     "video": "video.mp4"}.get(mime.split("/")[0], "file.bin")
+        is_image = mime.startswith("image/")
+        is_av = mime.startswith(("audio/", "video/")) or bool(m.voice or m.video_note)
+        low = caption.lower()
+        if is_image and re.search(r"увелич|апскейл|upscale|качеств|x4|улучши", low):
+            kind, text = "upscale", caption or "увеличь фото"
+        elif is_av and (not caption or re.search(r"субтитр|расшифр|текст|транскри|subs|subtitle", low)):
+            kind, text = "subs", caption or "субтитры"
+        else:
+            await m.answer("Что умею с файлами: фото с подписью «увеличь» — увеличу в 4 раза; видео или аудио "
+                           "(можно с подписью «субтитры») — сделаю субтитры и текст. Файл до 20 МБ.", parse_mode=None)
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)[-80:].lstrip("._") or "file.bin"
+        dest = s.settings.data_dir / "inputs" / f"{int(time.time() * 1000)}" / safe
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await m.bot.download(media, destination=dest)
+        except Exception as e:  # noqa: BLE001 — Telegram gives bots files up to 20 MB
+            await m.answer(f"Не смог скачать файл ({str(e)[:120]}). Telegram отдаёт ботам файлы до 20 МБ.",
+                           parse_mode=None)
+            return
+        tid = s.tasks.create(text, kind=kind, goal=f"{text[:100]} ({safe})", chat_id=m.chat.id)
+        s.tasks.checkpoint(tid, {"files": [str(dest)]})
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        from .dispatch import ACCEPTED
+        await m.answer(f"🕓 #{tid} принята. {ACCEPTED[kind]}\nХод работы: /task {tid}", parse_mode=None)
 
     @r.callback_query(F.data.startswith("ap:"))
     async def approval_answer(cb: CallbackQuery):
@@ -792,6 +846,9 @@ async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
     shot = (task.get("checkpoint") or {}).get("screenshot") if task["status"] == "completed" else None
     if shot and Path(shot).exists():
         await bot.send_photo(chat_id, FSInputFile(shot), caption=f"Скриншот #{task['id']}")
+    audio_path = (task.get("checkpoint") or {}).get("audio") if task["status"] == "completed" else None
+    if audio_path and Path(audio_path).exists():
+        await bot.send_audio(chat_id, FSInputFile(audio_path), caption=f"#{task['id']}")
     video_path = (task.get("checkpoint") or {}).get("video") if task["status"] == "completed" else None
     if video_path and Path(video_path).exists() and Path(video_path).stat().st_size < 49 * 1024 * 1024:
         await bot.send_video(chat_id, FSInputFile(video_path), caption=f"Ролик #{task['id']}",

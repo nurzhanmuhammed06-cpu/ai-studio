@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 from .azure_vm import AzureVM
 from .claude_reserve import ClaudeCodeReserve
@@ -48,6 +49,7 @@ class Services:
     antigravity: AntigravityAgent | None = None
     workers: WorkerHub | None = None
     remote: RemoteRunner | None = None
+    gpu: Any = None
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -77,9 +79,12 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     vm = AzureVM.from_settings(settings)
     hub = WorkerHub(db, settings.data_dir / "workers")
     remote = RemoteRunner(manager, tasks, hub, vm, settings.data_dir / "projects")
+    from .gpu import GpuRunner, KaggleGPU
+    kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
+    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects")
     executor = Executor(
         tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
-                          **deep.handlers, **remote.handlers},
+                          **deep.handlers, **remote.handlers, **gpu.handlers()},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
@@ -91,7 +96,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,
-                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, workers=hub, remote=remote)
+                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, workers=hub, remote=remote, gpu=gpu)
     from .dispatch import start_work
     from .awareness import system_state
     manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)

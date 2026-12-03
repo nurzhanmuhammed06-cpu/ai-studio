@@ -7,6 +7,7 @@ POST /worker/heartbeat  {name, capabilities, info}         → {ok}
 POST /worker/lease      {name, capabilities}               → job {id, capability, payload, lease_s} | 204
 POST /worker/progress   {name, job_id, text}               → {ok}  (ok=false: the job was taken away, stop)
 PUT  /worker/file/{job_id}/{filename}?name=…   raw bytes   → {ok}
+GET  /worker/input/{job_id}/{filename}?name=…               → the job's input file (only for its worker)
 POST /worker/complete   {name, job_id, ok, result, error}  → {ok}
 GET  /health                                               → ok (no token)
 """
@@ -86,6 +87,15 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
             return web.json_response({"ok": False}, status=409)
         return web.json_response({"ok": True, "size": len(data)})
 
+    async def download(request: web.Request):
+        name = request.query.get("name", "")
+        if not SAFE_NAME.match(name):
+            raise web.HTTPBadRequest(text="bad worker name")
+        path = hub.input_file(int(request.match_info["job_id"]), name, request.match_info["filename"])
+        if path is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(path)
+
     async def complete(request: web.Request):
         d = await body(request)
         result = d.get("result") if isinstance(d.get("result"), dict) else {}
@@ -99,6 +109,7 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
     app = web.Application(middlewares=[auth], client_max_size=MAX_UPLOAD)
     app.add_routes([web.post("/worker/heartbeat", heartbeat), web.post("/worker/lease", lease),
                     web.post("/worker/progress", progress), web.put("/worker/file/{job_id}/{filename}", upload),
+                    web.get("/worker/input/{job_id}/{filename}", download),
                     web.post("/worker/complete", complete), web.get("/health", health)])
     return app
 

@@ -5,3 +5,4 @@ PyYAML==6.0.3
 edge-tts==7.3.1
 aiohttp>=3.9  # Worker API (also an aiogram dependency)
 pillow>=10
+kaggle>=1.6

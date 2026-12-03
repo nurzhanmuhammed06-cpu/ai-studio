@@ -73,7 +73,7 @@ class WorkerHub:
         if not prev or now - prev["last_seen"] > self.online_s:
             # a worker just came up (e.g. the VM finished booting): tasks waiting for it re-check now
             self.db.execute("UPDATE tasks SET not_before=0 WHERE status='pending' AND kind IN "
-                            "('remote','unity','blender','image','desktop')")
+                            "('remote','unity','blender','image','desktop','gen','upscale','subs','music')")
         self.db.execute(
             "INSERT INTO workers(name, capabilities, info, last_seen) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE "
             "SET capabilities=excluded.capabilities, info=excluded.info, last_seen=excluded.last_seen",
@@ -176,6 +176,22 @@ class WorkerHub:
 
     def job_dir(self, job_id: int) -> Path:
         return self.files_dir / str(job_id)
+
+    def put_input(self, job_id: int, name: str, data: bytes) -> Path:
+        """An input file for a job (a photo to upscale, a video to subtitle); the worker downloads it."""
+        if not SAFE_NAME.match(name):
+            raise ValueError(f"bad file name: {name}")
+        d = self.job_dir(job_id) / "in"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_bytes(data)
+        return d / name
+
+    def input_file(self, job_id: int, worker: str, name: str) -> Path | None:
+        j = self._owned(job_id, worker)
+        p = self.job_dir(job_id) / "in" / name
+        if not j or j["status"] != "leased" or not SAFE_NAME.match(name) or not p.is_file():
+            return None
+        return p
 
     def save_file(self, job_id: int, worker: str, name: str, data: bytes) -> Path | None:
         j = self._owned(job_id, worker)

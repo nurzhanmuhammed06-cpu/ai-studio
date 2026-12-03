@@ -10,6 +10,8 @@ Capabilities (found automatically, sent with every heartbeat):
 - blender    Blender (BLENDER_PATH or the default install): run a bpy script in background mode;
 - photoshop  Adobe Photoshop if installed (PHOTOSHOP_PATH): run an ExtendScript .jsx;
 - gimp       GIMP 3 (GIMP_PATH): run a Python-Fu script in batch mode (the free replacement for Photoshop).
+- gpu        (`--gpu`, on a machine with an NVIDIA card: the Kaggle notebook that the core starts itself) image
+             generation (SDXL), upscaling (Real-ESRGAN), subtitles (Whisper), music (MusicGen).
 - desktop    (`--desktop`, a second copy started at logon in the visible Windows session) computer use:
              screenshot of the screen, mouse clicks, typing, keys. The core's vision model decides each step.
 
@@ -96,6 +98,15 @@ class Core:
     def post(self, path: str, payload: dict, timeout: float = 60):
         payload = {"name": self.name, **payload}
         return self._req("POST", path, json.dumps(payload).encode(), "application/json", timeout)
+
+    def download(self, job_id: int, name: str, dest: Path) -> Path:
+        from urllib.parse import quote
+        req = urllib.request.Request(f"{self.url}/worker/input/{job_id}/{quote(name)}?name={quote(self.name)}",
+                                     headers={"Authorization": f"Bearer {self.token}"})
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(req, timeout=1800) as r, open(dest, "wb") as f:
+            shutil.copyfileobj(r, f)
+        return dest
 
     def upload(self, job_id: int, path: Path) -> bool:
         from urllib.parse import quote
@@ -694,7 +705,149 @@ def job_desktop(job: Job, work: Path, tools: dict) -> dict:
     return {"ok": True, "files": [final], "result": {"w": w, "h": h, "done": done, "errors": errors}}
 
 
-JOBS = {"desktop": job_desktop, "shell": job_shell, "unity": job_unity, "blender": job_script, "photoshop": job_script, "gimp": job_script}
+# --- gpu (Kaggle notebook or any NVIDIA machine) ------------------------------------------------------------
+GPU_MODELS: dict = {}  # loaded once per session: the first job pays for the download
+SDXL = "stabilityai/stable-diffusion-xl-base-1.0"
+SDXL_VAE = "madebyollin/sdxl-vae-fp16-fix"
+ESRGAN_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
+WHISPER = "large-v3"
+MUSICGEN = "facebook/musicgen-medium"
+
+
+def _gpu_image(job: Job, out: Path, p: dict) -> dict:
+    import torch
+    if "sdxl" not in GPU_MODELS:
+        from diffusers import AutoencoderKL, StableDiffusionXLPipeline
+        job.say("загружаю SDXL (первый раз несколько минут)")
+        vae = AutoencoderKL.from_pretrained(SDXL_VAE, torch_dtype=torch.float16)
+        GPU_MODELS["sdxl"] = StableDiffusionXLPipeline.from_pretrained(
+            SDXL, vae=vae, torch_dtype=torch.float16, variant="fp16", use_safetensors=True).to("cuda")
+    pipe = GPU_MODELS["sdxl"]
+    w = max(512, min(1536, int(p.get("width") or 1024)) // 64 * 64)
+    h = max(512, min(1536, int(p.get("height") or 1024)) // 64 * 64)
+    files = []
+    for i in range(max(1, min(4, int(p.get("count") or 2)))):
+        job.say(f"рисую {i + 1}")
+        g = torch.Generator("cuda").manual_seed(int(p.get("seed") or time.time()) + i)
+        img = pipe(prompt=str(p.get("prompt") or ""), negative_prompt=str(p.get("negative") or ""), width=w,
+                   height=h, num_inference_steps=int(p.get("steps") or 30), guidance_scale=6.5, generator=g).images[0]
+        f = out / f"image-{i + 1}.png"
+        img.save(f)
+        files.append(f)
+    return {"files": files, "result": {"outputs": [f.name for f in files], "size": [w, h]}}
+
+
+def _upscale_array(model, arr, tile: int = 512, pad: int = 16):
+    """Run a 4x model over an HxWx3 float array in tiles (a T4 cannot take a whole big photo at once)."""
+    import numpy as np
+    import torch
+    h, w, _ = arr.shape
+    s = 4
+    out = np.zeros((h * s, w * s, 3), dtype=np.float32)
+    for y in range(0, h, tile):
+        for x in range(0, w, tile):
+            y0, x0, y1, x1 = max(0, y - pad), max(0, x - pad), min(h, y + tile + pad), min(w, x + tile + pad)
+            t = torch.from_numpy(arr[y0:y1, x0:x1].transpose(2, 0, 1)).unsqueeze(0).cuda().half()
+            with torch.no_grad():
+                r = model(t).float().clamp(0, 1)[0].cpu().numpy().transpose(1, 2, 0)
+            ty, tx = (y - y0) * s, (x - x0) * s
+            th, tw = (min(h, y + tile) - y) * s, (min(w, x + tile) - x) * s
+            out[y * s:y * s + th, x * s:x * s + tw] = r[ty:ty + th, tx:tx + tw]
+    return out
+
+
+def _gpu_upscale(job: Job, out: Path, p: dict, inputs: list[Path]) -> dict:
+    import numpy as np
+    from PIL import Image
+    if "esrgan" not in GPU_MODELS:
+        from spandrel import ModelLoader
+        weights = out.parent / "RealESRGAN_x4plus.pth"
+        if not weights.exists():
+            job.say("скачиваю Real-ESRGAN")
+            urllib.request.urlretrieve(ESRGAN_URL, weights)
+        GPU_MODELS["esrgan"] = ModelLoader().load_from_file(str(weights)).model.cuda().half().eval()
+    files = []
+    for src in inputs:
+        job.say(f"увеличиваю {src.name}")
+        im = Image.open(src).convert("RGB")
+        if im.width * im.height > 2_500_000:  # the 4x result must stay a sane size
+            k = (2_500_000 / (im.width * im.height)) ** 0.5
+            im = im.resize((int(im.width * k), int(im.height * k)), Image.LANCZOS)
+        arr = np.asarray(im, dtype=np.float32) / 255.0
+        big = _upscale_array(GPU_MODELS["esrgan"], arr)
+        f = out / f"{src.stem}-x4.png"
+        Image.fromarray((big * 255).round().astype("uint8")).save(f)
+        files.append(f)
+    return {"files": files, "result": {"outputs": [f.name for f in files]}}
+
+
+def _srt_time(t: float) -> str:
+    ms = int(round(t * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def _gpu_subs(job: Job, out: Path, p: dict, inputs: list[Path]) -> dict:
+    if "whisper" not in GPU_MODELS:
+        from faster_whisper import WhisperModel
+        job.say("загружаю Whisper")
+        GPU_MODELS["whisper"] = WhisperModel(WHISPER, device="cuda", compute_type="float16")
+    job.say("распознаю речь")
+    segs, info = GPU_MODELS["whisper"].transcribe(str(inputs[0]), language=p.get("language") or None,
+                                                  vad_filter=True, beam_size=5)
+    lines, text = [], []
+    for i, sg in enumerate(segs, 1):
+        lines.append(f"{i}\n{_srt_time(sg.start)} --> {_srt_time(sg.end)}\n{sg.text.strip()}\n")
+        text.append(sg.text.strip())
+        if i % 50 == 0:
+            job.say(f"распознано {_srt_time(sg.end)[:8]}")
+    srt, txt = out / "subtitles.srt", out / "text.txt"
+    srt.write_text("\n".join(lines), encoding="utf-8")
+    txt.write_text(" ".join(text), encoding="utf-8")
+    return {"files": [srt, txt], "result": {"outputs": [srt.name, txt.name], "language": info.language,
+                                            "duration": round(info.duration, 1), "segments": len(lines)}}
+
+
+def _gpu_music(job: Job, out: Path, p: dict) -> dict:
+    import scipy.io.wavfile
+    if "musicgen" not in GPU_MODELS:
+        from transformers import AutoProcessor, MusicgenForConditionalGeneration
+        job.say("загружаю MusicGen")
+        GPU_MODELS["musicgen"] = (AutoProcessor.from_pretrained(MUSICGEN),
+                                  MusicgenForConditionalGeneration.from_pretrained(MUSICGEN).to("cuda"))
+    proc, model = GPU_MODELS["musicgen"]
+    seconds = max(3, min(30, int(p.get("seconds") or 15)))
+    job.say(f"сочиняю {seconds} с")
+    inputs = proc(text=[str(p.get("prompt") or "")], padding=True, return_tensors="pt").to("cuda")
+    audio = model.generate(**inputs, max_new_tokens=int(seconds * 50), do_sample=True, guidance_scale=3.0)
+    rate = model.config.audio_encoder.sampling_rate
+    f = out / "music.wav"
+    scipy.io.wavfile.write(f, rate, audio[0, 0].float().cpu().numpy())
+    return {"files": [f], "result": {"outputs": [f.name], "seconds": seconds}}
+
+
+def job_gpu(job: Job, work: Path, tools: dict) -> dict:
+    p = job.payload
+    op = p.get("op")
+    out = work / "gpu" / str(job.id)
+    out.mkdir(parents=True, exist_ok=True)
+    inputs = []
+    for name in (p.get("inputs") or [])[:10]:
+        job.say(f"получаю {name}")
+        inputs.append(job.core.download(job.id, name, out / "in" / name))
+    if op == "image":
+        res = _gpu_image(job, out, p)
+    elif op == "upscale":
+        res = _gpu_upscale(job, out, p, inputs)
+    elif op == "subs":
+        res = _gpu_subs(job, out, p, inputs)
+    elif op == "music":
+        res = _gpu_music(job, out, p)
+    else:
+        return {"ok": False, "error": f"неизвестная операция: {op}"}
+    return {"ok": True, **res}
+
+
+JOBS = {"gpu": job_gpu, "desktop": job_desktop, "shell": job_shell, "unity": job_unity, "blender": job_script, "photoshop": job_script, "gimp": job_script}
 
 
 def run_job(core: Core, raw: dict, work: Path, tools: dict) -> None:
@@ -725,6 +878,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=str(Path(__file__).with_name("worker.env")))
     ap.add_argument("--once", action="store_true", help="exit after one job (tests)")
+    ap.add_argument("--gpu", action="store_true", help="GPU jobs only (Kaggle notebook)")
+    ap.add_argument("--idle-exit", type=float, default=0, help="exit after this many idle seconds (saves GPU quota)")
     ap.add_argument("--desktop", action="store_true",
                     help="computer use only: run in the visible Windows session (started at logon)")
     args = ap.parse_args()
@@ -740,6 +895,9 @@ def main() -> int:
     poll = POLL_S
     if args.desktop:
         name, caps, poll = f"{name}-desktop", ["desktop"], 1  # quick steps: the model waits for each screenshot
+    if args.gpu:
+        caps, poll = ["gpu"], 3
+    idle_since = time.time()
     info = {"os": platform.platform(), "version": VERSION, "tools": {k: os.path.basename(v) for k, v in tools.items()}}
     core = Core(url, token, name)
     log(f"worker {name}: {', '.join(caps)} → {url}")
@@ -749,9 +907,13 @@ def main() -> int:
             if status == 200 and job:
                 log(f"job {job['id']} ({job['capability']})")
                 run_job(core, job, work, tools)
+                idle_since = time.time()
                 if args.once:
                     return 0
                 continue
+            if args.idle_exit and time.time() - idle_since > args.idle_exit:
+                log(f"no jobs for {int(args.idle_exit)} s, exiting")
+                return 0
         except urllib.error.HTTPError as e:
             log(f"core answered {e.code}" + (" — wrong WORKER_TOKEN?" if e.code == 401 else ""))
             time.sleep(60 if e.code == 401 else poll)
