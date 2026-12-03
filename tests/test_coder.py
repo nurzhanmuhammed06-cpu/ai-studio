@@ -48,7 +48,7 @@ def test_parse_and_rules():
     assert not OUTSIDE.search("python main.py && pytest -q")
     assert quick_intent("напиши телеграм-бота на python") == "code"
     assert quick_intent("запусти и протестируй мой скрипт") == "code"
-    assert quick_intent("создай игру змейка") == "project"
+    assert quick_intent("создай игру змейка") == "deep"
 
 
 async def test_agent_writes_runs_fixes_and_asks_before_push(make_services, sandbox_server):

@@ -133,13 +133,14 @@ class CodeAgent:
             elif tried:
                 log.append(f"{', '.join(tried)}: не получилось (лимит или ошибка), продолжают бесплатные модели")
             self.tasks.update_checkpoint(tid, delegated=True, log=log, obs=last_obs[:OBS_LIMIT])
-        while len(log) < MAX_STEPS:
+        max_steps = int(cp.get("max_steps") or MAX_STEPS)
+        while len(log) < max_steps:
             pending = cp.pop("next", None)
             if pending:
                 action = pending
             else:
                 user = (f"Задача: {task['request']}\n\nЗапуск команд: {'доступен' if self.sandbox.enabled else 'НЕДОСТУПЕН'}\n"
-                        f"Шаг {len(log) + 1} из {MAX_STEPS}.\n\nФайлы проекта:\n{self._tree(root)}\n\n"
+                        f"Шаг {len(log) + 1} из {max_steps}.\n\nФайлы проекта:\n{self._tree(root)}\n\n"
                         + ("Предыдущие шаги:\n" + "\n".join(log[-12:]) + "\n\n" if log else "")
                         + (f"Результат последнего действия:\n{last_obs}" if last_obs else ""))
                 raw, _ = await self.m._ask(task, [{"role": "system", "content": SYSTEM},
@@ -183,7 +184,10 @@ class CodeAgent:
             log.append(line[:200])
             self.tasks.update_checkpoint(tid, log=log, obs=last_obs[:OBS_LIMIT], next=None)
         if summary is None:
-            summary = f"Остановился после {MAX_STEPS} шагов, задача может быть не доделана."
+            summary = f"Остановился после {max_steps} шагов, задача может быть не доделана."
+        if cp.get("quiet"):  # a milestone of a deep project: the parent playtests and packs the result
+            self.tasks.update_checkpoint(tid, log=log)
+            return f"{summary}\n\nШаги: {len(log)}"
         z = make_zip(root, self.base / f"{pid}.zip")
         shot = None
         if self.projects and (root / "index.html").exists():

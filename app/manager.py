@@ -84,6 +84,9 @@ def classify(text: str) -> tuple[str, str]:
     for prefix in ("!video", "!ролик", "!видео"):
         if t.lower().startswith(prefix):
             return "video", t[len(prefix):].strip()
+    for prefix in ("!deep", "!глубоко"):
+        if t.lower().startswith(prefix):
+            return "deep", t[len(prefix):].strip()
     for prefix in ("!project", "!проект", "!игра"):
         if t.lower().startswith(prefix):
             return "project", t[len(prefix):].strip() if prefix != "!игра" else t[1:].strip()

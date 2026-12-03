@@ -14,7 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 KIND_RU = {"chat": "вопрос", "plan": "план", "step": "шаг плана", "synthesize": "итог плана",
-           "project": "проект", "project_edit": "правка проекта", "video": "ролик", "web": "браузер",
+           "project": "проект", "deep": "глубокий проект", "project_edit": "правка проекта", "video": "ролик", "web": "браузер",
            "code": "программист", "remote": "задача на Windows-машине"}
 STATUS_RU = {"pending": "в очереди", "running": "выполняется", "waiting": "ждёт", "paused": "на паузе",
              "completed": "готово", "failed": "ошибка", "cancelled": "отменена"}
@@ -108,7 +108,7 @@ def system_state(s, *, exclude_task: int | None = None, now: float | None = None
 
     projects = []
     for t in s.tasks.list(["completed"], limit=100):
-        if t["kind"] == "project":
+        if t["kind"] in ("project", "deep"):
             plan = ((s.tasks.get(t["id"]) or {}).get("checkpoint") or {}).get("plan") or {}
             projects.append(f"#{t['id']} {plan.get('name') or _clip(t['goal'], 40)}")
     if projects:

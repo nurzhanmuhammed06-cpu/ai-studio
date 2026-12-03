@@ -50,7 +50,8 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Сильные агенты</b> (ваши подписки): /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
-<b>Проекты</b> (без Claude, бесплатные модели): /project описание · /project_edit ID правка
+<b>Игра как студия</b> (этапы, плейтест, часы работы): /deep описание — или просто «сделай игру …»
+<b>Быстрый проект</b>: /project описание · /project_edit ID правка
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
 <b>Программист</b>: /code задача (пишет, запускает, тестирует, исправляет)
 <b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
@@ -65,7 +66,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -354,6 +355,18 @@ def build_router(s: Services) -> Router:
         s.executor.wake()
         await m.answer(f"Claude Code разрешён для #{tid}." + (" Задача снова в очереди." if resumed else ""))
 
+    @r.message(Command("deep"))
+    async def deep(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /deep описание игры\nНапример: /deep рогалик в космосе: корабль, "
+                           "волны врагов, улучшения, босс", parse_mode=None)
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        await m.answer(start_work(s, m.chat.id, "deep", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+
     @r.message(Command("project"))
     async def project(m: Message, command: CommandObject):
         text = (command.args or "").strip()
@@ -617,7 +630,7 @@ def build_router(s: Services) -> Router:
         kind, text = classify(text)
         if kind == "chat":
             kind = quick_intent(text) or "chat"
-        if kind in ("project", "project_edit", "video", "web", "code"):
+        if kind in ("deep", "project", "project_edit", "video", "web", "code"):
             await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
             return
         tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)
@@ -671,6 +684,15 @@ async def send_approval(bot: Bot, chat_id: int, task_id: int, approval: dict[str
 
 
 async def notify_owner(bot: Bot, s: Services, task: dict[str, Any]) -> None:
+    if (task.get("checkpoint") or {}).get("quiet") and task["status"] != "waiting":
+        return  # a milestone sub-task: its parent reports progress
+    if task.get("progress"):
+        for part in chunks(task["progress"]):
+            await bot.send_message(task["chat_id"], part, parse_mode=None)
+        shot = task.get("screenshot")
+        if shot and Path(shot).exists():
+            await bot.send_photo(task["chat_id"], FSInputFile(shot), caption=f"#{task['id']}")
+        return
     chat_id = task.get("chat_id")
     if not chat_id:
         # internal steps of a plan: stay quiet on success, report failures to the owner

@@ -190,8 +190,30 @@ class TaskEngine:
                 requeued.append(r["id"])
         return requeued
 
+    def wake_parent_if_done(self, parent_id: int) -> bool:
+        """A task suspended on sub-tasks goes back to the queue once all of them are final."""
+        parent = self.get(parent_id)
+        if not parent or parent["status"] != Status.WAITING:
+            return False
+        children = (parent["checkpoint"] or {}).get("waiting_on") or []
+        if not children:
+            return False
+        marks = ",".join("?" * len(children))
+        open_ = self.db.one(f"SELECT COUNT(*) AS n FROM tasks WHERE id IN ({marks}) AND status NOT IN "
+                            "('completed','failed','cancelled')", tuple(children))["n"]
+        if open_:
+            return False
+        self.update_checkpoint(parent_id, waiting_on=[])
+        self.set_status(parent_id, Status.PENDING, detail="sub-tasks finished")
+        return True
+
     def cancel(self, task_id: int) -> bool:
-        return self._transition(task_id, Status.CANCELLED, frm={"pending", "running", "paused", "waiting"})
+        ok = self._transition(task_id, Status.CANCELLED, frm={"pending", "running", "paused", "waiting"})
+        if ok:
+            for c in self.db.all("SELECT id FROM tasks WHERE parent_id=? AND status IN "
+                                 "('pending','running','paused','waiting')", (task_id,)):
+                self.cancel(c["id"])
+        return ok
 
     def pause(self, task_id: int) -> bool:
         return self._transition(task_id, Status.PAUSED, frm={"pending", "waiting"})

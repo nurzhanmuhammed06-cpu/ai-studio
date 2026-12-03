@@ -15,6 +15,7 @@ from .modes import ModeMonitor
 from .projects import ProjectBuilder
 from .video import VideoBuilder
 from .web_agent import WebAgent
+from .studio import DeepProject
 from .coder import CodeAgent, Sandbox
 from .cli_agents import ClaudeCodeAgent, CodexAgent, GPTBrain
 from .resources import ResourceManager
@@ -64,8 +65,10 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
                       agents=[codex, claude_agent])  # ChatGPT first, Claude kept in reserve
+    deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
     executor = Executor(
-        tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers},
+        tasks, security, {**manager.handlers, **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
+                          **deep.handlers},
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
@@ -73,6 +76,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
         if executor.notify:
             await executor.notify(task)
     web.notify = _web_notify
+    deep.notify = _web_notify
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=AzureVM.from_settings(settings), projects=projects, videos=videos,

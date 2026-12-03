@@ -40,6 +40,15 @@ class NeedsApproval(Exception):
         self.question = question
 
 
+class Suspend(Exception):
+    """The task waits for its sub-tasks (e.g. a milestone of a deep project). It sleeps in 'waiting' without
+    using an attempt and is put back in the queue when every task in `children` has finished."""
+
+    def __init__(self, children: list[int], reason: str = "ждёт подзадачи"):
+        super().__init__(reason)
+        self.children = list(children)
+
+
 class Executor:
     def __init__(
         self,
@@ -149,10 +158,18 @@ class Executor:
             raise
         except PermanentError as e:
             self.engine.set_status(tid, Status.FAILED, error=str(e))
+            self._wake_parent(task)
             await self._notify(tid)
             return
         except Deferred as e:
             await self._defer(task, e)
+            return
+        except Suspend as e:
+            self.engine.update_checkpoint(tid, waiting_on=e.children)
+            self.engine.set_status(tid, Status.WAITING, detail=f"children {e.children}",
+                                   attempts=max(task["attempts"] - 1, 0))
+            if self.engine.wake_parent_if_done(tid):  # children may already be finished
+                self.wake()
             return
         except NeedsApproval as e:
             self.engine.update_checkpoint(tid, approval={"key": e.key, "question": e.question,
@@ -171,12 +188,19 @@ class Executor:
                 self.wake_later(delay)
             else:
                 self.engine.set_status(tid, Status.FAILED, error=str(e)[:1000])
+                self._wake_parent(task)
                 await self._notify(tid)
             return
         if self.engine.is_cancelled(tid):
+            self._wake_parent(task)
             return
         self.engine.set_status(tid, Status.COMPLETED, result=result)
+        self._wake_parent(task)
         await self._notify(tid)
+
+    def _wake_parent(self, task: dict[str, Any]) -> None:
+        if task.get("parent_id") and self.engine.wake_parent_if_done(task["parent_id"]):
+            self.wake()
 
     def wake_later(self, delay: float) -> None:
         try:
