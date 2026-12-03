@@ -36,7 +36,7 @@ from .cli_agents import AGENT_LABELS, successor
 from .executor import Deferred, PermanentError, Suspend
 
 SRC_PARTS = ("app", "tests", "scripts", "data", "worker", "docs", "AGENTS.md", "requirements.txt",
-             "requirements-dev.txt")
+             "requirements-dev.txt", "pytest.ini", "sandbox")
 SKIP_PARTS = {"__pycache__", ".pytest_cache", ".upgrade", ".venv", "node_modules"}
 DEFAULT_EVERY_H = 12
 CANARY_S = 3 * 3600

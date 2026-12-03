@@ -455,6 +455,7 @@ fetch('Build/game.data').then(r => r.text()).then(t => {   // like Unity: data l
 
 @pytest.mark.asyncio
 async def test_unity_webgl_copy_is_playtested_in_the_browser(make_services, monkeypatch, tmp_path):
+    pytest.importorskip("playwright.async_api")  # the exam sandbox has no browser
     from .test_studio import CHROME
     monkeypatch.setenv("CHROMIUM_PATH", CHROME)
 

@@ -361,3 +361,15 @@ async def test_sync_conflict_pauses_self_improvement(make_services, tmp_path, mo
     assert up.blocked(s.db) and up.tick(s, now=time.time() + 30 * 86400) is None  # paused: no new cycles
     assert not s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status='pending'")
     assert "На паузе" in up.status_text(s.db, d)
+
+
+def test_snapshot_carries_pytest_ini_and_the_image_ships_every_source_part(tmp_path):
+    # without pytest.ini the exam runs without asyncio_mode=auto: every async test fails on unchanged code
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    snap = tmp_path / "snap"
+    snapshot(root, snap)
+    assert (snap / "pytest.ini").is_file()
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    for part in up.SRC_PARTS:
+        assert part.split("/")[0] in dockerfile, f"{part} is copied into the snapshot but not into the image"
