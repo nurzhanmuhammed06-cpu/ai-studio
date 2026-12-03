@@ -25,6 +25,7 @@ from typing import Any
 
 from . import critic, montage as mt
 from .executor import PermanentError
+from .stock import MEME_RE, NO_STOCK_RE
 
 MAX_ROUNDS = 2              # renders per edit: the first cut + one fix after review
 PASS_SCORE = 7
@@ -68,6 +69,17 @@ PLAN_PROMPT = (
     '"volume":0.2,"duck":true},'
     '"thumbnail":{"clip":"c1","t":3.2,"text":"2–4 слова для обложки"},'
     '"youtube":{"title":"до 70 символов","description":"2–4 предложения","tags":["…"]}}')
+
+SCOUT_PROMPT = (
+    "Ты ищешь кадры для монтажа ролика в интернете. По задаче владельца и его материалу реши, что украсит "
+    "ролик: стоковые видео и фото (Pixabay) как b-roll к словам и как фон, {memes}. Запросы — по-английски, 1–3 "
+    "слова, конкретно и визуально (\"city night traffic\", \"typing keyboard closeup\"). Не больше {n} стоковых "
+    "запросов; если материала владельца хватает и стоки не нужны — пустой список. Ответь ТОЛЬКО JSON: "
+    '{{"stock":[{{"query":"…","type":"video|photo","why":"к какому месту ролика"}}],'
+    '"memes":[{{"query":"…","why":"после какой фразы"}}]}}')
+SCOUT_MEMES = ("мемы/реакции (GIPHY: \"facepalm\", \"mind blown\", \"surprised cat\") — коротко, 1–2 с, в смешных "
+               "местах, не больше 4")
+SCOUT_NO_MEMES = "мемы не нужны (memes — пустой список)"
 
 REVISE_NOTE = ("\n\nЭТО НОВАЯ ВЕРСИЯ. Вот прошлый план монтажа и замечания к нему — исправь их все, остальное "
                "сохрани, если оно хорошее. Ответь полным новым JSON того же вида.")
@@ -142,7 +154,8 @@ def normalize_edl(raw: dict[str, Any], media: dict[str, dict[str, Any]], analysi
                "focus_x": _num(s.get("focus_x"), a.get("subject_x", 0.5), 0, 1),
                "focus_y": _num(s.get("focus_y"), a.get("subject_y", 0.45), 0, 1),
                "transition": s.get("transition") if s.get("transition") in mt.TRANSITIONS else "cut",
-               "trans_dur": _num(s.get("trans_dur"), 0.5, 0.2, 1.0), "mute": bool(s.get("mute")),
+               "trans_dur": _num(s.get("trans_dur"), 0.5, 0.2, 1.0),
+               "mute": bool(s.get("mute")) or (bool(m.get("source")) and s.get("mute") is not False),
                "stabilize": bool(s.get("stabilize")), "denoise": bool(s.get("denoise"))}
         if s.get("color") in mt.GRADES:
             seg["color"] = s["color"]
@@ -245,9 +258,12 @@ def bin_clear(db, chat_id: int) -> None:
 
 
 class VideoEditor:
-    def __init__(self, manager, tasks, settings, base: Path, gpu=None, renderer=None, transcriber=None):
+    def __init__(self, manager, tasks, settings, base: Path, gpu=None, renderer=None, transcriber=None,
+                 stock_api=None):
+        from . import stock
         from .screenshot import render_html
         self.m, self.tasks, self.s, self.base = manager, tasks, settings, Path(base)
+        self.stock = stock_api or stock  # tests pass a fake with the same functions
         self.gpu, self.render_html = gpu, renderer or render_html
         self.transcriber = transcriber  # tests; otherwise Groq, then the Kaggle GPU
         self.notify = None
@@ -409,11 +425,17 @@ class VideoEditor:
             if m["kind"] == "audio":
                 parts.append(f"## {mid}: аудио «{m['name']}», {i['duration']:.0f} с (можно как музыку)")
                 continue
+            src = m.get("source")
+            label = ""
+            if src and src["site"] == "GIPHY":
+                label = f" — МЕМ из GIPHY по запросу «{src['query']}» ({src.get('why') or ''}): короткая вставка 1–2 с"
+            elif src:
+                label = f" — СТОК Pixabay по запросу «{src['query']}» ({src.get('why') or ''}): как b-roll, без звука"
             if m["kind"] == "image":
-                parts.append(f"## {mid}: фото «{m['name']}» {i.get('width')}×{i.get('height')}")
+                parts.append(f"## {mid}: фото «{m['name']}» {i.get('width')}×{i.get('height')}{label}")
                 continue
             lines = [f"## {mid}: видео «{m['name']}», {i['duration']:.1f} с, {i.get('width')}×{i.get('height')}, "
-                     f"{'со звуком' if i['has_audio'] else 'без звука'}"]
+                     f"{'со звуком' if i['has_audio'] else 'без звука'}{label}"]
             if a.get("summary"):
                 lines.append(f"О чём: {a['summary']}")
             for sh in a.get("shots") or []:
@@ -427,6 +449,77 @@ class VideoEditor:
                              + ", ".join(f"{s:.1f}–{e:.1f}" for s, e in (a.get("silences") or [])[:30]) + ")")
             parts.append("\n".join(lines))
         return "\n\n".join(parts)
+
+    # --- 2b. footage from the internet ----------------------------------------------------------------------
+    async def _scout(self, task: dict[str, Any], media: dict[str, dict[str, Any]], an: dict[str, Any],
+                     root: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """Stock b-roll (Pixabay) and, when the owner asks for them, memes (GIPHY): queries from the editor's
+        reading of the footage, then downloaded into the project like the owner's own clips."""
+        req = task["request"]
+        has_stock = bool(self.s.pixabay_api_key) and not NO_STOCK_RE.search(req)
+        want_memes = bool(MEME_RE.search(req))
+        notes: list[str] = []
+        if want_memes and not self.s.giphy_api_key:
+            notes.append("мемы не добавлены: нет GIPHY_API_KEY")
+        has_memes = want_memes and bool(self.s.giphy_api_key)
+        if not has_stock and not has_memes:
+            return media, notes
+        own_s = sum(float(m["info"]["duration"]) for m in media.values() if m["kind"] == "video")
+        n = 6 if own_s > 120 else 4
+        system = SCOUT_PROMPT.format(memes=SCOUT_MEMES if has_memes else SCOUT_NO_MEMES, n=n if has_stock else 0)
+        user = f"Задача владельца: {req}\n\nМатериал:\n{self._inventory(media, an)[:20_000]}"
+        try:
+            raw, _ = await self.m._ask(task, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                                       competency="writing", sensitive=False, max_tokens=1200)
+            plan = _json(raw)
+        except Exception as e:  # noqa: BLE001 — no stock is not a reason to fail the edit
+            return media, notes + [f"поиск кадров в интернете не удался: {str(e)[:100]}"]
+        found: list[dict[str, Any]] = []
+        errors = 0
+        for q in (plan.get("stock") or [])[:n] if has_stock else []:
+            if not isinstance(q, dict) or not str(q.get("query") or "").strip():
+                continue
+            try:
+                fn = self.stock.pixabay_photos if q.get("type") == "photo" else self.stock.pixabay_videos
+                hits = await fn(self.s.pixabay_api_key, str(q["query"]), 2)
+            except Exception:  # noqa: BLE001
+                errors += 1
+                continue
+            found += [{**h, "why": str(q.get("why") or "")[:120]} for h in hits]
+        for q in (plan.get("memes") or [])[:4] if has_memes else []:
+            if not isinstance(q, dict) or not str(q.get("query") or "").strip():
+                continue
+            try:
+                hits = await self.stock.giphy(self.s.giphy_api_key, str(q["query"]), 1)
+            except Exception:  # noqa: BLE001
+                errors += 1
+                continue
+            found += [{**h, "why": str(q.get("why") or "")[:120]} for h in hits]
+        if errors:
+            notes.append(f"поиск в интернете: {errors} запрос(ов) не ответили")
+        media = dict(media)
+        counters = {k: sum(1 for x in media if x.startswith(k)) for k in ("c", "p")}
+        got = 0
+        for k, item in enumerate(found[:14]):
+            dest = root / "web" / f"{item['site'].lower()}{k + 1}{item['ext'] if len(item['ext']) <= 5 else '.mp4'}"
+            try:
+                await self.stock.download(item, dest)
+                info = await mt.probe(dest)
+            except Exception:  # noqa: BLE001
+                continue
+            kind = "image" if item["type"] == "photo" else "video"
+            if kind == "video" and not info["has_video"]:
+                continue
+            pre = "p" if kind == "image" else "c"
+            counters[pre] += 1
+            src = {x: item.get(x) for x in ("site", "page", "title", "author", "query", "why")}
+            media[f"{pre}{counters[pre]}"] = {"kind": kind, "path": str(dest), "name": dest.name, "info": info,
+                                              "source": src}
+            got += 1
+        if got:
+            await self._progress(task, f"🎞 #{task['id']} · нашёл в интернете {got} кадров"
+                                       + (" (включая мемы)" if any(f["site"] == "GIPHY" for f in found) else ""))
+        return media, notes
 
     # --- 3. plan ---------------------------------------------------------------------------------------------
     async def _plan(self, task: dict[str, Any], media, an, prev: dict[str, Any] | None = None,
@@ -603,6 +696,11 @@ class VideoEditor:
                                          encoding="utf-8")
         if thumb:
             shutil.copyfile(thumb, out / thumb.name)
+        used = {s["clip"] for s in edl["segments"]} | {b["clip"] for b in edl["broll"]}
+        from .stock import credits
+        cred = credits(media, used)
+        if cred:
+            (out / "credits.txt").write_text(cred + "\n", encoding="utf-8")
         keep = self.base / f"{tid}-final.mp4"
         shutil.copyfile(final, keep)
         from .projects import make_zip
@@ -620,6 +718,13 @@ class VideoEditor:
         if video != final:
             lines.append(f"Полное качество ({mb:.0f} МБ) больше лимита Telegram — прислал сжатую копию; "
                          f"оригинал на сервере: {keep}")
+        web = [m["source"]["site"] for k, m in media.items() if k in used and m.get("source")]
+        if web:
+            lines.append(f"Из интернета: стоков Pixabay {web.count('Pixabay')}, мемов GIPHY {web.count('GIPHY')} "
+                         "(источники — в credits.txt" + ("; мемы — чужой контент, на монетизируемом канале возможны "
+                                                         "жалобы" if "GIPHY" in web else "") + ").")
+        for note in ((self.tasks.get(tid) or {}).get("checkpoint") or {}).get("web_notes") or []:
+            lines.append(f"⚠️ {note}")
         if review["score"] < PASS_SCORE and review["fixes"]:
             lines.append("Что ещё можно улучшить: " + "; ".join(review["fixes"][:4]))
         lines.append(f"В архиве: субтитры .srt, обложка, тексты для YouTube, план монтажа. Правки: /recut {tid} что поменять")
@@ -639,7 +744,7 @@ class VideoEditor:
             if not b.get("media"):
                 raise PermanentError(f"У задачи #{cp['base']} нет материала для перемонтажа.")
             cp = self.tasks.update_checkpoint(tid, media=b["media"], analysis=b.get("analysis") or {},
-                                              base_edl=b.get("edl"))
+                                              base_edl=b.get("edl"), scouted=True)
         media = cp.get("media")
         if not media:
             await self._progress(task, f"🎞 #{tid} · собираю материал")
@@ -647,6 +752,11 @@ class VideoEditor:
             cp = self.tasks.update_checkpoint(tid, media=media)
         an = await self._analyze(task, media, root)
         cp = self.tasks.update_checkpoint(tid, analysis=an)
+        if not cp.get("scouted"):
+            media, notes = await self._scout(task, media, an, root)
+            cp = self.tasks.update_checkpoint(tid, media=media, scouted=True, web_notes=notes)
+            an = await self._analyze(task, media, root)
+            cp = self.tasks.update_checkpoint(tid, analysis=an)
         edl = cp.get("edl")
         if not edl:
             await self._progress(task, f"🎞 #{tid} · режиссёр монтажа составляет план")

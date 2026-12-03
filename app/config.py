@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     # Model providers (all optional; only configured ones are used)
     gemini_api_key: str = ""
     groq_api_key: str = ""
+    pixabay_api_key: str = ""   # stock videos/photos for the editor (free)
+    giphy_api_key: str = ""     # reaction GIFs / memes for the editor (free)
     cerebras_api_key: str = ""
     openrouter_api_key: str = ""
     github_models_token: str = ""
@@ -97,7 +99,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

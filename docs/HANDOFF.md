@@ -73,7 +73,13 @@
   heavy-модели → `normalize_edl` (обрезка времён, привязка к словам, tighten → jump-cut); рендер сегментов →
   xfade/concat → b-roll, титры (HTML→PNG), субтитры ASS (bold с подсветкой слова / clean), музыка с
   sidechain-приглушением, loudnorm −14; ревью vision + blackdetect/ebur128 → до 2 версий; /recut ID.
-- Тесты: `.venv/bin/python -m pytest -q` (135 проходят). Перед коммитом — все тесты зелёные.
+- **Кадры из интернета** (`app/stock.py`): `VideoEditor._scout` после анализа просит модель запросы → Pixabay
+  (видео/фото) и GIPHY (мемы — только по слову «мем/гиф/…» в задаче) → скачивает в `<task>-work/web`, media с
+  полем `source`; сегменты из них по умолчанию без звука; `credits.txt` в архиве. Чекпоинт `scouted`.
+- **Трейлер Unity** (`/trailer`, задача `trailer`, `RemoteRunner.handle_trailer`): задание `desktop` с
+  `op: record` → `record_game` в worker/agent.py (VERSION 3) запускает сборку с `-wayne-demo -wayne-record` →
+  frames.zip (JPEG) → `encode_frames` → новая задача `edit` с gameplay.mp4. UNITY_PROMPT требует демо-режим.
+- Тесты: `.venv/bin/python -m pytest -q` (139 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

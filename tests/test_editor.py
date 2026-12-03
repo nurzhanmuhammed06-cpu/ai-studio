@@ -194,3 +194,64 @@ def test_caption_lines_never_overlap():
             spans.append((to_s(a), to_s(b)))
         spans.sort()
         assert all(spans[i][1] <= spans[i + 1][0] + 1e-6 for i in range(len(spans) - 1)), style
+
+
+class FakeStock:
+    def __init__(self, clip: Path):
+        self.clip, self.calls = clip, []
+
+    async def pixabay_videos(self, key, q, n=3):
+        self.calls.append(("pv", key, q))
+        return [{"site": "Pixabay", "type": "video", "url": "https://cdn/x.mp4", "page": "https://pixabay.com/v/1",
+                 "title": "city, night", "author": "anna", "query": q, "ext": ".mp4"}]
+
+    async def pixabay_photos(self, key, q, n=3):
+        self.calls.append(("pp", key, q))
+        return []
+
+    async def giphy(self, key, q, n=2):
+        self.calls.append(("g", key, q))
+        return [{"site": "GIPHY", "type": "meme", "url": "https://media.giphy.com/x.mp4",
+                 "page": "https://giphy.com/gifs/1", "title": "Facepalm", "author": "", "query": q, "ext": ".mp4"}]
+
+    async def download(self, item, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.clip, dest)
+        return dest
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_scout_adds_stock_and_memes_from_the_internet(make_services, tmp_path):
+    from app.editor import VideoEditor
+    from app.stock import credits
+    make_clip(tmp_path / "web.mp4", "640x360", 2, 400)
+
+    def responder(messages):
+        if "ищешь кадры" in messages[0]["content"]:
+            assert "МЕМ" not in messages[1]["content"] and "мемы/реакции" in messages[0]["content"]
+            return json.dumps({"stock": [{"query": "city night", "type": "video", "why": "про город"}],
+                               "memes": [{"query": "facepalm", "why": "после ошибки"}]})
+        return "{}"
+    s, _ = make_services([spec("v", "v", comps=("writing", "reasoning"))], FakeLLM(responder=responder))
+    s.settings.pixabay_api_key, s.settings.giphy_api_key = "pk", "gk"
+    fake = FakeStock(tmp_path / "web.mp4")
+    ed = VideoEditor(s.manager, s.tasks, s.settings, tmp_path / "proj", stock_api=fake)
+    tid = s.tasks.create("смонтируй смешной ролик с мемами", kind="edit", chat_id=OWNER)
+    media = media_stub()
+    got, notes = await ed._scout(s.tasks.get(tid), media, {}, tmp_path / "w")
+    assert notes == [] and ("pv", "pk", "city night") in fake.calls and ("g", "gk", "facepalm") in fake.calls
+    assert got["c2"]["source"]["site"] == "Pixabay" and got["c3"]["source"]["site"] == "GIPHY"
+    inv = ed._inventory(got, {})
+    assert "СТОК Pixabay" in inv and "МЕМ из GIPHY" in inv
+    edl = normalize_edl({"segments": [{"clip": "c2", "in": 0, "out": 1.5}, {"clip": "c3", "in": 0, "out": 1}]},
+                        got, {})
+    assert all(seg["mute"] for seg in edl["segments"])
+    cred = credits(got, {"c2", "c3"})
+    assert "pixabay.com/v/1" in cred and "Powered by GIPHY" in cred
+    # no meme words in the task → GIPHY is not asked; no keys → nothing is searched
+    tid2 = s.tasks.create("смонтируй ролик", kind="edit", chat_id=OWNER)
+    fake.calls.clear()
+    s.settings.giphy_api_key = ""
+    await ed._scout(s.tasks.get(tid2), media_stub(), {}, tmp_path / "w2")
+    assert all(c[0] != "g" for c in fake.calls)

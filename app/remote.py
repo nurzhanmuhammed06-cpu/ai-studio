@@ -42,6 +42,8 @@ MAX_ASSET_BYTES = 8 * 1024 * 1024
 MAX_ROUNDS = 3              # builds per Unity game (first build + 2 fixes)
 VM_BOOT_WAIT_S = 20 * 60    # how long to wait for the worker after switching the VM on
 JOB_TIMEOUT_S = 3 * 3600
+RECORD_S = 25               # seconds of gameplay recorded for a trailer
+TRAILER_RE = re.compile(r"трейлер|геймплей на видео|запиши (геймплей|видео)|сними (видео|ролик)", re.I)
 IDLE_STOP_S = 20 * 60
 CHECK_S = 30
 VM_CAPS = {"shell", "unity", "blender", "photoshop", "gimp", "desktop"}  # what the Azure Windows VM's worker can do
@@ -63,6 +65,9 @@ UNITY_PROMPT = (
     "- Без пакетов: только UnityEngine и стандартная библиотека. Ввод — старый UnityEngine.Input "
     "(Input.GetKey, Input.GetAxis), не Input System.\n"
     "- Каждый класс MonoBehaviour — в файле с тем же именем. Никаких заглушек и TODO.\n"
+    "- ДЕМО-РЕЖИМ для трейлера: если System.Environment.GetCommandLineArgs() содержит \"-wayne-demo\", игра "
+    "сразу начинается и играет САМА (простой бот вместо ввода игрока: двигается, стреляет, собирает, иногда "
+    "ошибается), показывая лучшее в игре; после проигрыша — сразу рестарт. Без этого аргумента — обычная игра.\n"
     f"РЕСУРСЫ: если игре нужны 3D-модели или картинки (персонажи, корабли, фоны, иконки), перечисли до {MAX_ASSETS} "
     "в \"assets\": их сделают в Blender (model → .fbx) и Photoshop/GIMP (image → .png). В коде загружай их так: "
     "Resources.Load<GameObject>(\"Models/имя\") и Instantiate; Resources.Load<Texture2D>(\"Images/имя\") "
@@ -208,7 +213,8 @@ class RemoteRunner:
     def handlers(self):
         from .desktop import DesktopRunner
         return {"remote": self.handle_shell, "unity": self.handle_unity, "blender": self.handle_script,
-                "image": self.handle_script, "desktop": DesktopRunner(self, self.m, self.tasks).handle}
+                "image": self.handle_script, "desktop": DesktopRunner(self, self.m, self.tasks).handle,
+                "trailer": self.handle_trailer}
 
     def _known_caps(self) -> set[str]:
         """Capabilities of every worker seen so far (online or not): what the VM can do once switched on."""
@@ -420,7 +426,11 @@ class RemoteRunner:
                 rep = await self._play_webgl(task, job, rnd)
                 remarks = await self._review_build(task, game, job, rep) if rnd + 1 < MAX_ROUNDS else None
                 if not remarks:
-                    return self._finish(task, game, job)
+                    result = self._finish(task, game, job)
+                    if TRAILER_RE.search(task["request"]):
+                        rid = self.start_trailer(task, tid, "")
+                        result += f"\n\n🎬 Трейлер: записываю геймплей и монтирую — задача #{rid}."
+                    return result
                 # it builds, but the art director does not like what the screenshot shows: one more round
                 self.tasks.note(tid, "unity_review", "; ".join(remarks)[:300])
                 game = await self._fix(task, game, ["Сборка прошла, но по скриншоту игра слабая. Исправь: "
@@ -438,6 +448,54 @@ class RemoteRunner:
             self.tasks.note(tid, "unity_fix", f"сборка {rnd + 1}: {len(problems)} ошибок, исправляю")
             game = await self._fix(task, game, problems, r.get("log_tail") or "")
             cp = self.tasks.update_checkpoint(tid, game=game, round=rnd + 1)
+
+    # --- gameplay video → trailer -------------------------------------------------------------------------
+    def start_trailer(self, task: dict[str, Any], game_tid: int, wishes: str) -> int:
+        rid = self.tasks.create(wishes or "трейлер игры", kind="trailer", goal=f"Трейлер игры #{game_tid}",
+                                chat_id=task.get("chat_id"))
+        self.tasks.checkpoint(rid, {"game_task": game_tid, "wishes": wishes})
+        return rid
+
+    async def handle_trailer(self, task: dict[str, Any]) -> str:
+        """Record the game in the visible Windows session (its demo mode plays itself), then hand the video to
+        the editor (/edit) as a trailer task."""
+        task = self.tasks.get(task["id"]) or task
+        tid = task["id"]
+        cp = task.get("checkpoint") or {}
+        gt = self.tasks.get(int(cp.get("game_task") or 0))
+        game = ((gt or {}).get("checkpoint") or {}).get("game")
+        if not gt or gt["kind"] != "unity" or not game:
+            raise PermanentError("Это не игра на Unity. Формат: /trailer ID_игры пожелания")
+        if cp.get("edit_task"):
+            return f"Монтаж трейлера уже идёт: #{cp['edit_task']}"
+        video = cp.get("gameplay")
+        if not video or not Path(video).exists():
+            job = await self._job(task, "desktop", {"op": "record", "project": game["name"],
+                                                    "seconds": RECORD_S}, f"record:{tid}")
+            r = job["result"] or {}
+            if job["status"] != "done" or not r.get("recorded"):
+                why = (r.get("errors") or [job.get("error") or "запись не удалась"])[0]
+                raise PermanentError(f"Геймплей не записан: {why}")
+            frames = self.hub.job_dir(job["id"]) / "frames.zip"
+            if not frames.exists():
+                raise PermanentError("кадры записи не дошли с Windows-машины")
+            video = str(await encode_frames(frames, self.base / f"{tid}-gameplay", int(r.get("fps") or 30)))
+            self.tasks.update_checkpoint(tid, gameplay=video)
+        wishes = (cp.get("wishes") or "").strip()
+        request = (f"Трейлер игры «{game['title']}»: {game['about']} Управление: {game['controls']}. "
+                   "Материал — запись геймплея (игра играет сама). Сделай динамичный трейлер 30–45 с: "
+                   "сильный крючок, лучшие моменты, быстрый монтаж под ритм, титр с названием в начале и в конце, "
+                   "без субтитров (речи нет), энергичная музыка. "
+                   + (f"Пожелания владельца: {wishes}" if wishes else ""))
+        files = [video]
+        shot = (gt.get("checkpoint") or {}).get("screenshot")
+        if shot and Path(shot).exists():
+            files.append(shot)
+        eid = self.tasks.create(request, kind="edit", goal=f"Трейлер «{game['title']}»", chat_id=task.get("chat_id"))
+        self.tasks.checkpoint(eid, {"files": files})
+        self.tasks.update_checkpoint(tid, edit_task=eid)
+        return (f"🎮 Геймплей «{game['title']}» записан ({RECORD_S} с). Монтирую трейлер — задача #{eid}, "
+                "пришлю ролик, когда будет готов.")
 
     # --- assets for Unity games ------------------------------------------------------------------------
     async def _assets_step(self, task: dict[str, Any], game: dict[str, Any], cp: dict[str, Any]) -> dict[str, Any]:
@@ -657,6 +715,25 @@ class RemoteRunner:
                 f"Запуск: распакуйте архив и откройте {r.get('exe') or game['name'] + '.exe'} (Windows). "
                 "Исходный код — в папке source архива."
                 + ("" if zip_path else "\n⚠️ Архив со сборкой не дошёл с Windows-машины."))
+
+
+async def encode_frames(frames_zip: Path, out_dir: Path, fps: int = 30) -> Path:
+    """JPEG frames from the worker → an H.264 video."""
+    import zipfile
+
+    from . import montage as mt
+    d = out_dir / "frames"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    with zipfile.ZipFile(frames_zip) as z:
+        for n in z.namelist():
+            if re.fullmatch(r"f\d{5}\.jpg", n):
+                z.extract(n, d)
+    out = out_dir / "gameplay.mp4"
+    await mt.ffmpeg(["-framerate", str(fps), "-i", str(d / "f%05d.jpg"), "-c:v", "libx264", "-preset", "medium",
+                     "-crf", "18", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", str(out)])
+    shutil.rmtree(d, ignore_errors=True)
+    return out
 
 
 async def idle_vm_check(s, now: float | None = None) -> str | None:

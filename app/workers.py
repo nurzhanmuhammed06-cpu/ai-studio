@@ -73,7 +73,7 @@ class WorkerHub:
         if not prev or now - prev["last_seen"] > self.online_s:
             # a worker just came up (e.g. the VM finished booting): tasks waiting for it re-check now
             self.db.execute("UPDATE tasks SET not_before=0 WHERE status='pending' AND kind IN "
-                            "('remote','unity','blender','image','desktop','gen','upscale','subs','music')")
+                            "('remote','unity','blender','image','desktop','gen','upscale','subs','music','edit','trailer')")
         self.db.execute(
             "INSERT INTO workers(name, capabilities, info, last_seen) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE "
             "SET capabilities=excluded.capabilities, info=excluded.info, last_seen=excluded.last_seen",

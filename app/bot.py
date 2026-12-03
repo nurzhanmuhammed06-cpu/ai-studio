@@ -59,7 +59,8 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (Wayne и сам включает её под задачу и выключает после)
-<b>Монтаж</b>: пришлите видео/фото/музыку (попадут в корзину /bin) → /edit что сделать · /recut ID правки
+<b>Монтаж</b>: пришлите видео/фото/музыку (попадут в корзину /bin) → /edit что сделать · /recut ID правки · /trailer ID_игры — трейлер Unity-игры
+Стоки (Pixabay) монтажёр ищет сам; мемы (GIPHY) — если попросите: «/edit … с мемами»
 <b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu
 <b>Рабочие</b>: /workers · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
@@ -71,7 +72,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
@@ -725,6 +726,24 @@ def build_router(s: Services) -> Router:
                         + "\n\n/edit что сделать — смонтирую · /bin clear — очистить") if files else
                        "Монтажная корзина пуста. Пришлите видео, фото или музыку без подписи — они попадут сюда.",
                        parse_mode=None)
+
+    @r.message(Command("trailer"))
+    async def trailer_cmd(m: Message, command: CommandObject):
+        parts = (command.args or "").split(maxsplit=1)
+        if not parts or not parts[0].lstrip("#").isdigit():
+            await m.answer("Формат: /trailer ID_игры [пожелания] — запишу геймплей Unity-игры (она играет сама) и "
+                           "смонтирую трейлер. Например: /trailer 42 вертикальный для TikTok, эпичная музыка",
+                           parse_mode=None)
+            return
+        game = s.tasks.get(int(parts[0].lstrip("#")))
+        if not game or game["kind"] != "unity" or game["status"] != "completed":
+            await m.answer("Это не готовая игра на Unity.", parse_mode=None)
+            return
+        tid = s.remote.start_trailer({"chat_id": m.chat.id}, game["id"], parts[1] if len(parts) > 1 else "")
+        s.db.audit(f"tg:{m.from_user.id}", "task_create", Permission.WRITE, str(tid), "ok")
+        s.executor.wake()
+        await m.answer(f"🕓 #{tid}: включу Windows-машину, запишу 25 с геймплея и смонтирую трейлер. Если игра "
+                       "собрана до этого обновления — сначала пересоберите её (нужен демо-режим).", parse_mode=None)
 
     @r.message(Command("recut"))
     async def recut_cmd(m: Message, command: CommandObject):

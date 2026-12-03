@@ -40,7 +40,7 @@ from pathlib import Path
 WINDOWS = os.name == "nt"
 POLL_S = 5
 PROGRESS_S = 60
-VERSION = "2"
+VERSION = "3"
 
 
 def log(msg: str) -> None:
@@ -251,29 +251,62 @@ public static class WayneBuild
 }
 """
 
-WAYNE_SHOT_CS = r"""// Written by the Wayne worker: `Game.exe -wayne-shot path.png` saves a screenshot after a few seconds and quits.
+WAYNE_SHOT_CS = r"""// Written by the Wayne worker.
+// `Game.exe -wayne-shot path.png` saves a screenshot after a few seconds and quits.
+// `Game.exe -wayne-demo -wayne-record DIR -wayne-seconds 25` records gameplay for a trailer: game time runs at
+// exactly 30 frames per second of video however slow the machine is (Time.captureFramerate), every frame with
+// the interface goes to DIR as a JPEG; the game's own demo mode (-wayne-demo) plays by itself.
 using System.Collections;
+using System.IO;
 using UnityEngine;
 
 public class WayneShot : MonoBehaviour
 {
-    string path;
+    string path, recordDir;
+    float seconds = 25f;
+
+    static string Arg(string[] args, string name)
+    {
+        for (int i = 0; i < args.Length - 1; i++) if (args[i] == name) return args[i + 1];
+        return null;
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void Init()
     {
         var args = System.Environment.GetCommandLineArgs();
-        for (int i = 0; i < args.Length - 1; i++)
-            if (args[i] == "-wayne-shot")
-            {
-                var go = new GameObject("WayneShot");
-                DontDestroyOnLoad(go);
-                go.AddComponent<WayneShot>().path = args[i + 1];
-            }
+        var shot = Arg(args, "-wayne-shot");
+        var rec = Arg(args, "-wayne-record");
+        if (shot == null && rec == null) return;
+        var go = new GameObject("WayneShot");
+        DontDestroyOnLoad(go);
+        var w = go.AddComponent<WayneShot>();
+        w.path = shot;
+        w.recordDir = rec;
+        float s;
+        if (float.TryParse(Arg(args, "-wayne-seconds") ?? "", System.Globalization.NumberStyles.Float,
+                           System.Globalization.CultureInfo.InvariantCulture, out s)) w.seconds = Mathf.Clamp(s, 3f, 120f);
     }
 
     IEnumerator Start()
     {
+        if (recordDir != null)
+        {
+            Directory.CreateDirectory(recordDir);
+            Time.captureFramerate = 30;
+            int frames = Mathf.RoundToInt(seconds * 30f);
+            for (int i = 0; i < 15; i++) yield return null;  // let the first frames settle
+            for (int i = 0; i < frames; i++)
+            {
+                yield return new WaitForEndOfFrame();
+                var tex = ScreenCapture.CaptureScreenshotAsTexture();
+                File.WriteAllBytes(Path.Combine(recordDir, string.Format("f{0:D5}.jpg", i)), tex.EncodeToJPG(88));
+                Destroy(tex);
+            }
+            File.WriteAllText(Path.Combine(recordDir, "done.txt"), frames.ToString());
+            Application.Quit();
+            yield break;
+        }
         yield return new WaitForSeconds(5f);
         ScreenCapture.CaptureScreenshot(path);
         yield return new WaitForSeconds(2f);
@@ -674,8 +707,39 @@ def do_action(d, a: dict) -> str:
     return kind
 
 
+def record_game(job: Job, work: Path) -> dict:
+    """Gameplay video for a trailer: runs a Unity game Wayne built on this machine in the visible session (the
+    background worker has no screen) and sends the frames back; the server encodes them."""
+    name = re.sub(r"[^A-Za-z0-9]+", "", str(job.payload.get("project") or ""))
+    exe = work / "unity" / name / "Build" / "Windows" / f"{name}.exe"
+    if not name or not exe.exists():
+        return {"ok": True, "result": {"recorded": False, "fatal": True,
+                                       "errors": [f"сборки игры {name or '?'} нет на машине — соберите её снова"]}}
+    seconds = min(120.0, max(3.0, float(job.payload.get("seconds") or 25)))
+    rec = work / "record" / f"job-{job.id}"
+    shutil.rmtree(rec, ignore_errors=True)
+    rec.mkdir(parents=True)
+    job.say(f"записываю геймплей {seconds:.0f} с (на слабой машине идёт медленнее)")
+    code, out = job.run([str(exe), "-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720",
+                         "-wayne-demo", "-wayne-record", str(rec / "frames"), "-wayne-seconds", str(seconds)],
+                        cwd=rec, timeout=seconds * 40 + 180, log_file=rec / "game.out")
+    frames = sorted((rec / "frames").glob("f*.jpg"))
+    if len(frames) < 30:
+        return {"ok": True, "result": {"recorded": False, "errors": [
+            f"игра записала {len(frames)} кадров (код {code}); старая сборка без записи — пересоберите игру"]}}
+    job.say(f"кадров {len(frames)}, упаковываю")
+    z = rec / "frames.zip"
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as zf:  # JPEGs do not compress further
+        for f in frames:
+            zf.write(f, f.name)
+    return {"ok": True, "files": [z], "result": {"recorded": True, "frames": len(frames), "fps": 30,
+                                                 "complete": (rec / "frames" / "done.txt").exists()}}
+
+
 def job_desktop(job: Job, work: Path, tools: dict) -> dict:
     global DESKTOP
+    if job.payload.get("op") == "record":
+        return record_game(job, work)
     if DESKTOP is None:
         if not WINDOWS:
             return {"ok": False, "error": "управление экраном есть только на Windows"}
