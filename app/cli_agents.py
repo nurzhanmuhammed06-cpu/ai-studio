@@ -126,6 +126,90 @@ class CodexAgent(CLIAgent):
         return [self.path, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-C", str(cwd), prompt]
 
 
+BRAIN_COOLDOWN_S = 30 * 60
+
+
+class GPTBrain:
+    """ChatGPT as Wayne's "brain": understanding requests, chat answers, plans, summaries and reviews.
+
+    Runs `codex exec` read-only in an empty folder under the owner's own ChatGPT login (no API key, no
+    extra cost beyond the plan). Bulk work (writing files, plan steps) stays on the free models. If ChatGPT
+    hits its plan limit or fails, Wayne falls back to the free models and leaves ChatGPT alone for 30 minutes.
+    Switched with /brain gpt|free (default: gpt whenever the Codex CLI is installed and /gpt is on).
+    """
+
+    def __init__(self, db, codex: CodexAgent, workdir: Path):
+        self.db, self.codex, self.workdir = db, codex, Path(workdir)
+
+    def wanted(self) -> bool:
+        return self.db.get_setting("brain", "gpt") == "gpt"
+
+    def set_wanted(self, gpt: bool) -> None:
+        self.db.set_setting("brain", "gpt" if gpt else "free")
+
+    def cooling_until(self) -> float:
+        return float(self.db.get_setting("brain_cooldown_until", 0) or 0)
+
+    def active(self) -> bool:
+        return self.wanted() and self.codex.is_on() and time.time() >= self.cooling_until()
+
+    def status(self) -> str:
+        if not self.wanted():
+            return "бесплатные модели (/brain gpt — включить ChatGPT)"
+        if not self.codex.available():
+            return "ChatGPT выбран, но Codex CLI не установлен на сервере — пока бесплатные модели"
+        if not self.codex.is_on():
+            return "ChatGPT выбран, но выключен командой /gpt off — пока бесплатные модели"
+        if time.time() < self.cooling_until():
+            return "ChatGPT отдыхает после лимита, временно бесплатные модели"
+        return "ChatGPT (ваша подписка)"
+
+    @staticmethod
+    def render(messages: list[dict[str, str]]) -> str:
+        parts = []
+        for m in messages:
+            label = {"system": "ИНСТРУКЦИИ", "user": "ПОЛЬЗОВАТЕЛЬ", "assistant": "ТЫ РАНЬШЕ ОТВЕТИЛ"}.get(m["role"], m["role"])
+            parts.append(f"### {label}\n{m['content']}")
+        parts.append("### ЗАДАНИЕ\nОтветь на последнее сообщение пользователя, следуя инструкциям. Только текст "
+                     "ответа: не запускай команды и не меняй файлы.")
+        return "\n\n".join(parts)
+
+    async def ask(self, messages: list[dict[str, str]], task_id: int, timeout_s: int = 240) -> str | None:
+        """ChatGPT's answer, or None (not active, limit, error) so the caller uses the free models."""
+        if not self.active():
+            return None
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        out_file = self.workdir / f"answer-{task_id}-{time.time_ns()}.txt"
+        cmd = [self.codex.path, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
+               "-C", str(self.workdir), "--output-last-message", str(out_file), self.render(messages)]
+        started = time.time()
+        try:
+            proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(self.workdir), env=clean_env(),
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            except TimeoutError:
+                proc.kill()
+                self.codex._log(task_id, started, False, "brain timeout")
+                return None
+        except OSError as e:
+            self.codex._log(task_id, started, False, f"brain: {e}")
+            return None
+        try:
+            text = out_file.read_text(encoding="utf-8").strip() if out_file.exists() else ""
+        finally:
+            out_file.unlink(missing_ok=True)
+        text = text or out.decode(errors="replace").strip()
+        ok = proc.returncode == 0 and bool(text)
+        self.codex._log(task_id, started, ok, None if ok else err.decode(errors="replace")[-300:])
+        if not ok:
+            blob = (out + err).decode(errors="replace").lower()
+            if any(h in blob for h in LIMIT_HINTS):
+                self.db.set_setting("brain_cooldown_until", time.time() + BRAIN_COOLDOWN_S)
+            return None
+        return text
+
+
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
                    skip: set[str] = frozenset()) -> tuple[AgentResult | None, list[str]]:
     """Try allowed agents in order; return (first success or None, names tried)."""

@@ -57,6 +57,9 @@ def system_state(s, *, exclude_task: int | None = None, now: float | None = None
 
     lines.append(f"Режим системы: {s.security.mode.value}; работа моделей: {s.modes.mode.value}; "
                  f"моделей настроено: {len(s.router.models)}")
+    brain = getattr(s.manager, "brain", None)
+    if brain is not None:
+        lines.append(f"Мозг Wayne (кто сейчас отвечает и планирует): {brain.status()}")
     agents = []
     for name, a in (("ChatGPT/Codex", s.codex), ("Claude Code", s.claude_agent)):
         if a is not None:

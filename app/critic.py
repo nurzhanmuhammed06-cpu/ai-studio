@@ -30,9 +30,11 @@ CRITIC_PROMPT = (
 async def ask_strong(manager, task, messages, **kw) -> str:
     """Strongest available model first, the usual choice if none of them is free now."""
     floor = kw.pop("min_quality", 0)
+    kw.setdefault("strong", True)  # ChatGPT first when it is Wayne's brain
     try:
         text, _ = await manager._ask(task, messages, min_quality=max(STRONG_QUALITY, floor), **kw)
     except (Deferred, PermanentError):
+        kw["strong"] = False  # ChatGPT was already tried above
         text, _ = await manager._ask(task, messages, min_quality=floor, **kw)
     return text
 
@@ -63,7 +65,8 @@ async def review(manager, task, request: str, material: str, known: set[str] | N
     for floor in (STRONG_QUALITY, STRONG_QUALITY - 1):
         try:
             raw, _ = await manager._ask(task, msgs, competency="coding", sensitive=False, allow_claude=False,
-                                        max_tokens=1500, min_quality=floor, **kw)
+                                        max_tokens=1500, min_quality=floor,
+                                        strong=floor == STRONG_QUALITY, **kw)
             break
         except (Deferred, PermanentError):
             continue

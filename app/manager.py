@@ -122,6 +122,8 @@ class AIManager:
         self.dispatch = None
         # set by build_services: state(exclude_task_id) -> live system snapshot for chat answers
         self.state = None
+        # set by build_services: GPTBrain (ChatGPT through the owner's plan) for the thinking calls
+        self.brain = None
 
     @property
     def handlers(self):
@@ -139,9 +141,20 @@ class AIManager:
 
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
                    sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
-                   timeout_s: float | None = None, allow_claude: bool = True) -> tuple[str, str]:
+                   timeout_s: float | None = None, allow_claude: bool = True,
+                   strong: bool = False) -> tuple[str, str]:
         """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
-        switching to another model or retrying after a restart needs no conversation replay."""
+        switching to another model or retrying after a restart needs no conversation replay.
+
+        strong=True marks a "thinking" call (understanding, chat answer, plan, summary, review): it goes to
+        the brain (ChatGPT) first when that is on, and to the free models if ChatGPT is off or fails."""
+        # personal topics (money, health…) stay off services that may train on chats, as for the router
+        if strong and not sensitive and self.brain is not None and self.brain.active():
+            text = await self.brain.ask(messages, task["id"])
+            if text:
+                return text, "chatgpt"
+            if self.tasks:
+                self.tasks.note(task["id"], "handoff", "chatgpt → бесплатные модели")
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
                                          task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality,
@@ -169,7 +182,8 @@ class AIManager:
         if self.dispatch and task.get("chat_id") and looks_like_action(text):
             raw, _ = await self._ask(task, [{"role": "system", "content": ROUTER_PROMPT},
                                             {"role": "user", "content": text}],
-                                     competency=None, sensitive=sensitive, max_tokens=100, allow_claude=False)
+                                     competency=None, sensitive=sensitive, max_tokens=100, allow_claude=False,
+                                     strong=True)
             route = parse_route(raw)
             if route["kind"] != "chat":
                 return self.dispatch(task["chat_id"], route["kind"], text, task["priority"], route["project"])
@@ -182,7 +196,8 @@ class AIManager:
                 log.exception("system state snapshot failed")
         messages = [{"role": "system", "content": system}, *history,
                     {"role": "user", "content": text}]
-        answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=sensitive)
+        answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=sensitive,
+                                        strong=True)
         if self.memory and task.get("chat_id"):
             self.memory.add_turn(task["chat_id"], "user", text)
             self.memory.add_turn(task["chat_id"], "assistant", answer)
@@ -196,7 +211,7 @@ class AIManager:
         raw, _ = await self._ask(task, [{"role": "system", "content": PLANNER_PROMPT},
                                         {"role": "user", "content": text}],
                                  competency="reasoning", sensitive=sensitive, max_tokens=1200,
-                                 min_quality=PLAN_MIN_QUALITY)
+                                 min_quality=PLAN_MIN_QUALITY, strong=True)
         try:
             steps = parse_plan(raw)
         except (ValueError, json.JSONDecodeError) as e:
@@ -242,7 +257,7 @@ class AIManager:
              {"role": "user", "content": f"Задача: {text}\n\nРезультаты шагов:\n{context}\n\n"
                                          "Собери из них один цельный, проверенный итоговый ответ. "
                                          "Убери повторы, отметь противоречия и то, что не удалось проверить."}],
-            competency="writing", sensitive=sensitive, max_tokens=3000)
+            competency="writing", sensitive=sensitive, max_tokens=3000, strong=True)
         return f"{answer}\n\n— {model}"
 
     def _dependency_results(self, task: dict[str, Any]) -> str:

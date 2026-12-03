@@ -16,7 +16,7 @@ from .projects import ProjectBuilder
 from .video import VideoBuilder
 from .web_agent import WebAgent
 from .coder import CodeAgent, Sandbox
-from .cli_agents import ClaudeCodeAgent, CodexAgent
+from .cli_agents import ClaudeCodeAgent, CodexAgent, GPTBrain
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -59,6 +59,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     videos = VideoBuilder(manager, tasks, settings.data_dir / "videos")
     web = WebAgent(manager, tasks, settings.data_dir / "web")
     codex = CodexAgent(db, settings.codex_cli_path, settings.codex_enabled)
+    manager.brain = GPTBrain(db, codex, settings.data_dir / "brain")
     claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,

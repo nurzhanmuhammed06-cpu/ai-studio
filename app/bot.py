@@ -45,6 +45,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
+<b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
 <b>Сильные агенты</b> (ваши подписки): /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
@@ -66,7 +67,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("project", "Большой проект (игра и т.п.)"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
+    ("brain", "Мозг: ChatGPT или бесплатные"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
 
@@ -125,6 +126,7 @@ def build_router(s: Services) -> Router:
         c = h["tasks"]
         await m.answer(
             f"<b>Режим</b>: {h['mode']} · {h['operating_mode']}\n<b>Модели</b>: {h['model_mode']} · настроено {h['models_configured']}\n"
+            f"<b>Мозг</b>: {html.escape(s.manager.brain.status()) if s.manager.brain else '—'}\n"
             f"<b>Claude Code</b>: {h['claude_mode']} · {'доступен' if h['claude_available'] else 'не подключён'}\n"
             f"<b>Задачи</b>: в очереди {c.get('pending', 0)}, выполняются {c.get('running', 0)}, "
             f"ждут {c.get('waiting', 0)}, готово {c.get('completed', 0)}, ошибки {c.get('failed', 0)}\n"
@@ -561,6 +563,29 @@ def build_router(s: Services) -> Router:
         lines.append(f"{'🟢' if s.claude.available() else '⚪'} claude-code: "
                      f"{'CLI доступен' if s.claude.available() else 'не подключён'}")
         await m.answer("\n".join(lines) + "\n\n🟢 — ключ задан; работоспособность видна в /usage.")
+
+    @r.message(Command("brain"))
+    async def brain(m: Message, command: CommandObject):
+        b = s.manager.brain
+        arg = (command.args or "").strip().lower()
+        if arg in ("gpt", "chatgpt", "on"):
+            b.set_wanted(True)
+            if not s.codex.is_on() and s.codex.available():
+                s.codex.set_on(True)
+            s.db.set_setting("brain_cooldown_until", 0)
+        elif arg in ("free", "off", "бесплатные"):
+            b.set_wanted(False)
+        elif arg:
+            await m.answer("Использование: /brain gpt · /brain free")
+            return
+        if arg:
+            s.db.audit(f"tg:{m.from_user.id}", f"brain:{arg}", Permission.ADMIN, None, "ok")
+        hint = ""
+        if b.wanted() and not s.codex.available():
+            hint = ("\n\nЧтобы ChatGPT заработал, на сервере один раз: в .env INSTALL_CODEX=1 и "
+                    "CODEX_ENABLED=true, затем\ndocker compose build studio && docker compose up -d\n"
+                    "docker compose exec studio codex login --device-auth")
+        await m.answer(f"Мозг Wayne: {b.status()}{hint}", parse_mode=None)
 
     @r.message(Command("answer"))
     async def answer_cmd(m: Message, command: CommandObject):
