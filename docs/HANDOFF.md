@@ -98,6 +98,15 @@
   owner_tz (zoneinfo + пакет tzdata), запуск через web.handle_text / service_command; пропуск, если прошлый
   ещё идёт. Модель заранее: checkpoint "model" → `manager.pin_of` (задача и родители) → AIManager._pinned
   (chatgpt|antigravity|claude-code) или router.chat(prefer=id) / free; coder: prefer/skip агентов.
+- **Bug control** (`app/bugs.py`, таблица bugs): Executor.on_error и BugLogHandler (корневой логгер) → record()
+  (сигнатура: исключение + глубочайший кадр app/ или нормализованный текст); классы code/task/external;
+  scan_history при первом tick; tick (в main.upgrade_watch) → queue_fix: пункт плана с полем bug и приоритетом high
+  → start_cycle; BUG_TASK с bugs.report в propose; finish_item → bugs.on_item_finished; канарейка для багов 1 ч.
+  Экзамен: worker/ в SRC_PARTS и Dockerfile, pytest --continue-on-collection-errors, базовые падения → record_exam.
+  «Исправь эту ошибку» → intent "fix" → dispatch.start_work → bugs.fix_from_text.
+- **Контекст чата**: awareness.task_details (задачи по #N / диалогу / последняя упавшая), Memory.elsewhere (другие
+  чаты), recent_dialog 20 реплик ≤14000 символов, авто-память каждые 6 реплик (LEARN_PROMPT, add_learned).
+  Веб-чат: неизвестная веб-команда из Telegram → web.telegram_command (обработчик бота с CaptureBot).
 - **Claude Code выкл/лимит**: `/claude off` или лимит подписки (отдых 5 ч, `claude_rest_until`) → `cli_agents.successor`
   отдаёт работу Antigravity → Codex → бесплатным; `/upgrade agent auto|claude|agy|gpt|free`.
 - **Ноутбук владельца** (docs/13-laptop.md, `worker/install-laptop.ps1`, `agent.py --laptop`): info.personal;
@@ -106,7 +115,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (162 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (173 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион

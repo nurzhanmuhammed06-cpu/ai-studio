@@ -7,6 +7,7 @@ into a Task Graph of `step` tasks with dependencies (independent steps run in pa
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -25,7 +26,7 @@ from .tasks import TaskEngine
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "Ты — Wayne, личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
+    "Ты — Bruce (раньше назывался Wayne), личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
     "Отвечай по-русски, кратко и по делу, удобно для чтения на смартфоне. "
     "Будь честным: не выдумывай факты, источники и результаты, разделяй факты и предположения. "
     "Не утверждай, что выполнил действие, если оно не подтверждено. "
@@ -33,7 +34,19 @@ SYSTEM_PROMPT = (
     "Ты умеешь (через свои конвейеры): делать игры, сайты и веб-приложения из нескольких файлов и присылать "
     "архив со скриншотом; дорабатывать проекты пользователя (в т.ч. его игры Unity и Construct 3); делать "
     "ролики с озвучкой; работать в браузере; писать, запускать и отлаживать программы в песочнице; включать задачи по расписанию напоминаний. Никогда не говори, "
-    "что не умеешь это — такие просьбы запускаются автоматически."
+    "что не умеешь это — такие просьбы запускаются автоматически. "
+    "Ты — одна система: этот чат, Telegram и веб-приложение, задачи, отдел самоулучшения (upgrade control, "
+    "/upgrade), отдел ошибок (bug control, /bugs: сам ловит ошибки и исправляет их в твоём коде с тестами), "
+    "расписание (/schedule). У тебя есть доступ к своим задачам и их логам — подробности нужных задач даны ниже. "
+    "Не говори, что не видишь свой код, логи или прошлые сообщения. Если просят исправить ошибку в тебе — это "
+    "делает bug control (команда /bugs fix N или просьба «исправь эту ошибку»)."
+)
+LEARN_PROMPT = (
+    "Ниже — недавний диалог владельца с его ИИ-помощником Bruce и то, что Bruce уже помнит. Выпиши НОВЫЕ "
+    "долговременные факты, которые пригодятся в будущих разговорах: предпочтения владельца, его проекты и цели, "
+    "принятые решения, договорённости. Не пиши временное (вопросы, статусы задач), пароли, ключи, коды, "
+    "здоровье, финансы и другие чувствительные данные. Если нового нет — пустой список. "
+    'Ответь ТОЛЬКО JSON: {"facts":[{"section":"prefs|project|decisions|learning","text":"факт одной фразой"}]}'
 )
 
 PLANNER_PROMPT = (
@@ -150,6 +163,8 @@ class AIManager:
         self.dispatch = None
         # set by build_services: state(exclude_task_id) -> live system snapshot for chat answers
         self.state = None
+        self.details = None  # (text, chat_id, history) → the story of the tasks the message is about
+        self._bg: set = set()
         # set by build_services: GPTBrain (ChatGPT through the owner's plan) for the thinking calls
         self.brain = None
         self.heavy_brain = None  # AgyBrain: Antigravity for heavy=True calls
@@ -275,8 +290,12 @@ class AIManager:
         text = task["request"]
         sensitive = is_sensitive(text)
         if self.dispatch and task.get("chat_id") and looks_like_action(text):
+            recent = self.memory.recent_dialog(task["chat_id"])[-4:] if self.memory else []
+            context = ("Недавний диалог (для понимания «это», «там», «исправь»):\n"
+                       + "\n".join(f"{t['role']}: {t['content'][:300]}" for t in recent)
+                       + f"\n\nСообщение: {text}") if recent else text
             raw, _ = await self._ask(task, [{"role": "system", "content": ROUTER_PROMPT},
-                                            {"role": "user", "content": text}],
+                                            {"role": "user", "content": context}],
                                      competency=None, sensitive=sensitive, max_tokens=100, allow_claude=False,
                                      strong=True)
             route = parse_route(raw)
@@ -289,6 +308,18 @@ class AIManager:
                 system += f"\n\n{STATE_RULES}\n\nСостояние системы:\n{self.state(task['id'])}"
             except Exception:  # noqa: BLE001 — a broken snapshot must not break the answer
                 log.exception("system state snapshot failed")
+        if self.details:
+            try:
+                story = self.details(text, task.get("chat_id"), history)
+                if story:
+                    system += f"\n\nПодробности задач, о которых, похоже, речь:\n{story[:9000]}"
+            except Exception:  # noqa: BLE001
+                log.exception("task details failed")
+        if self.memory and task.get("chat_id"):
+            other = self.memory.elsewhere(task["chat_id"])
+            if other:
+                system += ("\n\nНедавно в других чатах с владельцем (Telegram и веб-приложение — это ты же; "
+                           "используй, если речь о том же):\n" + other)
         messages = [{"role": "system", "content": system}, *history,
                     {"role": "user", "content": text}]
         answer, model = await self._ask(task, messages, competency=guess_competency(text), sensitive=sensitive,
@@ -296,7 +327,34 @@ class AIManager:
         if self.memory and task.get("chat_id"):
             self.memory.add_turn(task["chat_id"], "user", text)
             self.memory.add_turn(task["chat_id"], "assistant", answer)
+            if not sensitive:
+                self._learn_later(task)
         return f"{answer}\n\n— {model}"
+
+    def _learn_later(self, task: dict[str, Any]) -> None:
+        """Every few messages: durable facts from the dialog go into long-term memory, in the background."""
+        got = self.memory.unlearned(task["chat_id"])
+        if not got:
+            return
+        rows, last = got
+        self.memory.mark_learned(task["chat_id"], last)
+
+        async def learn():
+            try:
+                known = "\n".join(f"- {r['content']}" for r in self.memory.list(limit=40))
+                dialog = "\n".join(f"{r['role']}: {r['content'][:600]}" for r in rows[-30:])
+                raw, _ = await self._ask(task, [{"role": "system", "content": LEARN_PROMPT},
+                                                {"role": "user", "content": f"Уже помнит:\n{known or '—'}\n\n"
+                                                                            f"Диалог:\n{dialog}"}],
+                                         competency="writing", sensitive=False, max_tokens=600, allow_claude=False)
+                m = re.search(r"\{.*\}", raw, re.S)
+                if m:
+                    self.memory.add_learned(json.loads(m.group(0)).get("facts"))
+            except Exception:  # noqa: BLE001 — learning is best-effort
+                log.debug("learning from the dialog failed", exc_info=True)
+        t = asyncio.get_running_loop().create_task(learn())
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
 
     async def handle_plan(self, task: dict[str, Any]) -> str:
         if self.tasks is None:

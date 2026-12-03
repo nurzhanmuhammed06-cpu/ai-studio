@@ -280,3 +280,46 @@ def test_plan_order_priority_time_and_outcomes(db):
     db.set_setting(up.PLAN_KEY, None)
     db.set_setting("upgrade_ideas", [{"n": 5, "text": "old", "source": "владелец", "at": 1}])
     assert up.ideas(db)[0]["text"] == "old"  # the older list moves into the plan
+
+
+@pytest.mark.asyncio
+async def test_bug_cycle_gets_the_report_and_baseline_failures_become_bugs(make_services, tmp_path):
+    from app import bugs
+    src = fake_src(tmp_path / "src")
+    seen = []
+
+    def responder(messages):
+        if "upgrade control, отдел самоулучшения" in messages[0]["content"]:
+            seen.append(messages[1]["content"])
+            return json.dumps({"title": "Починить монтаж", "kind": "fix", "why": "падает", "plan": "x",
+                               "files": ["app/calc.py"], "test": "t", "risk": "low", "idea": "1"})
+        return "{}"
+    s, _ = make_services([spec("p", "p", comps=("reasoning", "coding", "writing"))], FakeLLM(responder=responder))
+    projects = s.settings.data_dir / "projects"
+
+    class Box(FakeSandbox):
+        async def run(self, cwd, cmd, timeout=120):
+            r = await super().run(cwd, cmd, timeout)
+            if "install" not in cmd:
+                r["stdout"] = "FAILED tests/test_old.py::test_x - AssertionError\n1 failed, " + r["stdout"]
+            return r
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, Box(projects), projects, src_root=src, claude=s.claude)
+    s.executor.handlers["upgrade"] = ctl.handle
+
+    async def no_code(task):
+        raise up.PermanentError("агент не смог")
+    s.executor.handlers["code"] = no_code
+    s.db.set_setting("bugs_scanned_at", time.time())
+    bid = bugs.record(s.db, "KeyError: 'clips'", trace='File "/srv/app/editor.py", line 9, in handle\n'
+                                                       "KeyError: 'clips'", where="edit")
+    _, tid = bugs.start_fix(s, bugs.get(s.db, bid))
+    s.executor.start()
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed", n=400), s.tasks.get(tid)
+    finally:
+        await s.executor.stop()
+    assert "ИСПРАВИТЬ ОШИБКУ" in seen[0] and "editor.py" in seen[0] and f"B{bid}" in seen[0]
+    b = bugs.get(s.db, bid)
+    assert b["status"] == "open" and b["attempts"] == 1  # the agent failed: it will be tried again later
+    old = [x for x in bugs.all_(s.db) if x["source"] == "tests"]
+    assert old and "test_old.py" in old[0]["title"]  # a test failing on the current code is a bug too

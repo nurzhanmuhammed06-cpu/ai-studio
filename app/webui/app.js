@@ -458,6 +458,7 @@ async function loadPlan() {
   $("#planHist").innerHTML = u.history.map((i) => `<div class="pitem"><span class="handle">${{ deployed: "✅", kept: "🟢", reverted: "↩️", rejected: "🚫", failed: "⚠️", idle: "💤", dismissed: "✕" }[i.status] || "•"}</span>
       <div class="txt">${esc(i.text)}<div class="meta"><span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status] || i.status}</span>${i.source === "bruce" ? '<span class="pill bruce">Bruce</span>' : ""}${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}<span class="small muted">${fmtDT(i.finished_at || i.at)}</span></div>${i.result ? `<div class="small muted">${esc(i.result)}</div>` : ""}</div>
       <div class="acts"><button data-pa="again" data-n="${i.n}" title="в план снова">↻</button></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
+  renderBugs(d.bugs);
   const opts = d.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
   $$(".schModel").forEach((sel) => { const v = sel.value; sel.innerHTML = opts; sel.value = v || ""; });
   if (!$("#schWhen").value) $("#schWhen").value = toLocalInput(d.now + 3600);
@@ -468,6 +469,39 @@ async function loadPlan() {
       <div class="small muted">🧠 ${esc(r.model ? label(r.model) : "Авто")}${r.runs ? ` · запусков: ${r.runs}` : ""}${r.last_task ? ` · последний <a data-open-task="${r.last_task}">#${r.last_task}</a> ${r.last_status ? pill(r.last_status) : ""}` : ""}${r.last_note && !r.last_task ? " · " + esc(r.last_note) : ""}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><select data-sa="model" class="small">${d.models.map((m) => `<option value="${esc(m.id)}" ${m.id === (r.model || "") ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select><button class="btn small" data-sa="run">▶ Сейчас</button><button class="btn small danger" data-sa="del">Удалить</button></div></div>`).join("") || `<div class="muted card">Заданий по расписанию нет. Время — ${esc(d.tz)}.</div>`;
 }
+function renderBugs(b) {
+  if (!b) return;
+  const c = b.counts || {};
+  $("#bugStatus").innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><label class="switch" title="авто-исправление" style="flex:none"><input type="checkbox" id="bugAuto" ${b.auto ? "checked" : ""}><span></span></label><span>Авто-исправление ${b.auto ? "включено" : "выключено"}${b.auto && !b.upgrade_on ? " — <b>работает, когда включено самоулучшение</b>" : ""}</span></div>Открыто ${c.open || 0} (к исправлению ${c.fixable || 0}) · исправляю ${c.fixing || 0} · исправлено ${(c.fixed || 0) + (c.verified || 0)} · ждут вас ${c.stuck || 0} <button class="btn small" id="bugScan" title="пройтись по старым ошибкам">↻ Старые ошибки</button>`;
+  const shown = b.items.filter((x) => !["verified", "ignored"].includes(x.status) || S.bugAll);
+  $("#bugList").innerHTML = shown.map((x) => `<div class="pitem" data-bug="${x.id}">
+      <span class="handle">${x.status === "fixing" ? "🔧" : x.status === "open" ? "🐞" : x.status === "stuck" ? "⏸" : x.status === "ignored" ? "🙈" : "✅"}</span>
+      <div class="txt"><b>B${x.id}</b> ${esc(x.title)}<div class="meta"><span class="pill">${esc(x.status_ru)}</span><span class="pill ${x.kind === "code" ? "failed" : x.kind === "external" ? "paused" : "pending"}">${esc(x.kind_ru)}</span><span class="pill">×${x.count}</span><span class="small muted">последний раз ${fmtDT(x.last_at)}</span>${x.fix_task ? `<a data-open-task="${x.fix_task}" class="small">цикл #${x.fix_task}</a>` : ""}</div>${x.note ? `<div class="small muted">${esc(x.note)}</div>` : ""}</div>
+      <div class="acts"><button data-ba="info" title="подробно">ℹ</button>${["open", "stuck"].includes(x.status) ? `<button data-ba="fix" title="исправить сейчас">🔧</button><button data-ba="ignore" title="не исправлять">🙈</button>` : ""}${["ignored", "fixed", "verified"].includes(x.status) ? `<button data-ba="reopen" title="открыть снова">↻</button>` : ""}</div></div>`).join("")
+    + `<button class="btn small wide" id="bugAllBtn">${S.bugAll ? "Скрыть исправленные" : "Показать и исправленные"}</button>`;
+  if (!b.items.length) $("#bugList").innerHTML = '<div class="muted card">Ошибок не найдено.</div>';
+}
+$("#bugStatus").addEventListener("change", async (e) => {
+  if (e.target.id !== "bugAuto") return;
+  try { await api("/api/bugs", { method: "POST", body: { auto: e.target.checked } }); } catch (err) { toast(err.message); }
+  loadPlan();
+});
+$("#bugStatus").addEventListener("click", async (e) => {
+  if (e.target.id !== "bugScan") return;
+  try { const r = await api("/api/bugs", { method: "POST", body: { scan: true } }); toast(r.message); } catch (err) { toast(err.message); }
+  loadPlan();
+});
+$("#bugList").addEventListener("click", async (e) => {
+  if (e.target.id === "bugAllBtn") { S.bugAll = !S.bugAll; renderBugs(planData.bugs); return; }
+  const b = e.target.closest("[data-ba]"); if (!b) return;
+  const id = b.closest("[data-bug]").dataset.bug, act = b.dataset.ba;
+  try {
+    if (act === "info") { const r = await api("/api/bugs/" + id); modal(`<h3>Ошибка B${id}</h3><pre class="pre">${esc(r.report)}</pre>`); return; }
+    if (act === "fix" && !confirm("Исправить эту ошибку сейчас? Bruce найдёт причину, исправит код, проверит тестами и выкатит.")) return;
+    const r = await api(`/api/bugs/${id}/${act}`, { method: "POST" }); toast(r.message.split("\n")[0]);
+  } catch (err) { toast(err.message); }
+  loadPlan();
+});
 $("#ideaForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   await api("/api/plan/items", { method: "POST", body: { text: $("#ideaText").value, priority: $("#ideaPrio").value, not_before: fromLocalInput($("#ideaWhen").value) } });

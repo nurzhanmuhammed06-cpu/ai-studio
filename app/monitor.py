@@ -32,15 +32,13 @@ KEEP = 5000
 PROMPT_MAX = 6000
 OUTPUT_MAX = 12000
 SECRETS: list[str] = []  # set by build_services from settings.secret_values()
-_ready: set[int] = set()
-
-
 def _init(db) -> None:
-    if id(db) in _ready:
+    # remembered on the database object itself: an id() of a closed database can be reused by a new one
+    if getattr(db, "_monitor_ready", False):
         return
     with db._lock:
         db.conn.executescript(SCHEMA)
-    _ready.add(id(db))
+    db._monitor_ready = True
 
 
 def mask(text: str) -> str:

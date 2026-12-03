@@ -45,18 +45,16 @@ MODEL_ALIASES = {"claude": "claude-code", "gpt": "chatgpt", "chatgpt": "chatgpt"
                  "бесплатные": "free", "auto": "", "авто": ""}
 ACTIVE = ("pending", "running", "waiting", "paused")
 DAYS_RU = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
-_ready: set[int] = set()
-
-
 def init(db) -> None:
-    if id(db) in _ready:
+    # remembered on the database object itself: an id() of a closed database can be reused by a new one
+    if getattr(db, "_schedules_ready", False):
         return
     with db._lock:
         db.conn.executescript(SCHEMA)
         cols = {r[1] for r in db.conn.execute("PRAGMA table_info(schedules)")}
         if "model" not in cols:
             db.conn.execute("ALTER TABLE schedules ADD COLUMN model TEXT")
-    _ready.add(id(db))
+    db._schedules_ready = True
 
 
 def model_choices(s) -> list[dict[str, str]]:
@@ -247,7 +245,8 @@ def run(s, sch: dict[str, Any], now: float | None = None, *, manual: bool = Fals
         if sch.get("model"):
             s.tasks.update_checkpoint(tid, model=sch["model"])  # manager.pin_of: this AI does the task
     db.execute("UPDATE schedules SET next_at=?, enabled=?, runs=runs+1, last_task=?, last_at=?, last_note=? "
-               "WHERE id=?", (nxt, 1 if (nxt or manual) and sch["enabled"] else 0, tid, now, reply[:300],
+               "WHERE id=?", (nxt, 1 if (nxt or manual) and sch["enabled"] else 0, tid, now,
+                              "команда бота" if reply.startswith("\x00") else reply[:300],
                               sch["id"]))
     return reply, tid
 

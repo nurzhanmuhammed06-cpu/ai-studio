@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -71,6 +72,7 @@ class Executor:
         self.max_attempts = max_attempts
         self.retry_base_delay_s = retry_base_delay_s
         self.notify = notify
+        self.on_error = None  # (task, error, traceback) → bug control (app/bugs.py)
         self.poll_interval_s = poll_interval_s
         self.max_defer_s = max_defer_s
         self.min_defer_s = min_defer_s
@@ -158,6 +160,7 @@ class Executor:
             raise
         except PermanentError as e:
             self.engine.set_status(tid, Status.FAILED, error=str(e))
+            self._report(task, str(e), "")
             self._wake_parent(task)
             await self._notify(tid)
             return
@@ -180,6 +183,7 @@ class Executor:
             return
         except Exception as e:  # noqa: BLE001
             log.exception("task %s failed (attempt %s)", tid, task["attempts"])
+            self._report(task, f"{type(e).__name__}: {e}", traceback.format_exc())
             if task["attempts"] < self.max_attempts:
                 delay = self.retry_base_delay_s * (2 ** (task["attempts"] - 1))
                 # persisted (not a timer): a retry scheduled before a restart is not lost
@@ -197,6 +201,13 @@ class Executor:
         self.engine.set_status(tid, Status.COMPLETED, result=result)
         self._wake_parent(task)
         await self._notify(tid)
+
+    def _report(self, task: dict[str, Any], error: str, trace: str) -> None:
+        if self.on_error is not None:
+            try:
+                self.on_error(task, error, trace)
+            except Exception:  # noqa: BLE001 — reporting must never break the executor
+                log.debug("error report failed", exc_info=True)
 
     def _wake_parent(self, task: dict[str, Any]) -> None:
         if task.get("parent_id") and self.engine.wake_parent_if_done(task["parent_id"]):

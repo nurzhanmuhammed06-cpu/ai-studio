@@ -33,10 +33,11 @@ from . import self_update as su
 from .cli_agents import AGENT_LABELS, successor
 from .executor import Deferred, PermanentError, Suspend
 
-SRC_PARTS = ("app", "tests", "scripts", "data", "requirements.txt", "requirements-dev.txt")
+SRC_PARTS = ("app", "tests", "scripts", "data", "worker", "requirements.txt", "requirements-dev.txt")
 SKIP_PARTS = {"__pycache__", ".pytest_cache", ".upgrade", ".venv", "node_modules"}
 DEFAULT_EVERY_H = 12
 CANARY_S = 3 * 3600
+BUG_CANARY_S = 3600  # a bug fix is small and targeted: watch it for an hour, so the next bug does not wait long
 DEPLOY_WAIT_S = 40 * 60
 DEPLOY_POLL_S = 20
 MAX_PATCH_LINES = 4000
@@ -67,6 +68,10 @@ PROPOSE_PROMPT = (
     '"idea":"номер идеи из списка, если берёшь её, иначе пусто",'
     '"next":["до 3 других полезных улучшений на будущие циклы, коротко"]} '
     'или {"title":"","why":"почему сейчас нечего улучшать (или почему это задание из плана невыполнимо)"}.')
+BUG_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА — ИСПРАВИТЬ ОШИБКУ (пункт {n} плана, отдел bug control):\n{report}\n\n"
+            "Найди настоящую причину (не прячь ошибку за try/except и не ослабляй проверки), исправь её и добавь "
+            "регрессионный тест, который падал бы до исправления. Если причина вне кода (сеть, лимит, настройка "
+            "сервера) — верни title пустым и объясни в why, что должен сделать владелец. В idea укажи {n}.")
 PLAN_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт {n}): {text}\n"
              "Составь предложение именно для этого пункта (в idea укажи {n}). Если его нельзя сделать безопасно и "
              "проверяемо одной правкой — верни title пустым и объясни в why, что мешает и как его разбить.")
@@ -98,7 +103,7 @@ if [ "$1" = "install" ]; then
     || { tail -30 /tmp/upgrade-pip.log; exit 3; }
   echo "deps ok"; exit 0
 fi
-"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" 2>&1 | tail -60
+"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" --continue-on-collection-errors -rfE 2>&1 | tail -80
 exit "${PIPESTATUS[0]}"
 """
 
@@ -207,6 +212,9 @@ def drop_idea(db, n: Any) -> None:
     it = item(db, n)
     if it and it.get("status") == "queued":
         update_item(db, n, status="dismissed")
+        if it.get("bug"):
+            from . import bugs
+            bugs.on_item_finished(db, it, "dismissed", "владелец убрал из плана")
 
 
 def reorder(db, ns: list[Any]) -> None:
@@ -225,18 +233,26 @@ def next_item(db, now: float | None = None) -> dict[str, Any] | None:
 
 
 def due_owner_item(db, now: float | None = None) -> dict[str, Any] | None:
-    """An item the owner timed ("не раньше …") that is now due: it starts a cycle without waiting for the schedule."""
+    """An item that starts a cycle without waiting for the schedule: one the owner timed ("не раньше …") that is
+    now due, or a bug to fix (bug control)."""
     now = now or time.time()
-    return next((i for i in ideas(db) if i.get("not_before") and float(i["not_before"]) <= now), None)
+    return next((i for i in ideas(db) if (i.get("not_before") or i.get("bug"))
+                 and float(i.get("not_before") or 0) <= now), None)
 
 
 def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
     items = plan(db)
+    done = []
     for i in items:
         if i.get("task") == task_id and i.get("status") in (*OPEN, "deployed"):
             i["status"], i["result"] = status, detail[:500]
             i["finished_at"] = time.time()
+            done.append(i)
     _save(db, items)
+    if any(i.get("bug") for i in done):
+        from . import bugs
+        for i in done:
+            bugs.on_item_finished(db, i, status, detail)
 
 
 def add_bruce_ideas(db, texts: Any) -> list[int]:
@@ -297,7 +313,7 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
         lines.append(agent_line(db, agents))
     can = db.get_setting("upgrade_canary")
     if can:
-        left = max(0, CANARY_S - (time.time() - float(can["since"])))
+        left = max(0, float(can.get("len") or CANARY_S) - (time.time() - float(can["since"])))
         lines.append(f"🐤 Проверка в работе: «{can['title']}», ещё {left / 3600:.1f} ч")
     j = journal(db)
     if j:
@@ -550,7 +566,12 @@ class UpgradeControl:
             if planned and planned.get("status") in ("queued", "working"):
                 update_item(self.db, planned["n"], status="working", task=tid)
                 self.tasks.update_checkpoint(tid, item=planned["n"])
-                extra += PLAN_TASK.format(n=planned["n"], text=planned["text"])
+                if planned.get("bug"):
+                    from . import bugs
+                    extra += BUG_TASK.format(n=planned["n"], report=bugs.report(self.db, planned["bug"], self.tasks)
+                                             or planned["text"])
+                else:
+                    extra += PLAN_TASK.format(n=planned["n"], text=planned["text"])
             else:
                 planned = None
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": PROPOSE_PROMPT},
@@ -579,9 +600,16 @@ class UpgradeControl:
             (work / ".upgrade").mkdir(exist_ok=True)
             (work / ".upgrade" / "exam.sh").write_text(EXAM_SH, encoding="utf-8")
             baseline = await self._exam(tid, install=True)
+            self.tasks.note(tid, "exam", "до правки:\n" + baseline["tail"][-2500:])
+            if baseline["failed"] or baseline["errors"]:
+                from . import bugs
+                found = bugs.record_exam(self.db, baseline["tail"])
+                if found:
+                    self.tasks.note(tid, "bugs", "тесты падают на текущем коде → bug control: "
+                                    + ", ".join(f"B{b}" for b in found))
             if baseline["passed"] == 0:
-                return self._end(task, title, "failed", "экзамен не запускается даже на текущем коде: "
-                                 + baseline["tail"][-300:])
+                return self._end(task, title, "failed", "экзамен не запускается даже на текущем коде (ошибки "
+                                 "переданы в bug control, /bugs): " + baseline["tail"][-1200:])
             cp = self.tasks.update_checkpoint(tid, baseline={k: baseline[k] for k in ("passed", "failed", "errors")},
                                               stage="code")
             stage = "code"
@@ -609,7 +637,7 @@ class UpgradeControl:
                 summary = (f"было: {base['passed']} прошло / {base['failed'] + base['errors']} с ошибкой; стало: "
                            f"{res['passed']} / {res['failed'] + res['errors']}")
                 if rounds >= MAX_FIX_ROUNDS:
-                    return self._end(task, title, "failed", f"не прошло экзамен ({summary})")
+                    return self._end(task, title, "failed", f"не прошло экзамен ({summary})\n{res['tail'][-800:]}")
                 child = self._child(task, FIX_PROMPT.format(title=title, exam=summary + "\n" + res["tail"]), title)
                 self.tasks.update_checkpoint(tid, stage="code", child=child, fix_rounds=rounds + 1)
                 raise Suspend([child], f"исправляю после экзамена: {title}")
@@ -662,13 +690,15 @@ class UpgradeControl:
             if not res.get("ok"):
                 return self._end(task, title, "failed", f"на сервере: {res.get('message')}")
             n, rate = failure_rate(self.db, time.time() - 7 * 86400, time.time())
+            planned = item(self.db, cp["item"]) if cp.get("item") else None
+            watch = BUG_CANARY_S if planned and planned.get("bug") else CANARY_S
             self.db.set_setting("upgrade_canary", {"task": tid, "title": title, "rev": res.get("new"),
                                                    "old": res.get("old"), "since": time.time(),
-                                                   "base_rate": rate, "base_n": n})
+                                                   "base_rate": rate, "base_n": n, "len": watch})
             ex = cp.get("exam") or {}
             detail = (f"{prop.get('why', '')[:250]}\nФайлы: {', '.join(cp.get('changed') or [])[:300]}\n"
                       f"Тесты: {ex.get('passed')} прошли. Ревью: {cp.get('review', '')[:200]}\n"
-                      f"Следующие {CANARY_S // 3600} ч слежу за ошибками; станет хуже — откачу сам.")
+                      f"Следующие {watch // 3600} ч слежу за ошибками; станет хуже — откачу сам.")
             return self._end(task, title, "deployed", detail)
         raise PermanentError(f"неизвестный этап {stage}")
 
@@ -694,7 +724,7 @@ def tick(s, now: float | None = None) -> str | None:
     d = su.update_dir(s.settings.data_dir)
     reconcile(db)
     can = db.get_setting("upgrade_canary")
-    if can and now - float(can["since"]) >= CANARY_S:
+    if can and now - float(can["since"]) >= float(can.get("len") or CANARY_S):
         n, rate = failure_rate(db, float(can["since"]), now)
         worse = n >= 4 and rate > float(can.get("base_rate") or 0) + 0.2
         if worse and can.get("rev"):

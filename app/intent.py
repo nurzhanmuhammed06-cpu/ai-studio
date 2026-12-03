@@ -49,13 +49,22 @@ ROUTER_PROMPT = (
     "project_edit — изменить/улучшить уже существующий проект пользователя; "
     "video — сделать ролик/видео; "
     "code — написать, запустить, протестировать или отладить программу, скрипт, бота, API (код надо запускать); "
-    "web — найти что-то в интернете или выполнить действия на сайте. "
-    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code","project":"название проекта или null"}'
+    "web — найти что-то в интернете или выполнить действия на сайте; "
+    "fix — исправить ошибку или баг в самом Bruce (в его задаче, системе, приложении, самоулучшении), о которой "
+    "шла речь (например «можешь сам исправить?» после сообщения об ошибке). "
+    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code|fix","project":"название проекта или null"}'
 )
+
+
+SELF_FIX = re.compile(r"((исправ|почин|пофикс|устрани|fix)\w*.{0,40}(баг|ошибк|сбой|bug)|"
+                      r"(баг|ошибк|сбой|bug)\w*.{0,40}(исправ|почин|пофикс|устрани|fix)|"
+                      r"(исправ|почин)\w*\s+(себя|сам\w*|это|эту|её|ее)\b)", re.S)
 
 
 def quick_intent(text: str) -> str | None:
     t = text.lower()
+    if SELF_FIX.search(t) and not re.search(CODE_THING, t) and not re.search(MY_THING, t):
+        return "fix"  # a bug in Bruce himself: bug control
     if re.search(EDIT, t) and re.search(MY_THING, t):
         return "project_edit"
     if re.search(CREATE, t) and re.search(VIDEO, t) or re.search(r"озвуч", t):
@@ -99,7 +108,7 @@ def parse_route(raw: str) -> dict[str, Any]:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
         return {"kind": "chat", "project": None}
-    kind = data.get("kind") if data.get("kind") in {"chat", "deep", "unity", "blender", "image", "edit", "gen", "music", "desktop", "project", "project_edit", "video", "web", "code"} else "chat"
+    kind = data.get("kind") if data.get("kind") in {"chat", "deep", "unity", "blender", "image", "edit", "gen", "music", "desktop", "project", "project_edit", "video", "web", "code", "fix"} else "chat"
     project = data.get("project")
     return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None}
 

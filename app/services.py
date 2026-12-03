@@ -50,6 +50,7 @@ class Services:
     workers: WorkerHub | None = None
     remote: RemoteRunner | None = None
     gpu: Any = None
+    upgrade: Any = None  # UpgradeControl
 
 
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
@@ -104,9 +105,14 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,
-                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, workers=hub, remote=remote, gpu=gpu)
+                    codex=codex, claude_agent=claude_agent, antigravity=antigravity, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade)
     from .dispatch import start_work
     from .awareness import system_state
     manager.state = lambda exclude=None: system_state(svc, exclude_task=exclude)
+    from .awareness import task_details
+    manager.details = lambda text, chat_id, history: task_details(svc, text, chat_id, history)
+    from . import bugs
+    bugs.init(db)
+    executor.on_error = lambda task, err, trace: bugs.record_task(db, task, err, trace)
     manager.dispatch = lambda chat_id, kind, text, prio=2, hint=None: start_work(svc, chat_id, kind, text, prio, hint)
     return svc

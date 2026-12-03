@@ -115,6 +115,8 @@ async def schedule_watch(s, bot: Bot, interval_s: float = 20) -> None:
     while True:
         try:
             for sch, reply, tid in schedule.tick(s):
+                if reply == web.TG_ONLY:  # a Telegram-only command (/vm start, /usage …): its own handler
+                    reply, _ = await web.telegram_command(s, sch["chat_id"] or owner, sch["text"])
                 note = f"🗓 По расписанию «{sch['title'][:80]}»" + (f"\n{reply}" if reply else f" → #{tid}")
                 if web.is_web_chat(sch["chat_id"]):
                     web.say_in_chat(s.db, sch["chat_id"], note, tid)
@@ -126,16 +128,17 @@ async def schedule_watch(s, bot: Bot, interval_s: float = 20) -> None:
 
 
 async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
-    """Upgrade control's schedule and the canary of its last change."""
-    from . import upgrade
+    """Upgrade control's schedule and the canary of its last change; bug control starts fixing the worst bug."""
+    from . import bugs, upgrade
     owner = s.settings.owner_telegram_ids[0]
     while True:
-        try:
-            msg = upgrade.tick(s)
-            if msg:
-                await bot.send_message(owner, msg, parse_mode=None)
-        except Exception:  # noqa: BLE001
-            log.exception("upgrade tick failed")
+        for tick in (bugs.tick, upgrade.tick):
+            try:
+                msg = tick(s)
+                if msg:
+                    await bot.send_message(owner, msg, parse_mode=None)
+            except Exception:  # noqa: BLE001
+                log.exception("%s tick failed", tick.__module__)
         await asyncio.sleep(interval_s)
 
 
@@ -147,6 +150,8 @@ async def run() -> None:
         sys.exit(2)
 
     s = build_services(settings)
+    from .bugs import BugLogHandler
+    logging.getLogger().addHandler(BugLogHandler(s.db))  # exceptions anywhere in Bruce → bug control
     requeued = s.tasks.recover()
     if requeued:
         log.info("recovered %d interrupted tasks: %s", len(requeued), requeued)

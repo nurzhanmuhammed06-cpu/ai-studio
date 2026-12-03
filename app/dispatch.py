@@ -34,6 +34,12 @@ ACCEPTED = {
 def start_work(s, chat_id: int, kind: str, text: str, priority: int = 2, project_hint: str | None = None,
                actor: str = "core") -> str:
     """Create the task(s) and return a short message for the owner."""
+    if kind == "fix":  # a bug in Bruce himself: bug control (app/bugs.py), not a task of its own
+        from .bugs import fix_from_text
+        msg = fix_from_text(s, chat_id, text)
+        s.memory.add_turn(chat_id, "user", text)
+        s.memory.add_turn(chat_id, "assistant", msg)
+        return msg
     if kind == "project_edit":
         pid, zip_path = find_project(s.tasks, s.settings.data_dir / "imports", text, project_hint)
         if pid is None and zip_path is not None:

@@ -8,6 +8,7 @@ external services, so it is cheap and cannot hang a reply.
 """
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 from typing import Any
@@ -130,3 +131,77 @@ STATE_RULES = (
     "(/task ID, /tasks, /vm). Если пользователь говорит «туда», «это», «его» — сначала ищи, о чём речь, в "
     "недавних задачах и диалоге."
 )
+
+
+# --- the tasks a message is about ------------------------------------------------------------------------------
+# "Что за баг?", "почему не вышло?", "подробнее про #45": the chat model gets the whole story of those tasks
+# (request, result or error, the work log, sub-tasks, related bugs), not a 160-character line.
+TASK_REF = re.compile(r"(?:#|задач\w*\s*№?\s*|task\s*|цикл\w*\s*)(\d{1,7})\b", re.I)
+VAGUE = re.compile(r"(ошибк|баг|сбой|упал|упала|не вышл|не получ|не работ|почему|что за|что случ|подробн|лог\b|"
+                   r"эт[оуаи]\b|этот|эту|там\b|туда|исправ|почин)", re.I)
+QUIET_EVENTS = {"checkpoint", "running", "pending"}
+
+
+def referenced_tasks(s, text: str, chat_id: int | None, history: list[dict[str, str]] | None = None,
+                     now: float | None = None, limit: int = 3) -> list[int]:
+    now = now or time.time()
+    ids = [int(x) for x in TASK_REF.findall(text)]
+    if not ids:
+        for turn in reversed((history or [])[-6:]):
+            found = [int(x) for x in TASK_REF.findall(turn.get("content") or "")]
+            if found:
+                ids = found[-2:]
+                break
+    if not ids and VAGUE.search(text):
+        row = None
+        if chat_id:
+            row = s.db.one("SELECT id FROM tasks WHERE chat_id=? AND kind NOT IN ('chat','step') AND updated_at>? "
+                           "ORDER BY (status='failed') DESC, updated_at DESC LIMIT 1", (chat_id, now - 6 * 3600))
+        row = row or s.db.one("SELECT id FROM tasks WHERE status='failed' AND kind NOT IN ('chat','step') AND "
+                              "updated_at>? ORDER BY updated_at DESC LIMIT 1", (now - 2 * 3600,))
+        ids = [row["id"]] if row else []
+    out = []
+    for i in ids:
+        if i not in out and s.tasks.get(i):
+            out.append(i)
+    return out[:limit]
+
+
+def task_story(s, tid: int, now: float | None = None) -> str:
+    now = now or time.time()
+    t = s.tasks.get(tid)
+    if not t:
+        return ""
+    lines = [f"Задача #{tid} [{KIND_RU.get(t['kind'], t['kind'])}] {STATUS_RU.get(t['status'], t['status'])}, "
+             f"обновлена {_ago(t['updated_at'], now)}. Цель: {_clip(t['goal'], 200)}",
+             f"Запрос: {_clip(t['request'], 600)}"]
+    if t.get("result"):
+        lines.append(f"Итог:\n{(t['result'] or '')[:3000]}")
+    if t.get("error"):
+        lines.append(f"Ошибка:\n{(t['error'] or '')[:2500]}")
+    events = [e for e in s.tasks.history(tid) if e["event"] not in QUIET_EVENTS and e.get("detail")]
+    if events:
+        lines.append("Ход работы (последнее):")
+        for e in events[-12:]:
+            cut = 1500 if e["event"] in ("exam", "bugs") else 300
+            lines.append(f"- {e['event']}: {(e['detail'] or '')[:cut]}")
+    kids = s.db.all("SELECT id, kind, status, goal, error FROM tasks WHERE parent_id=? ORDER BY id DESC LIMIT 5",
+                    (tid,))
+    if kids:
+        lines.append("Подзадачи: " + "; ".join(
+            f"#{k['id']} [{KIND_RU.get(k['kind'], k['kind'])}] {STATUS_RU.get(k['status'], k['status'])}"
+            + (f": {_clip(k['error'], 200)}" if k["error"] else "") for k in kids))
+    try:
+        from . import bugs
+        rel = [b for b in bugs.all_(s.db, None, 300) if tid in b["tasks"] or b.get("fix_task") == tid]
+        if rel:
+            lines.append("Ошибки в bug control: " + "; ".join(
+                f"B{b['id']} {bugs.STATUS_RU.get(b['status'], b['status'])} ×{b['count']}: {_clip(b['title'], 150)}"
+                for b in rel[:4]))
+    except Exception:  # noqa: BLE001
+        pass
+    return "\n".join(lines)
+
+
+def task_details(s, text: str, chat_id: int | None, history: list[dict[str, str]] | None = None) -> str:
+    return "\n\n".join(task_story(s, i) for i in referenced_tasks(s, text, chat_id, history))

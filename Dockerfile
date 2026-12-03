@@ -36,6 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends nodejs ffmpeg l
 COPY app ./app
 COPY data ./data
 COPY scripts ./scripts
+# the Windows/laptop worker: its tests are part of the suite upgrade control runs
+COPY worker ./worker
 # upgrade control copies the running source with its tests into the sandbox to examine its own changes
 COPY tests ./tests
 COPY requirements-dev.txt .

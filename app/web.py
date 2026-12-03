@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import hmac
 import json
 import logging
@@ -46,7 +47,7 @@ MAX_UPLOAD = 1024 ** 3
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a",
              ".zip", ".pdf", ".txt", ".glb", ".blend", ".srt"}
 START_KINDS = {"deep", "project", "project_edit", "video", "web", "code", "unity", "blender", "image", "gen",
-               "music", "edit", "desktop"}
+               "music", "edit", "desktop", "fix"}
 SLASH = {"deep": "deep", "project": "project", "video": "video", "web": "web", "code": "code", "unity": "unity",
          "blender": "blender", "image": "image", "gen": "gen", "music": "music", "edit": "edit", "pc": "desktop",
          "plan": "plan", "win": "remote", "project_edit": "project_edit"}
@@ -358,6 +359,10 @@ class WebApp:
                                          "Напишите /edit что сделать — смонтирую.")
             return web.json_response({"ok": True})
         reply, tid = self.route(c["id"], text, request.remote or "?")
+        if reply == TG_ONLY:  # a command only the Telegram bot has: run its handler here, show what it says
+            reply, files = await telegram_command(self.s, chat_of(c["id"]), text)
+            self._say(c["id"], "bruce", reply, files=files)
+            return web.json_response({"ok": True, "task_id": _id_in(reply)})
         self._say(c["id"], "bruce", reply, task_id=tid)
         return web.json_response({"ok": True, "task_id": tid})
 
@@ -627,7 +632,52 @@ class WebApp:
             "upgrade": {"enabled": up.enabled(self.db), "every_h": up.every_h(self.db),
                         "next_cycle_at": up.next_cycle_at(self.db), "agent_line": up.agent_line(self.db, _agents(s)),
                         "cycle": cycle, "queue": open_, "history": done},
-            "schedules": rows, "tz": zone.key, "now": time.time(), "models": sc.model_choices(s)})
+            "schedules": rows, "tz": zone.key, "now": time.time(), "models": sc.model_choices(s),
+            "bugs": self._bugs()})
+
+    def _bugs(self) -> dict[str, Any]:
+        from . import bugs
+        from .upgrade import enabled as up_enabled
+        rows = bugs.all_(self.db, None, 200)
+        now = time.time()
+        rows.sort(key=lambda b: ({"fixing": 0, "open": 1, "stuck": 2}.get(b["status"], 3),
+                                 -bugs.score(b, now) if b["status"] == "open" else -b["last_at"]))
+        return {"auto": bugs.auto(self.db), "upgrade_on": up_enabled(self.db),
+                "counts": bugs.counts(self.db),
+                "items": [{**{k: b[k] for k in ("id", "kind", "source", "title", "count", "first_at", "last_at",
+                                                 "status", "attempts", "fix_task", "note")},
+                           "fixable": bugs.fixable(b), "status_ru": bugs.STATUS_RU.get(b["status"], b["status"]),
+                           "kind_ru": bugs.KIND_RU.get(b["kind"], b["kind"]), "tasks": b["tasks"][-5:]}
+                          for b in rows[:80]]}
+
+    async def bug_detail(self, request: web.Request):
+        from . import bugs
+        b = bugs.get(self.db, request.match_info["id"])
+        if not b:
+            raise web.HTTPNotFound(text="нет такой ошибки")
+        return web.json_response({"report": bugs.report(self.db, b["id"], self.s.tasks)})
+
+    async def bug_action(self, request: web.Request):
+        from . import bugs
+        act = request.match_info["action"]
+        if act not in ("fix", "ignore", "reopen"):
+            raise web.HTTPNotFound()
+        if not bugs.get(self.db, request.match_info["id"]):
+            raise web.HTTPNotFound(text="нет такой ошибки")
+        msg = bugs.command(self.s, f"{act} {request.match_info['id']}")
+        self.s.executor.wake()
+        self.db.audit("web", f"bug_{act}", "ADMIN", request.match_info["id"], "ok")
+        return web.json_response({"message": msg})
+
+    async def bugs_settings(self, request: web.Request):
+        from . import bugs
+        d = await _json(request)
+        msg = ""
+        if "auto" in d:
+            self.db.set_setting("bugfix_auto", bool(d["auto"]))
+        if d.get("scan"):
+            msg = f"Разобрано старых ошибок: {bugs.scan_history(self.db)}"
+        return web.json_response({"message": msg, "bugs": self._bugs()})
 
     async def plan_add(self, request: web.Request):
         from . import upgrade as up
@@ -723,6 +773,11 @@ class WebApp:
         if not row:
             raise web.HTTPNotFound()
         reply, tid = sc.run(self.s, row, manual=True)
+        if reply == TG_ONLY:
+            reply, _ = await telegram_command(self.s, row["chat_id"] or self.s.settings.owner_telegram_ids[0],
+                                              row["text"])
+            if is_web_chat(row["chat_id"]):
+                say_in_chat(self.db, row["chat_id"], reply)
         self.s.executor.wake()
         return web.json_response({"reply": reply, "task_id": tid})
 
@@ -746,8 +801,63 @@ class WebApp:
             web.post("/api/plan/items/reorder", self.plan_reorder), web.patch("/api/plan/items/{n}", self.plan_edit),
             web.post("/api/plan/items/{n}/now", self.plan_now), web.post("/api/schedules", self.sched_add),
             web.patch("/api/schedules/{id}", self.sched_edit), web.delete("/api/schedules/{id}", self.sched_delete),
-            web.post("/api/schedules/{id}/run", self.sched_run),
+            web.post("/api/schedules/{id}/run", self.sched_run), web.get("/api/bugs/{id}", self.bug_detail),
+            web.post("/api/bugs/{id}/{action}", self.bug_action), web.post("/api/bugs", self.bugs_settings),
         ]
+
+
+TG_ONLY = "\x00telegram-command"
+
+
+def telegram_commands() -> set[str]:
+    """Every slash command the Telegram bot handles (/vm, /task, /memory, /models …)."""
+    import inspect
+
+    from . import bot
+    return set(re.findall(r'Command\("([a-z_]+)"', inspect.getsource(bot))) | {c for c, _ in bot.BOT_COMMANDS}
+
+
+async def telegram_command(s, chat: int, text: str) -> tuple[str, list[str]]:
+    """Run a Telegram-only command for the web chat through the bot's own handler: its messages (and files)
+    are captured instead of being sent to Telegram, so the web app has every command the bot has."""
+    import datetime as _dt
+
+    from aiogram import Bot
+    from aiogram.types import Chat, Message, Update, User
+
+    from .bot import build_dispatcher
+    owner = s.settings.owner_telegram_ids[0]
+    out: list[str] = []
+    files: list[str] = []
+
+    class CaptureBot(Bot):
+        async def __call__(self, method, request_timeout=None):  # noqa: ANN001
+            name = type(method).__name__
+            said = getattr(method, "text", None) or getattr(method, "caption", None)
+            if said and name not in ("AnswerCallbackQuery",):
+                out.append(str(said))
+            for attr in ("photo", "document", "video", "audio", "animation"):
+                p = getattr(getattr(method, attr, None), "path", None)
+                if p and _inside(s, str(p)):
+                    files.append(str(p))
+            if name.startswith(("Send", "Edit")):
+                return Message(message_id=len(out) + 1, date=_dt.datetime.now(), text=said,
+                               chat=Chat(id=chat, type="private"))
+            return True
+    token = s.settings.telegram_bot_token or "1:web"
+    bot = CaptureBot(token)
+    try:
+        dp = build_dispatcher(s)
+        msg = Message(message_id=1, date=_dt.datetime.now(), text=text, chat=Chat(id=chat, type="private"),
+                      from_user=User(id=owner, is_bot=False, first_name="Owner"))
+        await dp.feed_update(bot, Update(update_id=int(time.time()), message=msg))
+    except Exception as e:  # noqa: BLE001
+        log.exception("telegram command %s in the web chat failed", text.split()[0])
+        out.append(f"Команда не выполнилась: {type(e).__name__}: {e}")
+    finally:
+        await bot.session.close()
+    reply = "\n\n".join(re.sub(r"<[^>]+>", "", html.unescape(t)) if "<" in t else t for t in out)
+    return (reply or "Готово."), files
 
 
 def handle_text(s, chat: int, text: str, actor: str) -> tuple[str, int | None]:
@@ -760,7 +870,7 @@ def handle_text(s, chat: int, text: str, actor: str) -> tuple[str, int | None]:
         if res is not None:
             return res
         if word not in SLASH:
-            return (re.sub(r"<[^>]+>", "", HELP), None)
+            return (TG_ONLY, None) if word in telegram_commands() else (re.sub(r"<[^>]+>", "", HELP), None)
         kind, text = SLASH[word], rest
         if not text:
             return ("Напишите, что сделать, после команды. Например: /" + word + " …", None)
@@ -800,6 +910,9 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
     d = su.update_dir(s.settings.data_dir)
     if word == "help":
         return None
+    if word in ("bugs", "ошибки"):
+        from . import bugs
+        return bugs.command(s, rest), None
     if word in ("schedule", "расписание"):
         from . import schedule
         return schedule.command(s, chat, rest)

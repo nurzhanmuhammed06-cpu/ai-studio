@@ -60,9 +60,10 @@ def looks_secret(text: str) -> bool:
 
 
 class Memory:
-    def __init__(self, db: Database, dialog_turns: int = 10):
+    def __init__(self, db: Database, dialog_turns: int = 20, dialog_chars: int = 14000):
         self.db = db
         self.dialog_turns = dialog_turns
+        self.dialog_chars = dialog_chars
         db.conn.executescript(SCHEMA)
 
     # ---- long-term memory ------------------------------------------------
@@ -119,8 +120,66 @@ class Memory:
         )
 
     def recent_dialog(self, chat_id: int) -> list[dict[str, str]]:
+        """This chat's last turns, oldest first, at most dialog_chars in all (the oldest go first)."""
         rows = self.db.all("SELECT role, content FROM dialog WHERE chat_id=? ORDER BY id", (chat_id,))
-        return [{"role": r["role"], "content": r["content"]} for r in rows]
+        out, size = [], 0
+        for r in reversed(rows):
+            size += len(r["content"])
+            if out and size > self.dialog_chars:
+                break
+            out.append({"role": r["role"], "content": r["content"]})
+        out.reverse()
+        while out and out[0]["role"] != "user" and len(out) > 1:
+            out.pop(0)  # models expect the conversation to start with the user
+        return out
+
+    def elsewhere(self, chat_id: int, *, hours: float = 48, limit: int = 12, now: float | None = None) -> str:
+        """The owner's other chats (Telegram and every web chat are one Bruce): their latest turns, so a question in
+        one place knows what was said in another."""
+        since = (now or time.time()) - hours * 3600
+        rows = self.db.all("SELECT chat_id, role, content, at FROM dialog WHERE chat_id<>? AND at>? "
+                           "ORDER BY id DESC LIMIT ?", (chat_id, since, limit))
+        lines = []
+        for r in reversed(rows):
+            where = f"веб-чат {-9_000_000 - r['chat_id']}" if r["chat_id"] <= -9_000_000 else "Telegram"
+            who = "владелец" if r["role"] == "user" else "Bruce"
+            text = " ".join(r["content"].split())
+            lines.append(f"[{time.strftime('%d.%m %H:%M', time.localtime(r['at']))}, {where}] {who}: "
+                         f"{text[:300] + ('…' if len(text) > 300 else '')}")
+        return "\n".join(lines)
+
+    # ---- learning: durable facts from the dialog -----------------------------------------------------
+    def unlearned(self, chat_id: int, every: int = 6) -> tuple[list[dict[str, Any]], int] | None:
+        """Turns since the last time facts were taken from this chat, once there are `every` new messages from the
+        owner; (turns, last id) or None."""
+        last = int(self.db.get_setting(f"memory_learned_{chat_id}", 0) or 0)
+        rows = self.db.all("SELECT id, role, content FROM dialog WHERE chat_id=? AND id>? ORDER BY id",
+                           (chat_id, last))
+        if sum(1 for r in rows if r["role"] == "user") < every:
+            return None
+        return rows, rows[-1]["id"]
+
+    def mark_learned(self, chat_id: int, last_id: int) -> None:
+        self.db.set_setting(f"memory_learned_{chat_id}", last_id)
+
+    def add_learned(self, facts: Any, source: str = "auto") -> list[int]:
+        """New facts from the model: known sections only, no secrets, no near-duplicates of what is stored."""
+        if not isinstance(facts, list):
+            return []
+        have = [set(re.findall(r"\w{4,}", r["content"].lower())) for r in self.list(limit=300)]
+        out = []
+        for f in facts[:5]:
+            if not isinstance(f, dict):
+                continue
+            text, section = str(f.get("text") or "").strip()[:500], str(f.get("section") or "prefs")
+            if not text or section not in SECTIONS or section in SENSITIVE_SECTIONS or looks_secret(text):
+                continue
+            words = set(re.findall(r"\w{4,}", text.lower()))
+            if not words or any(len(words & h) / len(words) >= 0.7 for h in have):
+                continue
+            out.append(self.remember(text, section, source=source))
+            have.append(words)
+        return out
 
     def clear_dialog(self, chat_id: int) -> None:
         self.db.execute("DELETE FROM dialog WHERE chat_id=?", (chat_id,))

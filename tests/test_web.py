@@ -204,3 +204,42 @@ async def test_planner_api_plan_and_schedules(client):
     assert t["checkpoint"]["model"] == "p" and t["chat_id"] == web.chat_of(cid)
     await c.delete(f"/api/schedules/{sid}", headers=H)
     assert sc.get(s.db, sid) is None
+
+
+@pytest.mark.asyncio
+async def test_bugs_api(client):
+    c, s, _ = client
+    await login(c)
+    from app import bugs
+    bid = bugs.record(s.db, "KeyError: 'clips'", trace='File "/srv/app/editor.py", line 3, in handle\nKeyError: '
+                                                       "'clips'", where="edit")
+    d = await (await c.get("/api/plan")).json()
+    assert d["bugs"]["items"][0]["id"] == bid and d["bugs"]["items"][0]["kind"] == "code"
+    assert "editor.py" in (await (await c.get(f"/api/bugs/{bid}")).json())["report"]
+    r = await (await c.post(f"/api/bugs/{bid}/ignore", headers=H)).json()
+    assert "не исправляю" in r["message"] and bugs.get(s.db, bid)["status"] == "ignored"
+    await c.post(f"/api/bugs/{bid}/reopen", headers=H)
+    assert bugs.get(s.db, bid)["status"] == "open"
+    r = await (await c.post("/api/bugs", json={"auto": False}, headers=H)).json()
+    assert r["bugs"]["auto"] is False
+    assert (await c.post(f"/api/bugs/{bid}/fix")).status == 403  # writes need the header
+    # a plain request in the web chat goes to bug control
+    cid = (await (await c.post("/api/convs", json={}, headers=H)).json())["id"]
+    await c.post(f"/api/convs/{cid}/send", json={"text": "/bugs"}, headers=H)
+    msgs = await (await c.get(f"/api/convs/{cid}/messages")).json()
+    assert "Bug control" in json.dumps(msgs, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_every_telegram_command_works_in_the_web_chat(client):
+    c, s, _ = client
+    await login(c)
+    s.memory.remember("люблю короткие ответы")
+    cid = (await (await c.post("/api/convs", json={}, headers=H)).json())["id"]
+    for cmd in ("/vm on", "/memory", "/tasks", "/models"):
+        await c.post(f"/api/convs/{cid}/send", json={"text": cmd}, headers=H)
+    msgs = [m for m in (await (await c.get(f"/api/convs/{cid}/messages")).json())["messages"] if m["role"] == "bruce"]
+    texts = [m["text"] for m in msgs]
+    assert len(texts) == 4 and not any("Команды" in t and "/deep" in t for t in texts)  # not the help text
+    assert "короткие ответы" in texts[1]
+    assert all("<b>" not in t for t in texts)
