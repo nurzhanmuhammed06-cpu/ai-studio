@@ -65,7 +65,9 @@
    файлы передаются рабочему в payload (base64) в `Assets/Resources/Models|Images`; код игры грузит их через
    `Resources.Load` с запасным вариантом из примитивов. Арт-директор (`_review_assets`): модель с компетенцией
    `vision` (Gemini Flash, GPT-4.1 в data/models.yaml; роутер не шлёт картинки моделям без vision) оценивает превью,
-   ниже 6/10 — один повторный заказ с замечаниями.
+   ниже 6/10 — один повторный заказ с замечаниями. Судьи со зрением также у собранной Unity-игры
+   (`_review_build`: слабый скриншот → ещё раунд доработки в пределах 3 сборок) и у этапов /deep (`studio._judge`
+   отправляет скриншот плейтеста модели vision, без неё — судит по коду и цифрам).
 2. Помочь владельцу установить рабочего на Azure-ВМ по `docs/09-worker.md` (Tailscale на AWS и ВМ,
    WORKER_TOKEN в .env, `install.ps1`, Unity Hub + Unity 6, Blender, GIMP), проверить `/workers`.
 3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.

@@ -76,6 +76,10 @@ JUDGE_PROMPT = (
 )
 
 
+VISION_NOTE = (" Тебе также показан скриншот игры после нескольких секунд игры: оцени, как она выглядит "
+               "(читаемость, стиль, интерфейс, нет ли пустого экрана или наложений) и учти это в оценке и правках.")
+
+
 def parse_design(raw: str) -> dict[str, Any]:
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
@@ -245,6 +249,20 @@ class DeepProject:
                 + "\n".join(f"- {c}" for c in m["criteria"])
                 + f"\n\nПлейтест в браузере:\n{rep.summary()}\n\nОтчёт разработчика:\n{agent_report[:3000]}\n\n"
                   f"Код:\n{self.coder._dump(root, limit=40_000)}")
+        shot = rep.screenshots[-1] if rep.screenshots else None
+        if shot and Path(shot).exists():
+            # a judge that can see: the screenshot shows what code and numbers cannot (ugly, empty, broken UI)
+            import base64
+            img = base64.b64encode(Path(shot).read_bytes()).decode()
+            msgs = [{"role": "system", "content": JUDGE_PROMPT + VISION_NOTE},
+                    {"role": "user", "content": [{"type": "text", "text": user},
+                                                 {"type": "image_url",
+                                                  "image_url": {"url": f"data:image/png;base64,{img}"}}]}]
+            try:
+                raw, _ = await self.m._ask(task, msgs, competency="vision", sensitive=False, max_tokens=1500)
+                return parse_verdict(raw)
+            except Exception:  # noqa: BLE001 — no vision model available now: judge by code and numbers
+                pass
         try:
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": JUDGE_PROMPT},
                                                          {"role": "user", "content": user}],

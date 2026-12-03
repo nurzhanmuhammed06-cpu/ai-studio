@@ -324,7 +324,15 @@ class RemoteRunner:
                                                       "errors": (r.get("errors") or [])[:10]}]
             cp = self.tasks.update_checkpoint(tid, builds=builds)
             if ok:
-                return self._finish(task, game, job)
+                remarks = await self._review_build(task, game, job) if rnd + 1 < MAX_ROUNDS else None
+                if not remarks:
+                    return self._finish(task, game, job)
+                # it builds, but the art director does not like what the screenshot shows: one more round
+                self.tasks.note(tid, "unity_review", "; ".join(remarks)[:300])
+                game = await self._fix(task, game, ["Сборка прошла, но по скриншоту игра слабая. Исправь: "
+                                                    + "; ".join(remarks)], "")
+                cp = self.tasks.update_checkpoint(tid, game=game, round=rnd + 1)
+                continue
             if job["status"] == "cancelled":
                 raise PermanentError("сборка отменена")
             problems = r.get("errors") or [job["error"] or "сборка не удалась без подробностей"]
@@ -463,6 +471,30 @@ class RemoteRunner:
             if Path(path).exists():
                 out[rel] = base64.b64encode(Path(path).read_bytes()).decode()
         return out
+
+    async def _review_build(self, task: dict[str, Any], game: dict[str, Any], job: dict[str, Any]) -> list[str] | None:
+        """Look at the built game's screenshot with a vision model. Returns remarks if it is weak, else None
+        (also when there is no screenshot or no vision model: a game that builds is never thrown away)."""
+        import base64
+        shot = self.hub.job_dir(job["id"]) / "shot.png"
+        if not shot.exists() or shot.stat().st_size < 100:
+            return None
+        img = base64.b64encode(shot.read_bytes()).decode()
+        msgs = [{"role": "system", "content": ART_REVIEW_PROMPT.replace("превью ресурса для игры", "скриншот игры")},
+                {"role": "user", "content": [
+                    {"type": "text", "text": f"Игра: {game['title']} — {game['about']}"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}}]}]
+        try:
+            raw, _ = await self.m._ask(task, msgs, competency="vision", sensitive=False, max_tokens=600)
+            m = re.search(r"\{.*\}", raw, re.S)
+            v = json.loads(m.group(0)) if m else {}
+            score = int(v.get("score", 10))
+        except Exception:  # noqa: BLE001
+            return None
+        self.tasks.update_checkpoint(task["id"], build_review={"score": score, "verdict": str(v.get("verdict"))[:200]})
+        if score >= ASSET_PASS:
+            return None
+        return [str(x)[:200] for x in (v.get("fixes") or [v.get("verdict") or "игра выглядит слабо"])][:5]
 
     async def _fix(self, task: dict[str, Any], game: dict[str, Any], problems: list[str], log_tail: str):
         code = "\n\n".join(f"=== {p} ===\n{c}" for p, c in game["files"].items())

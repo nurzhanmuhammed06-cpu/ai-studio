@@ -383,3 +383,53 @@ async def test_art_director_sends_a_weak_asset_back_once(make_services, tmp_path
     assert looked == ["data:image/png;base64,"] * 2
     reviews = s.tasks.get(tid)["checkpoint"]["asset_reviews"]
     assert reviews["ship"]["tries"] == 2 and reviews["ship"]["score"] == 8
+
+
+@pytest.mark.asyncio
+async def test_unity_build_screenshot_review_asks_for_one_more_round(make_services):
+    fixes = []
+
+    def responder(messages):
+        system = messages[0]["content"]
+        if "Сборка игры не прошла" in system:
+            fixes.append(messages[-1]["content"])
+            return json.dumps({"files": {"Assets/Scripts/Game.cs": "class Game { /* prettier */ }"}})
+        if "Unity-разработчик" in system:
+            return json.dumps({**GAME, "files": {"Assets/Scripts/Game.cs": "class Game {}"}}, ensure_ascii=False)
+        if "арт-директор" in system:
+            return '{"score": 2, "verdict": "серый экран", "fixes": ["добавь цвет и свет"]}'
+        return "ok"
+
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing", "vision"))],
+                         FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.1
+    hub = s.workers
+    hub.heartbeat("azure-win", ["unity"])
+    tid = s.tasks.create("игра в юнити", kind="unity", chat_id=OWNER)
+    s.executor.start()
+
+    async def wait(pred, n=300):
+        for _ in range(n):
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "waiting")
+        approvals.decide(s.tasks, tid, "unity", True)
+        s.executor.wake()
+        assert await wait(lambda: bool(hub.active()))
+        j = hub.lease("azure-win", ["unity"])
+        hub.save_file(j["id"], "azure-win", "shot.png", b"\x89PNG" + b"0" * 500)
+        hub.complete(j["id"], "azure-win", True, {"built": True})
+        s.executor.wake()
+        assert await wait(lambda: bool(hub.active()))
+        j2 = hub.lease("azure-win", ["unity"])
+        assert "prettier" in j2["payload"]["files"]["Assets/Scripts/Game.cs"]
+        hub.complete(j2["id"], "azure-win", True, {"built": True})
+        s.executor.wake()
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed")
+    finally:
+        await s.executor.stop()
+    assert fixes and "добавь цвет и свет" in fixes[0]
