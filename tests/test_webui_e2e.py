@@ -312,3 +312,19 @@ def test_this_file_covers_every_screen():
     covered = set(re.findall(r'go\(page, "([a-z]+)"\)', me)) | {"chat"}
     assert views <= covered, views - covered
     json.dumps(sorted(views))
+
+
+async def test_settings_switch_lets_agents_see_keys_and_is_off_by_default(app):
+    page, s, _ = app
+    from app import host
+    assert not host.secrets_on(s.db)
+    await go(page, "settings")
+    await page.wait_for_selector("#settingsBox .set-group")
+    box = "input[data-set=agents_secrets]"
+    assert not await page.is_checked(box)
+    await page.click("#settingsBox .set:has-text('Агенты видят ключи') .switch")
+    await page.wait_for_function(f"document.querySelector('{box}').checked")
+    assert host.secrets_on(s.db)
+    await page.click("#settingsBox .set:has-text('Агенты видят ключи') .switch")
+    await page.wait_for_function(f"!document.querySelector('{box}').checked")
+    assert not host.secrets_on(s.db)

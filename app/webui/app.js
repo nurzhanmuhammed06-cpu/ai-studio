@@ -412,6 +412,7 @@ function renderSettings() {
     ${row("GitHub Copilot", "третий после Claude и Antigravity (Copilot Student, небольшой месячный лимит)", sw("copilot_on", s.copilot?.on, !s.copilot?.available))}
     ${row("ChatGPT / Codex", "агент и «мозг» через вашу подписку", sw("gpt_on", s.codex?.on, !s.codex?.available))}
     ${row("Мозг — ChatGPT", "понимание запросов, ответы и планы через ChatGPT (иначе бесплатные модели)", sw("brain_gpt", s.brain_gpt))}
+    ${row("Агенты видят ключи", "⚠ значения ключей из .env уходят провайдеру модели; включайте на время (агенты и так могут просить записать ключ через «Да»)", sw("agents_secrets", s.agents_secrets))}
     ${row("Antigravity для тяжёлых задач", "дизайн-документы, код игр, большие планы", sw("agy_brain", s.agy_brain))}
   </div>
   <div class="set-group"><h3>Самоулучшение (upgrade control)</h3>

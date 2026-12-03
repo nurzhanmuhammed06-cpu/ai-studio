@@ -82,7 +82,7 @@ COMMANDS = [  # shown in the command palette of the web app
     ("answer", "Ответить задаче: /answer ID текст"), ("bin", "Монтажная корзина (/bin clear)"),
     ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить Bruce с GitHub"),
     ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"), ("copilot", "GitHub Copilot: on|off"),
-    ("agents", "Агенты на сервере: server ask|trust|off"), ("setenv", "Ключ в .env: /setenv ИМЯ значение"),
+    ("agents", "Агенты на сервере: server ask|trust|off, secrets on|off"), ("setenv", "Ключ в .env: /setenv ИМЯ значение"),
     ("gpt", "ChatGPT: on|off"), ("stop", "Не брать новые задачи"), ("resume", "Снова работать"),
     ("help", "Что я умею"),
 ]
@@ -252,6 +252,7 @@ def settings_view(s) -> dict[str, Any]:
         "claude": {"available": s.claude.available(), "mode": s.claude.mode.value, "status": s.claude.status(),
                    "resting_until": s.claude.resting_until() if s.claude.resting() else None},
         "antigravity": agent(s.antigravity), "copilot": agent(s.copilot), "codex": agent(s.codex),
+        "agents_secrets": bool(s.db.get_setting("agents_secrets", False)),
         "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", True)),
         "upgrade": {"enabled": up.enabled(s.db), "every_h": up.every_h(s.db), "agent": up.agent_choice(s.db),
                     "writer": who, "watchdog": su.installed(d)},
@@ -658,6 +659,9 @@ class WebApp:
                 s.db.set_setting("agy_brain_cooldown_until", 0)
         elif key == "upgrade_enabled" and isinstance(val, bool):
             up.set_enabled(s.db, su.update_dir(s.settings.data_dir), val)
+        elif key == "agents_secrets" and isinstance(val, bool):
+            from . import host
+            host.set_secrets(s.db, val)
         elif key == "upgrade_every_h" and isinstance(val, (int, float)):
             s.db.set_setting("upgrade_every_h", max(1.0, float(val)))
         elif key == "upgrade_agent" and isinstance(val, str) and up.set_agent_choice(s.db, val):
@@ -887,10 +891,21 @@ class WebApp:
 TG_ONLY = "\x00telegram-command"
 
 
+SECRETS_WARNING = (
+    "🔓 Агенты теперь видят значения ключей из .env (инструмент env и команды на сервере).\n"
+    "⚠️ Всё, что видит модель, уходит её провайдеру (Google, GitHub, OpenAI, Anthropic). Подсунутая веб-страница "
+    "или файл может заставить агента отправить ключ наружу. Лучше включать на время и выключить: /agents secrets off.")
+
+
 def agents_command(s, rest: str, actor: str) -> str:
     """/agents server ask|trust|off — what the coding agents may do on the server itself."""
     from . import host
     parts = rest.lower().split()
+    if len(parts) == 2 and parts[0] in ("secrets", "ключи") and parts[1] in ("on", "off", "вкл", "выкл"):
+        on = parts[1] in ("on", "вкл")
+        host.set_secrets(s.db, on)
+        s.db.audit(actor, "agents_secrets_" + ("on" if on else "off"), "EXECUTE", "agents", "ok")
+        return (SECRETS_WARNING if on else "🔒 Агенты снова не видят значения ключей (/agents secrets on — разрешить).")
     if len(parts) == 2 and parts[0] in ("server", "сервер") and host.set_mode(s.db, parts[1]):
         s.db.audit(actor, "agents_server_" + parts[1], "EXECUTE", "agents", "ok")
     m = host.mode(s.db)
@@ -899,6 +914,8 @@ def agents_command(s, rest: str, actor: str) -> str:
     return (f"🛠 Агенты на сервере: {m} — {host.MODE_RU[m]}.{inst}\n"
             "Просмотр (логи, диск, статус) — всегда без вопросов (кроме режима off).\n"
             "/agents server ask — спрашивать «Да» · /agents server trust — без вопросов · /agents server off — запретить\n"
+            f"Значения ключей агентам: {'ВИДНЫ' if host.secrets_on(s.db) else 'скрыты'} "
+            "(/agents secrets on|off). Ключи через инструмент env: имена видны, запись — после «Да».\n"
             "Ещё у агентов: Windows-машина (PowerShell), видеокарта (Python на Kaggle), живой чат с Bruce.")
 
 

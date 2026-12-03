@@ -41,7 +41,17 @@ BRUCE_HINT = (
     "`windows` — PowerShell на Windows-машине, `gpu_python` — Python на видеокарте, `bruce_chat` — написать "
     "живому Bruce как владелец и проверить ответ, `wait` — дождаться долгой задачи. Ключи и .env не читай и не "
     "печатай. Если «Да» не дали — сделай иначе или напиши в отчёте, что нужно от владельца.")
-BRUCE_TOOL_NAMES = ("server", "windows", "gpu_python", "bruce_chat", "wait")
+BRUCE_TOOL_NAMES = ("server", "env", "windows", "gpu_python", "bruce_chat", "wait")
+SECRETS_HIDDEN = ("`env` — имена ключей из .env (list) и просьба владельцу записать ключ (set, он ответит «Да»). "
+                  "Значений ключей ты не видишь; не пытайся их выведать. ")
+SECRETS_VISIBLE = ("`env` — ключи из .env (list показывает и значения: владелец это разрешил) и просьба записать "
+                   "ключ (set). Значения ключей используй только для нужного сервиса: не печатай их в отчётах, "
+                   "коммитах, логах, тестах, не отправляй никуда, кроме того сервиса, и не пиши в файлы проекта. ")
+
+
+def bruce_hint(secrets_on: bool) -> str:
+    return BRUCE_HINT.replace("Ключи и .env не читай и не печатай. ",
+                              SECRETS_VISIBLE if secrets_on else SECRETS_HIDDEN + "Сам .env не читай и ключи не печатай. ")
 SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")
 
 
@@ -188,7 +198,8 @@ class CLIAgent:
         term = self.term_config(cwd, task_id)
         env = self.env()
         if term:
-            prompt += TERMINAL_HINT + (BRUCE_HINT if self.terminal and self.terminal.bruce else "")
+            prompt += TERMINAL_HINT + (bruce_hint(bool(self.db.get_setting("agents_secrets", False)))
+                                         if self.terminal and self.terminal.bruce else "")
             self.attach_terminal(cwd, term)
             env["MCP_TOOL_TIMEOUT"] = "3600000"  # Claude Code: an owner's «Да» or a GPU start takes minutes
         beat = asyncio.ensure_future(self._heartbeat(cwd, task_id, started))

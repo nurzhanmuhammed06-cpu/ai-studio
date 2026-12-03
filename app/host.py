@@ -61,6 +61,21 @@ def is_look(cmd: str) -> bool:
     return bool(LOOK.match(cmd)) and not SECRET_HINT.search(cmd)
 
 
+def secrets_on(db) -> bool:
+    """/agents secrets on: the agents may see the values of the keys (off by default)."""
+    return bool(db.get_setting("agents_secrets", False))
+
+
+def set_secrets(db, on: bool) -> None:
+    db.set_setting("agents_secrets", bool(on))
+
+
+def mask_for_agent(s, text: str) -> str:
+    """What goes back to an agent: masked, unless the owner let the agents see keys (logs and the task's
+    progress keep using `mask`)."""
+    return text if secrets_on(s.db) else mask(s, text)
+
+
 def mask(s, text: str) -> str:
     """No key the bot knows, and nothing that looks like a key, goes back to a model."""
     from .upgrade import SECRET_RE
@@ -109,7 +124,7 @@ async def run(s, cmd: str, timeout: float = 120, poll: float = 1.0) -> dict[str,
     while time.time() < deadline:
         got = answer(data_dir, rid)
         if got is not None:
-            return {"code": got.get("code"), "output": mask(s, str(got.get("output") or ""))[-OUT_LIMIT:]}
+            return {"code": got.get("code"), "output": mask_for_agent(s, str(got.get("output") or ""))[-OUT_LIMIT:]}
         await asyncio.sleep(poll)
     (host_dir(data_dir) / f"{rid}.req.json").unlink(missing_ok=True)
     return {"code": -9, "output": "служба сервера не ответила вовремя"}
@@ -126,6 +141,12 @@ def parse_env(text: str) -> tuple[str, str] | None:
     if m and any(h in m.group(1) for h in ("KEY", "TOKEN", "SECRET", "PASSWORD", "ID", "URL", "ENABLED", "_")):
         return m.group(1), m.group(2)
     return None
+
+
+# an agent may ask for a key, never for what decides who the owner is or how Bruce's own doors are locked
+AGENT_ENV_BLOCKED = re.compile(r"^(OWNER|ADMIN|WEB_PASSWORD|WORKER_TOKEN|SANDBOX_TOKEN|TELEGRAM|BOT_TOKEN|AGENT_|HOST_)")
+ENV_NAMES_CMD = "sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\\1/p' .env | sort"
+ENV_VALUES_CMD = "sed -nE '/^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/p' .env | sort"
 
 
 def stash_secret(data_dir: Path, task_id: int, value: str) -> None:
@@ -189,8 +210,10 @@ class HostTasks:
             drop_secret(d, tid)
             raise PermanentError("служба сервера не установлена: на сервере один раз выполните "
                                  "sudo bash scripts/install_updater.sh, потом пришлите ключ снова")
-        if not approvals.ask(s.tasks, task, "setenv",
-                             f"Записать {name} в .env на сервере и перезапустить Bruce?"):
+        who = cp.get("agent")
+        q = (f"{who} просит записать ключ {name} в .env на сервере и перезапустить Bruce. Значение вы не видите. Разрешить?"
+             if who else f"Записать {name} в .env на сервере и перезапустить Bruce?")
+        if not approvals.ask(s.tasks, task, "setenv", q):
             drop_secret(d, tid)
             return f"Отменено: {name} не записан, значение удалено."
         rid = submit(d, "setenv", name=name, secret=f"pending/{tid}.secret", restart=True)

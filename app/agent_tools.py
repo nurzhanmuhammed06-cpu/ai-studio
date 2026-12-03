@@ -5,6 +5,8 @@ Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py
 - `server`     — a command on the server itself (outside Docker) through the host service (app/host.py).
                  Looking (logs, disk, status) runs at once; anything else needs the owner's «Да» (asked in Telegram
                  and in the web app) unless the owner chose /agents server trust; /agents server off disables it.
+- `env`        — `list` the names of the keys in .env (values only after /agents secrets on); `set NAME value`
+                 asks the owner «Да» and writes the key into .env (the value stays out of tasks, history, logs).
 - `windows`    — PowerShell on the Windows machine (the existing `remote` task: the VM is switched on if needed).
 - `gpu_python` — Python on the GPU (the Kaggle worker): CUDA, torch; files written to ./out come back.
 - `bruce_chat` — write to the live Bruce as the owner would (in the web chat «🤖 Проверки агентов») and get
@@ -92,7 +94,7 @@ class AgentTools:
                 self.s.tasks.note(tid, "agent_step", host.mask(self.s, str(args.get("text") or ""))[:500])
             return web.json_response({"ok": True})
         fn = {"server": self.server, "windows": self.windows, "gpu_python": self.gpu_python,
-              "bruce_chat": self.bruce_chat, "wait": self.wait}.get(name)
+              "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env}.get(name)
         if fn is None:
             raise web.HTTPNotFound(text="no such tool")
         caller = self.s.tasks.get(int(args.get("task") or 0)) if str(args.get("task") or "").isdigit() else None
@@ -103,7 +105,7 @@ class AgentTools:
             text, failed = f"ошибка инструмента: {type(e).__name__}: {e}", True
         self.s.db.audit(f"agent:{args.get('agent') or '?'}", f"tool_{name}", "EXECUTE",
                         str(caller["id"] if caller else ""), "error" if failed else "ok")
-        return web.json_response({"text": host.mask(self.s, text)[-host.OUT_LIMIT:], "failed": failed})
+        return web.json_response({"text": host.mask_for_agent(self.s, text)[-host.OUT_LIMIT:], "failed": failed})
 
     # --- tasks that run through the executor (approvals, the VM, the GPU) ----------------------------------
     def _task(self, request: str, kind: str, goal: str, caller: dict[str, Any] | None, **cp: Any) -> int:
@@ -141,6 +143,35 @@ class AgentTools:
         tid = self._task(f"сервер: {cmd[:300]}", "agent_host", "Команда на сервере: " + cmd[:150], caller,
                          cmd=cmd, timeout=timeout, agent=_agent_label(caller, str(a.get("agent") or "")))
         return await self._await(tid, WAIT_S + timeout)
+
+    async def env(self, a: dict[str, Any], caller) -> tuple[str, bool]:
+        """`list`: the names of the keys in .env (their values too, only when the owner chose /agents secrets on).
+        `set`: ask the owner to write a key into .env (his «Да»; the value never enters a task, history or log)."""
+        action = str(a.get("action") or "list").lower()
+        if host.mode(self.s.db) == "off":
+            return "ОТКАЗ: владелец выключил агентам доступ к серверу (/agents server off).", True
+        if action == "list":
+            r = await host.run(self.s, host.ENV_VALUES_CMD if host.secrets_on(self.s.db) else host.ENV_NAMES_CMD, 30)
+            note = "" if host.secrets_on(self.s.db) else "\n(значения скрыты; включить их может только владелец: /agents secrets on)"
+            return (r["output"].strip() or "(.env пуст или недоступен)") + note, r["code"] != 0
+        if action != "set":
+            return "action: list или set", True
+        name, value = str(a.get("name") or "").strip(), str(a.get("value") or "").strip()
+        if not host.ENV_NAME.match(name) or not value or any(c.isspace() for c in value):
+            return "нужны name (ЗАГЛАВНЫМИ, A-Z0-9_) и value без пробелов", True
+        if host.AGENT_ENV_BLOCKED.match(name):
+            return f"ОТКАЗ: {name} агенты не меняют (владелец, пароли и токены доступа к самому Bruce).", True
+        if not host.available(self.s.settings.data_dir):
+            return "служба сервера не установлена: sudo bash scripts/install_updater.sh", True
+        owners = list(getattr(self.s.settings, "owner_telegram_ids", []) or [])
+        tid = self.s.tasks.create(f"записать {name} в .env на сервере", kind="setenv", goal=f"Ключ {name} (агент)",
+                                  chat_id=owners[0] if owners else None, priority=0,
+                                  parent_id=caller["id"] if caller else None)
+        self.s.tasks.checkpoint(tid, {"name": name, "agent": _agent_label(caller, str(a.get("agent") or ""))})
+        host.stash_secret(self.s.settings.data_dir, tid, value)
+        self.s.executor.wake()
+        text, failed = await self._await(tid, WAIT_S)
+        return text, failed
 
     async def windows(self, a: dict[str, Any], caller) -> tuple[str, bool]:
         cmd = str(a.get("command") or "").strip()

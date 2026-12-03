@@ -228,7 +228,7 @@ async def test_mcp_server_offers_bruce_tools_over_localhost(make_services):
                "agent": "codex"}
         names = [t["name"] for t in sandbox_mcp.handle(cfg, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
                  ["result"]["tools"]]
-        assert names == ["run", "server", "windows", "gpu_python", "bruce_chat", "wait"]
+        assert names == ["run", "server", "env", "windows", "gpu_python", "bruce_chat", "wait"]
         msg = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                "params": {"name": "bruce_chat", "arguments": {"text": "/agents server trust"}}}
         res = (await asyncio.to_thread(sandbox_mcp.handle, cfg, msg))["result"]
@@ -272,3 +272,79 @@ def test_key_is_refused_at_once_without_the_host_service(make_services):
     reply = host.start_setenv(s, OWNER, "GROQ_API_KEY", KEY)
     assert "не записан" in reply and not [t for t in s.tasks.list() if t["kind"] == "setenv"]
     assert not (host.host_dir(s.settings.data_dir) / "pending").exists()
+
+
+def test_secrets_switch_unmasks_for_agents_only_and_is_off_by_default(make_services):
+    s, _ = make_services([spec("p", "p")])
+    line = f"GROQ_API_KEY={KEY}"
+    assert not host.secrets_on(s.db)
+    assert KEY not in host.mask_for_agent(s, line)
+    host.set_secrets(s.db, True)
+    assert host.mask_for_agent(s, line) == line
+    assert KEY not in host.mask(s, line)  # the progress shown to the owner and the logs stay masked
+
+
+async def test_env_list_shows_names_only_until_the_owner_allows_values(make_services, monkeypatch):
+    s, _ = make_services([spec("p", "p")])
+    ran = []
+
+    async def fake_run(s_, cmd, timeout=120, poll=1.0):
+        ran.append(cmd)
+        return {"code": 0, "output": "GROQ_API_KEY\nWEB_PASSWORD" if cmd == host.ENV_NAMES_CMD
+                else f"GROQ_API_KEY={KEY}"}
+    monkeypatch.setattr(host, "run", fake_run)
+    tools = AgentTools(s)
+    text, failed = await tools.env({"action": "list"}, None)
+    assert ran == [host.ENV_NAMES_CMD] and "GROQ_API_KEY" in text and KEY not in text and "=" not in text.split("\n")[0]
+    assert "/agents secrets on" in text
+    host.set_secrets(s.db, True)
+    text, failed = await tools.env({"action": "list"}, None)
+    assert ran[-1] == host.ENV_VALUES_CMD and KEY in text
+    host.set_mode(s.db, "off")
+    text, failed = await tools.env({"action": "list"}, None)
+    assert failed and "ОТКАЗ" in text
+
+
+async def test_env_set_by_an_agent_asks_yes_and_the_value_never_leaks(make_services, monkeypatch):
+    s, _ = make_services([spec("p", "p")])
+    d = host.host_dir(s.settings.data_dir)
+    d.mkdir(parents=True)
+    (d / "installed").write_text("1")
+    tools = AgentTools(s)
+    text, failed = await tools.env({"action": "set", "name": "OWNER_TELEGRAM_IDS", "value": "1"}, None)
+    assert failed and "ОТКАЗ" in text and not [t for t in s.tasks.list() if t["kind"] == "setenv"]
+    text, failed = await tools.env({"action": "set", "name": "bad name", "value": KEY}, None)
+    assert failed
+    monkeypatch.setattr("app.agent_tools.WAIT_S", 0.5)
+    s.executor.notify = None
+    s.executor.start()
+    text, failed = await tools.env({"action": "set", "name": "GROQ_API_KEY", "value": KEY, "agent": "copilot"}, None)
+    t = [t for t in s.tasks.list() if t["kind"] == "setenv"][0]
+    assert "wait" in text and KEY not in text and not list(d.glob("*.req.json"))  # nothing before «Да»
+    q = [a for a in approvals.pending(s.tasks) if a["task"] == t["id"]][0]
+    assert "copilot" in q["question"] and "GROQ_API_KEY" in q["question"] and KEY not in q["question"]
+    approvals.decide(s.tasks, t["id"], q["key"], True)
+    s.executor.wake()
+    await s.executor.run_until_idle()
+    req = json.loads(next(d.glob("*.req.json")).read_text())
+    assert req["kind"] == "setenv" and (d / req["secret"]).read_text() == KEY and KEY not in json.dumps(req)
+    await s.executor.stop()
+    assert KEY not in dump(s.db)
+
+
+def test_agents_secrets_command_in_bot_and_web_and_bruce_chat_cannot_use_it(make_services):
+    s, _ = make_services([spec("p", "p")])
+    assert "скрыты" in web.agents_command(s, "", "t")
+    out = web.agents_command(s, "secrets on", "t")
+    assert host.secrets_on(s.db) and "провайдеру" in out and "выключить" in out
+    assert "ВИДНЫ" in web.agents_command(s, "", "t")
+    assert "не видят" in web.agents_command(s, "secrets off", "t") and not host.secrets_on(s.db)
+    from app.agent_tools import FORBIDDEN
+    assert FORBIDDEN.search("/agents secrets on")
+
+
+def test_hint_tells_agents_whether_keys_are_visible():
+    from app.cli_agents import bruce_hint
+    assert "Значений ключей ты не видишь" in bruce_hint(False) and "env" in bruce_hint(False)
+    assert "не печатай их в отчётах" in bruce_hint(True) and "не видишь" not in bruce_hint(True)
+    assert "env" in sandbox_mcp.BRUCE_NAMES

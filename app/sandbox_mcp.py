@@ -8,7 +8,7 @@ keys stay out of reach.
     python sandbox_mcp.py <config.json>     # {"url": ..., "token": ..., "cwd": "<folder under projects>"}
 
 With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers Bruce's own tools
-(app/agent_tools.py): `server`, `windows`, `gpu_python`, `bruce_chat` and `wait`.
+(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `bruce_chat` and `wait`.
 
 The config file is written per run with mode 0600 and deleted afterwards (app/cli_agents.Terminal).
 """
@@ -52,6 +52,13 @@ BRUCE_TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 120"}},
          "required": ["command"]}},
+    {"name": "env", "description": (
+        "Keys in the server's .env. action=list: the NAMES of the variables (values are hidden unless the owner "
+        "switched on /agents secrets). action=set with name and value: asks the owner «Да» and writes the key into "
+        ".env, then Bruce restarts (a minute). Never print a key value into reports, commits or logs."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["list", "set"]}, "name": {"type": "string"},
+         "value": {"type": "string"}}, "required": ["action"]}},
     {"name": "windows", "description": (
         "Run a PowerShell command on the Windows machine (Azure VM or the owner's allowed laptop): Unity, "
         "Blender, Windows tests. The VM is switched on if needed (a few minutes)."),
@@ -151,7 +158,9 @@ def handle(cfg: dict, msg: dict) -> dict | None:
         elif name in BRUCE_NAMES and cfg.get("bruce"):
             text, failed = call_bruce(cfg, name, args)
             if name != "wait":
-                report(cfg, f"{name}: {str(args.get('command') or args.get('text') or '')[:200] or 'код'}"
+                what = (f"{args.get('action')} {args.get('name') or ''}" if name == "env"  # never the value
+                        else str(args.get('command') or args.get('text') or '')[:200] or 'код')
+                report(cfg, f"{name}: {what}"
                             f" → {'ошибка' if failed else 'ok'}")
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}}
