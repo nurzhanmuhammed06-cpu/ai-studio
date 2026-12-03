@@ -35,7 +35,8 @@ from . import self_update as su
 from .cli_agents import AGENT_LABELS, successor
 from .executor import Deferred, PermanentError, Suspend
 
-SRC_PARTS = ("app", "tests", "scripts", "data", "worker", "requirements.txt", "requirements-dev.txt")
+SRC_PARTS = ("app", "tests", "scripts", "data", "worker", "docs", "AGENTS.md", "requirements.txt",
+             "requirements-dev.txt")
 SKIP_PARTS = {"__pycache__", ".pytest_cache", ".upgrade", ".venv", "node_modules"}
 DEFAULT_EVERY_H = 12
 CANARY_S = 3 * 3600
@@ -76,14 +77,17 @@ BUG_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА — ИСПРАВИТЬ О�
             "регрессионный тест, который падал бы до исправления. Если причина вне кода (сеть, лимит, настройка "
             "сервера) — верни title пустым и объясни в why, что должен сделать владелец. В idea укажи {n}.")
 PLAN_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт {n}): {text}\n"
-             "Составь предложение именно для этого пункта (в idea укажи {n}). Если его нельзя сделать безопасно и "
-             "проверяемо одной правкой — верни title пустым и объясни в why, что мешает и как его разбить.")
+             "Составь предложение именно для этого пункта (в idea укажи {n}). Если оно слишком большое для одной "
+             "правки — верни title пустым и в \"parts\" — 2–6 шагов по порядку, каждый выполним и проверяем тестом "
+             "отдельно (Bruce сделает их циклами подряд). Если его нельзя сделать безопасно — верни title пустым, "
+             "parts пустым и объясни в why, что мешает.")
 
 CODE_PROMPT = (
     "Ты улучшаешь собственный код ИИ-студии Bruce. В этой папке — копия его исходников: app (код), tests "
     "(pytest), scripts, data. Задача этого цикла:\n{proposal}\n\n"
     "Сделай изменение полностью и аккуратно, в стиле существующего кода. Добавь или обнови тесты в tests/, "
-    "которые доказывают улучшение. Проверяй сам в терминале (инструмент run): `bash .upgrade/exam.sh install` "
+    "которые доказывают улучшение. Сначала прочитай AGENTS.md (устройство Bruce, правила, как проверять) и "
+    "docs/HANDOFF.md. Проверяй сам в терминале (инструмент run): `bash .upgrade/exam.sh install` "
     "(один раз ставит зависимости), затем `bash .upgrade/exam.sh` или только нужные тесты `bash .upgrade/exam.sh "
     "tests/test_x.py`; исправляй и запускай снова, пока все тесты не пройдут. Не удаляй и не ослабляй существующие тесты, "
     "если изменение их не отменяет по смыслу. Не трогай папку .upgrade.\n" + RULES)
@@ -246,7 +250,7 @@ def due_owner_item(db, now: float | None = None) -> dict[str, Any] | None:
     """An item that starts a cycle without waiting for the schedule: one the owner timed ("не раньше …") that is
     now due, or a bug to fix (bug control)."""
     now = now or time.time()
-    return next((i for i in ideas(db) if (i.get("not_before") or i.get("bug"))
+    return next((i for i in ideas(db) if (i.get("not_before") or i.get("bug") or i.get("now"))
                  and float(i.get("not_before") or 0) <= now), None)
 
 
@@ -282,7 +286,8 @@ def add_bruce_ideas(db, texts: Any) -> list[int]:
 
 
 STATUS_RU = {"queued": "🕓 в очереди", "working": "⚙️ в работе", "dismissed": "✕ убрано", "deployed": "✅ выкачено", "kept": "🟢 прижилось", "reverted": "↩️ откачено", "rejected": "🚫 отклонено",
-             "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать"}
+             "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать",
+             "split": "🧩 разбито на шаги"}
 
 
 AGENT_CHOICES = ("auto", "claude-code", "antigravity", "copilot", "codex", "free")
@@ -623,6 +628,19 @@ class UpgradeControl:
             except (AttributeError, ValueError) as e:
                 raise RuntimeError(f"предложение не в JSON: {e}") from e  # retried
             add_bruce_ideas(self.db, prop.get("next"))
+            parts = [str(p).strip() for p in (prop.get("parts") or []) if str(p).strip()][:6]
+            if not str(prop.get("title") or "").strip() and planned and parts and not planned.get("bug"):
+                # too big for one change: the owner's item becomes steps that run one after another
+                for k, part in enumerate(parts, 1):
+                    n = add_idea(self.db, f"{planned['text'][:200]} — шаг {k}/{len(parts)}: {part}",
+                                 source=planned.get("source") or "владелец", priority="high")
+                    update_item(self.db, n, now=True, parent=planned["n"])
+                update_item(self.db, planned["n"], status="split")
+                steps = "\n".join(f"{k}. {p}" for k, p in enumerate(parts, 1))
+                log_entry(self.db, tid, planned["text"][:150], "idle", f"разбито на {len(parts)} шагов")
+                shutil.rmtree(self._work(tid), ignore_errors=True)
+                return (f"🧬 Upgrade control: задача большая — разбил на шаги ({len(parts)}), делаю их по очереди "
+                        f"(каждый с тестами, выкаткой и откатом):\n{steps}")
             if not str(prop.get("title") or "").strip():
                 return self._end(task, "", "idle", str(prop.get("why") or "")[:400])
             title = str(prop["title"])[:150]
@@ -745,6 +763,27 @@ class UpgradeControl:
 
 
 # --- the schedule and the canary -------------------------------------------------------------------------------
+def improve_from_text(s, chat_id: int, text: str) -> str:
+    """«Добавь в себя …», «улучши себя: …»: the owner's request becomes a plan item and a cycle starts now
+    (or right after the one that is running). Works even when scheduled self-improvement is off."""
+    if not s.upgrade.sandbox.enabled:
+        return "Чтобы менять свой код, мне нужна песочница для тестов (SANDBOX_TOKEN в .env)."
+    if blocked(s.db):
+        return ("Самоулучшение на паузе: конфликт с изменениями на GitHub. Сначала «слей самоулучшения Bruce» "
+                "в Claude Code или /update.")
+    n = add_idea(s.db, text, source="владелец", priority="high")
+    update_item(s.db, n, now=True)
+    tid = start_cycle(s, request=f"просьба владельца: {text[:300]}", item_n=n, chat_id=chat_id)
+    if tid:
+        update_item(s.db, n, task=tid)
+    who, _ = successor(s.upgrade.agents, agent_choice(s.db))
+    head = (f"🧬 Принял: меняю свой код — цикл #{tid}." if tid else
+            f"🧬 Принял (пункт {n} плана): начну сразу после текущего цикла самоулучшения.")
+    return (f"{head}\nКод пишет: {AGENT_LABELS.get(who, who)} (с терминалом: сам гоняет тесты). Дальше: экзамен "
+            "всеми тестами → ревью → выкатка → наблюдение; если станет хуже — откат сам. Большую задачу разобью на "
+            "шаги. Ход: /upgrade, итог пришлю сюда.")
+
+
 def start_cycle(s, request: str = "плановое самоулучшение", asked: bool = False,
                 item_n: int | None = None, chat_id: int | None = None) -> int | None:
     active = s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')")
@@ -780,9 +819,11 @@ def tick(s, now: float | None = None) -> str | None:
         log_entry(db, can["task"], can["title"], "kept", f"задач после правки: {n}, провалов {rate:.0%}")
         finish_item(db, can["task"], "kept", f"прижилось: задач {n}, провалов {rate:.0%}")
         return None
-    if not enabled(db) or can or blocked(db):
+    if can or blocked(db):
         return None
     timed = due_owner_item(db, now)
+    if not enabled(db) and not (timed and timed.get("now")):  # the owner's own request runs even when off
+        return None
     if not timed and now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
         return None
     busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")

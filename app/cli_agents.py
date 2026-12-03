@@ -528,14 +528,27 @@ def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[s
 
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
                    skip: set[str] = frozenset(), timeout_s: int = 1800) -> tuple[AgentResult | None, list[str]]:
-    """Try allowed agents in order; return (first success or None, names tried)."""
+    """Try allowed agents in order; return (first success or None, names tried).
+
+    An agent that stops halfway (plan limit, error, timeout) may leave files half-changed: the next one is told
+    who stopped and why, and continues that work in the same folder instead of starting over."""
     tried: list[str] = []
+    stopped: list[str] = []
     for a in agents:
         if a.name in skip or not a.allowed(task):
             continue
         tried.append(a.name)
-        res = await a.run(prompt, cwd, task["id"], timeout_s)
-        note(task["id"], "handoff", f"→ {a.name}: {'ok' if res.ok else ('лимит' if res.limited else 'ошибка')}")
+        handoff = ""
+        if stopped:
+            handoff = ("\n\nПРОДОЛЖЕНИЕ ЧУЖОЙ РАБОТЫ: над этой задачей в этой же папке уже работали и остановились — "
+                       + "; ".join(stopped) + ". Часть файлов может быть уже изменена. Сначала посмотри, что сделано "
+                       "(прочитай изменённые файлы, запусти тесты), и доведи работу до конца, не начиная заново и не "
+                       "ломая то, что уже сделано правильно.")
+        res = await a.run(prompt + handoff, cwd, task["id"], timeout_s)
+        why = "ok" if res.ok else ("лимит" if res.limited else "ошибка")
+        note(task["id"], "handoff", f"→ {a.name}: {why}")
         if res.ok:
             return res, tried
+        stopped.append(f"{AGENT_LABELS.get(a.name, a.name)} ({'закончился лимит' if res.limited else 'ошибка'}: "
+                       f"{res.text[-200:].strip()})")
     return None, tried

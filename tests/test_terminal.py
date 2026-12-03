@@ -185,3 +185,27 @@ def test_copilot_is_wired_third_and_switchable(make_services, monkeypatch, tmp_p
     reply, _ = service_command(s, OWNER, "copilot", "off", "web:test")
     assert "выключен" in reply and not s.db.get_setting("copilot_on", True)
     assert up.set_agent_choice(s.db, "github") == "copilot"
+
+
+@pytest.mark.asyncio
+async def test_next_agent_continues_after_a_limit(db, tmp_path):
+    prompts = []
+
+    class Fake(ca.CLIAgent):
+        def __init__(self, name, ok, limited=False):
+            super().__init__(db, name, True)
+            self.name, self.ok, self.limited = name, ok, limited
+
+        def allowed(self, task):
+            return True
+
+        async def run(self, prompt, cwd, task_id, timeout_s=1800):
+            prompts.append((self.name, prompt))
+            return ca.AgentResult(self.name, self.ok, "готово" if self.ok else "usage limit reached", self.limited)
+    notes = []
+    res, tried = await ca.delegate([Fake("claude-code", False, True), Fake("antigravity", True)], "сделай X",
+                                   tmp_path, {"id": 1}, lambda *a: notes.append(a))
+    assert res.ok and res.agent == "antigravity" and tried == ["claude-code", "antigravity"]
+    assert "ПРОДОЛЖЕНИЕ" not in prompts[0][1]
+    assert "ПРОДОЛЖЕНИЕ ЧУЖОЙ РАБОТЫ" in prompts[1][1] and "Claude Code (закончился лимит" in prompts[1][1]
+    assert [n[2] for n in notes] == ["→ claude-code: лимит", "→ antigravity: ok"]

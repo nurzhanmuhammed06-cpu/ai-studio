@@ -47,7 +47,7 @@ MAX_UPLOAD = 1024 ** 3
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a",
              ".zip", ".pdf", ".txt", ".glb", ".blend", ".srt"}
 START_KINDS = {"deep", "project", "project_edit", "video", "web", "code", "unity", "blender", "image", "gen",
-               "music", "edit", "desktop", "fix"}
+               "music", "edit", "desktop", "fix", "improve"}
 SLASH = {"deep": "deep", "project": "project", "video": "video", "web": "web", "code": "code", "unity": "unity",
          "blender": "blender", "image": "image", "gen": "gen", "music": "music", "edit": "edit", "pc": "desktop",
          "plan": "plan", "win": "remote", "project_edit": "project_edit"}

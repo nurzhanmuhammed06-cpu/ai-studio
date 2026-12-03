@@ -809,7 +809,7 @@ def build_router(s: Services) -> Router:
         kind, text = classify(text)
         if kind == "chat":
             kind = quick_intent(text) or "chat"
-        if kind in ("deep", "project", "project_edit", "video", "web", "code", "fix"):
+        if kind in ("deep", "project", "project_edit", "video", "web", "code", "fix", "improve"):
             await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
             return
         tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)

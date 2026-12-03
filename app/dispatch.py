@@ -40,6 +40,12 @@ def start_work(s, chat_id: int, kind: str, text: str, priority: int = 2, project
         s.memory.add_turn(chat_id, "user", text)
         s.memory.add_turn(chat_id, "assistant", msg)
         return msg
+    if kind == "improve":  # a change to Bruce himself: upgrade control (app/upgrade.py)
+        from .upgrade import improve_from_text
+        msg = improve_from_text(s, chat_id, text)
+        s.memory.add_turn(chat_id, "user", text)
+        s.memory.add_turn(chat_id, "assistant", msg)
+        return msg
     if kind == "project_edit":
         pid, zip_path = find_project(s.tasks, s.settings.data_dir / "imports", text, project_hint)
         if pid is None and zip_path is not None:

@@ -56,6 +56,9 @@ COPY worker ./worker
 # upgrade control copies the running source with its tests into the sandbox to examine its own changes
 COPY tests ./tests
 COPY requirements-dev.txt .
+# the agents' guide and the docs: a self-improvement reads them and may update them with the code
+COPY AGENTS.md ./
+COPY docs ./docs
 RUN mkdir -p /srv/var && chown studio:studio /srv/var
 USER studio
 HEALTHCHECK --interval=60s --timeout=5s --retries=3 \

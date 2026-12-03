@@ -101,6 +101,10 @@
 - **Параллельная разработка** (docs/17-parallel.md, CLAUDE.md): цикл upgrade начинается с этапа sync (/update,
   результат с task=id и action=update); конфликт → setting upgrade_blocked (пауза циклов и bug control до удачного
   /update). Сторож пушит HEAD сервера в bruce/self-upgrades после self/revert/слияния и при конфликте (share()).
+- **Улучшения из чата** (intent "improve": SELF_IMPROVE в intent.py, роутер): `upgrade.improve_from_text` →
+  пункт плана (владелец, high, now=True) + цикл сразу; `now`-пункты идут и при выключенном /upgrade. Если правка
+  велика, propose возвращает `parts` → пункт получает статус split, шаги становятся пунктами now (parent=n).
+  `AGENTS.md` — руководство для агентов. Оно попадает в копию исходников вместе с `docs/` (SRC_PARTS) и в образ.
 - **Сторож и диск** (scripts/wayne_updater.sh): до начала обновления — проверка, что отслеживаемые файлы совпадают с
   HEAD (иначе отказ с подсказкой `git stash`), и make_room(): при < WAYNE_MIN_FREE_GB (4) чистит `docker builder
   prune -af` + `image prune -f`, если всё равно мало — не начинает. rollback(): reset --keep, при неудаче --hard,
@@ -135,7 +139,7 @@
   approvals `use:<name>`, «Нет» → Azure VM. Агент: низкий приоритет, пауза на батарее. /laptop on|ask|off.
   Задания можно привязать к машине: `payload.only` (фильтр json_extract в `lease`); /pc выбирает экран через
   `desktop.target` и закрепляет `checkpoint.machine`; /trailer пишет на `<сборщик>-desktop`.
-- Тесты: `.venv/bin/python -m pytest -q` (190 проходят). Перед коммитом — все тесты зелёные.
+- Тесты: `.venv/bin/python -m pytest -q` (194 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
