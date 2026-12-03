@@ -76,7 +76,7 @@ HOSTEOF
   az functionapp deployment source config-zip -g "$RG" -n "$APP" --src "$DIR/relay.zip" --build-remote true -o none || return 1
   sleep 30
   echo "6/6 test"
-  local HOST KEY; HOST="$(az functionapp show -g "$RG" -n "$APP" --query defaultHostName -o tsv)"
+  local HOST KEY; HOST="$(az functionapp show -g "$RG" -n "$APP" --query "properties.defaultHostName || defaultHostName || hostNames[0]" -o tsv)"
   KEY="$(az functionapp function keys list -g "$RG" -n "$APP" --function-name vm --query default -o tsv)"
   local URL="https://$HOST/api/vm?code=$KEY"
   curl -s -X POST "$URL&action=status" | head -c 300; echo
