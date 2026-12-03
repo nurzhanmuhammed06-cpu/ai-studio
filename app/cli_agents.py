@@ -102,13 +102,22 @@ class ClaudeCodeAgent(CLIAgent):
         from .claude_reserve import ClaudeMode
         return self.available() and self.reserve.mode != ClaudeMode.OFF
 
+    def allowed_now(self) -> bool:
+        return self.is_on() and not self.reserve.resting()
+
+    async def run(self, prompt: str, cwd: Path, task_id: int, timeout_s: int = 1800) -> AgentResult:
+        res = await super().run(prompt, cwd, task_id, timeout_s)
+        if res.limited:
+            self.reserve.rest()  # plan limit: Claude rests, the next strongest agent takes its work
+        return res
+
     def set_on(self, on: bool) -> None:
         from .claude_reserve import ClaudeMode
         self.reserve.set_mode(ClaudeMode.UNRESTRICTED if on else ClaudeMode.OFF)
 
     def allowed(self, task: dict) -> bool:
         # RESERVE / BALANCED keep the owner's Claude limits for urgent or approved tasks; /claude on = any task.
-        return self.is_on() and self.reserve.may_use(task["id"], task.get("priority", 2))
+        return self.allowed_now() and self.reserve.may_use(task["id"], task.get("priority", 2))
 
     def command(self, prompt: str, cwd: Path) -> list[str]:
         return [self.path, "-p", prompt, "--output-format", "json", "--permission-mode", "acceptEdits",
@@ -327,6 +336,28 @@ class AgyBrain:
         if not ok and any(h in (out + err).decode(errors="replace").lower() for h in LIMIT_HINTS):
             self.db.set_setting("agy_brain_cooldown_until", time.time() + BRAIN_COOLDOWN_S)
         return text or None
+
+
+AGENT_LABELS = {"claude-code": "Claude Code", "antigravity": "Antigravity (Google)", "codex": "ChatGPT/Codex",
+                "free": "сильнейшие бесплатные модели"}
+SUCCESSION = ("claude-code", "antigravity", "codex")  # strongest first, for the hardest work (upgrade control)
+
+
+def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[str]]:
+    """Who does the hardest coding now, and which agents to skip.
+
+    choice: auto (Claude Code if it is on and not resting, else the next strongest that is on) or the name of one
+    agent (claude-code | antigravity | codex) or free (only the free models). Returns (name, skip)."""
+    on = {a.name: (a.allowed_now() if hasattr(a, "allowed_now") else a.is_on()) for a in agents}
+    names = [n for n in SUCCESSION if n in on]
+    if choice == "free":
+        return "free", names
+    if choice in on:
+        if on[choice]:
+            return choice, []
+        choice = "auto"  # the chosen one is off or resting: fall back to the strongest available
+    first = next((n for n in names if on[n]), "free")
+    return first, ([] if first != "free" else names)
 
 
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,

@@ -127,7 +127,7 @@ class CodeAgent:
             prefer = cp.get("prefer_agent")
             agents = sorted(self.agents, key=lambda a: a.name != prefer) if prefer else self.agents
             res, tried = await delegate(agents, DELEGATE_PROMPT.format(request=task["request"]), root, task,
-                                        self.tasks.note)
+                                        self.tasks.note, skip=set(cp.get("skip_agents") or ()))
             if res:
                 log.append(f"{res.agent}: написал код")
                 last_obs = (f"{res.agent} уже выполнил задачу в этой папке и сообщает:\n{res.text[:OBS_LIMIT]}\n\n"

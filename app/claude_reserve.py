@@ -7,6 +7,10 @@ RESERVE (default)  – only P0 tasks, or tasks the owner approved with /claude_a
 BALANCED           – P0 and P1; alternatives first for the rest.
 UNRESTRICTED       – any task; the provider's own limits still apply.
 OFF                – never used (/claude off), so the owner's Claude limits are not touched.
+
+When Claude Code is off or resting after hitting its plan limit (it rests LIMIT_REST_S, then is tried again),
+its work goes to the next strongest: Antigravity (Google AI plan) → ChatGPT/Codex → the strongest free models
+(see cli_agents.successor and upgrade control's /upgrade agent).
 """
 from __future__ import annotations
 
@@ -17,6 +21,9 @@ import time
 from enum import StrEnum
 
 from .db import Database
+
+LIMIT_REST_S = 5 * 3600  # Claude plan limits refresh every 5 hours
+LIMIT_HINTS = ("limit", "quota", "rate", "exceeded", "usage", "лимит", "429", "credit")
 
 
 class ClaudeMode(StrEnum):
@@ -36,9 +43,6 @@ class ClaudeCodeReserve:
     def mode(self) -> ClaudeMode:
         return ClaudeMode(self.db.get_setting("claude_mode", ClaudeMode.RESERVE.value))
 
-    def set_mode(self, mode: ClaudeMode) -> None:
-        self.db.set_setting("claude_mode", mode.value)
-
     def approve(self, task_id: int) -> None:
         approved = set(self.db.get_setting("claude_approved", []))
         approved.add(task_id)
@@ -50,8 +54,32 @@ class ClaudeCodeReserve:
     def available(self) -> bool:
         return self.enabled and shutil.which(self.cli_path) is not None
 
+    def resting_until(self) -> float:
+        return float(self.db.get_setting("claude_rest_until", 0) or 0)
+
+    def resting(self, now: float | None = None) -> bool:
+        return (now or time.time()) < self.resting_until()
+
+    def rest(self, seconds: float = LIMIT_REST_S) -> None:
+        """Claude hit the plan's limit: leave it alone for a while, the next strongest model takes over."""
+        self.db.set_setting("claude_rest_until", time.time() + seconds)
+
+    def set_mode(self, mode: ClaudeMode) -> None:
+        self.db.set_setting("claude_mode", mode.value)
+        if mode != ClaudeMode.OFF:
+            self.db.set_setting("claude_rest_until", 0)  # switching on again = try it now
+
+    def status(self) -> str:
+        if not self.available():
+            return "не подключён"
+        if self.mode == ClaudeMode.OFF:
+            return "выключен (/claude off) — лимиты подписки не тратятся"
+        if self.resting():
+            return "отдыхает после лимита до " + time.strftime("%H:%M", time.localtime(self.resting_until()))
+        return f"работает, режим {self.mode.value}"
+
     def may_use(self, task_id: int, priority: int) -> bool:
-        if not self.available() or self.mode == ClaudeMode.OFF:
+        if not self.available() or self.mode == ClaudeMode.OFF or self.resting():
             return False
         if self.is_approved(task_id):
             return True
@@ -81,7 +109,8 @@ class ClaudeCodeReserve:
             raise
         ok = proc.returncode == 0
         self._log(task_id, started, ok, None if ok else err.decode(errors="replace")[:300])
-        if not ok:
+        if not ok and any(h in (out + err).decode(errors="replace").lower() for h in LIMIT_HINTS):
+            self.rest()
             raise RuntimeError(f"claude exited with {proc.returncode}")
         try:
             return json.loads(out).get("result", "")

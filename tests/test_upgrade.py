@@ -127,6 +127,14 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
     projects = s.settings.data_dir / "projects"
     sandbox = FakeSandbox(projects)
     ctl = UpgradeControl(s.manager, s.tasks, s.settings, sandbox, projects, src_root=src, claude=s.claude)
+
+    class FakeAgent:
+        def __init__(self, name, on):
+            self.name, self.on = name, on
+
+        def is_on(self):
+            return self.on
+    ctl.agents = [FakeAgent("claude-code", True), FakeAgent("antigravity", True)]
     s.executor.handlers["upgrade"] = ctl.handle
     codes = []
 
@@ -213,3 +221,37 @@ async def test_nothing_to_improve_and_no_sandbox(make_services, tmp_path):
     finally:
         await s.executor.stop()
     assert "SANDBOX_TOKEN" in s.tasks.get(tid2)["error"]
+
+
+def test_claude_off_hands_its_work_to_the_next_strongest(tmp_path):
+    from app.claude_reserve import ClaudeCodeReserve, ClaudeMode
+    from app.cli_agents import ClaudeCodeAgent, successor
+    from app.db import Database
+
+    db = Database(tmp_path / "db.sqlite")
+    reserve = ClaudeCodeReserve(db, "sh", True)
+    claude = ClaudeCodeAgent(db, "sh", True, reserve)
+
+    class Agent:
+        def __init__(self, name, on):
+            self.name, self.on = name, on
+
+        def is_on(self):
+            return self.on
+    agy, gpt = Agent("antigravity", True), Agent("codex", True)
+    agents = [claude, agy, gpt]
+    reserve.set_mode(ClaudeMode.UNRESTRICTED)
+    assert successor(agents) == ("claude-code", [])
+    reserve.set_mode(ClaudeMode.OFF)  # /claude off: its limits are not touched, Antigravity takes over
+    assert successor(agents) == ("antigravity", [])
+    assert not reserve.may_use(1, 0)
+    reserve.set_mode(ClaudeMode.UNRESTRICTED)
+    reserve.rest()  # hit the plan's limit: rests, then comes back
+    assert successor(agents) == ("antigravity", []) and not reserve.may_use(1, 0) and "отдыхает" in reserve.status()
+    agy.on = False
+    assert successor(agents) == ("codex", [])
+    gpt.on = False
+    assert successor(agents) == ("free", ["claude-code", "antigravity", "codex"])
+    reserve.set_mode(ClaudeMode.BALANCED)  # switching on again clears the rest
+    assert successor(agents) == ("claude-code", [])
+    assert successor(agents, "free")[0] == "free" and successor(agents, "codex")[0] == "claude-code"

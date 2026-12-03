@@ -305,12 +305,22 @@ def build_router(s: Services) -> Router:
             f"• {u['provider']}/{u['model']}: {u['calls']} вызовов, ok {u['ok']}, {u['tokens'] or 0} ток., ${u['cost']}"
             for u in rows))
 
+    def upgrade_agents() -> list:
+        return [a for a in (s.claude_agent, s.antigravity, s.codex) if a is not None]
+
     def agent_line(a, label: str) -> str:
         if a is None or not a.available():
             return f"{label}: не установлен на сервере"
         extra = ""
         if a.is_on() and getattr(a, "reserve", None) and a.reserve.mode != ClaudeMode.UNRESTRICTED:
             extra = f" (режим {a.reserve.mode.value}: только срочные или одобренные задачи)"
+        if getattr(a, "reserve", None):  # Claude Code: say who does its work while it is off or resting
+            from .cli_agents import AGENT_LABELS, successor
+            st = a.reserve.status()
+            if not a.is_on() or a.reserve.resting():
+                who, _ = successor(upgrade_agents())
+                st += f"\nЕго задачи (в т.ч. самоулучшение) сейчас берёт: <b>{AGENT_LABELS.get(who, who)}</b>"
+            return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}\n{st}"
         return f"{label}: <b>{'включён' if a.is_on() else 'выключен'}</b>{extra}"
 
     for cmd, attr, label in (("agy", "antigravity", "Antigravity (Google One)"), ("gpt", "codex", "ChatGPT (Codex)"),
@@ -337,8 +347,7 @@ def build_router(s: Services) -> Router:
 
     @r.message(Command("claude_status"))
     async def claude_status(m: Message):
-        await m.answer(f"Claude Code: <b>{s.claude.mode.value}</b> · "
-                       f"{'доступен' if s.claude.available() else 'не подключён (CLAUDE_ENABLED / вход в claude)'}"
+        await m.answer(f"Claude Code: <b>{s.claude.mode.value}</b> · {s.claude.status()}"
                        f"\nВызовов за сутки: {s.claude.usage_today()}")
 
     for name, mode in (("claude_reserve", ClaudeMode.RESERVE), ("claude_balanced", ClaudeMode.BALANCED),
@@ -729,11 +738,19 @@ def build_router(s: Services) -> Router:
             n = up.add_idea(s.db, rest)
             await m.answer(f"💡 Идея {n} в очереди upgrade control — возьмёт, когда она будет самой полезной.",
                            parse_mode=None)
+        elif word in ("agent", "агент", "кто"):
+            choice = up.set_agent_choice(s.db, rest.strip().lower()) if rest.strip() else None
+            if rest.strip() and not choice:
+                await m.answer("Использование: /upgrade agent auto | claude | agy | gpt | free", parse_mode=None)
+                return
+            await m.answer(up.agent_line(s.db, upgrade_agents()) if choice
+                           else "Кто пишет код самоулучшений: /upgrade agent auto (Claude Code, если включён, иначе "
+                                "Antigravity → ChatGPT → бесплатные) · claude · agy · gpt · free", parse_mode=None)
         elif word in ("every", "каждые") and rest.replace(".", "", 1).isdigit():
             s.db.set_setting("upgrade_every_h", max(1.0, float(rest)))
             await m.answer(f"Цикл самоулучшения — раз в {max(1.0, float(rest)):g} ч.", parse_mode=None)
         else:
-            await m.answer(up.status_text(s.db, d), parse_mode=None)
+            await m.answer(up.status_text(s.db, d, upgrade_agents()), parse_mode=None)
 
     @r.message(Command("answer"))
     async def answer_cmd(m: Message, command: CommandObject):

@@ -86,6 +86,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl
     upgrade = UpgradeControl(manager, tasks, settings, coder.sandbox, settings.data_dir / "projects", claude=claude)
+    upgrade.agents = [a for a in (claude_agent, antigravity, codex) if a is not None]
     executor = Executor(
         tasks, security, {**manager.handlers, **upgrade.handlers(), **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
                           **deep.handlers, **remote.handlers, **gpu.handlers(), **editor.handlers()},

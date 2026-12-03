@@ -28,7 +28,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import critic, self_update as su
+from . import critic
+from . import self_update as su
+from .cli_agents import AGENT_LABELS, successor
 from .executor import Deferred, PermanentError, Suspend
 
 SRC_PARTS = ("app", "tests", "scripts", "data", "requirements.txt", "requirements-dev.txt")
@@ -149,7 +151,33 @@ STATUS_RU = {"deployed": "✅ выкачено", "kept": "🟢 прижилос�
              "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать"}
 
 
-def status_text(db, update_dir: Path) -> str:
+AGENT_CHOICES = ("auto", "claude-code", "antigravity", "codex", "free")
+AGENT_ALIASES = {"claude": "claude-code", "agy": "antigravity", "google": "antigravity", "gpt": "codex",
+                 "chatgpt": "codex", "бесплатные": "free"}
+
+
+def agent_choice(db) -> str:
+    return db.get_setting("upgrade_agent", "auto")
+
+
+def set_agent_choice(db, choice: str) -> str | None:
+    choice = AGENT_ALIASES.get(choice, choice)
+    if choice not in AGENT_CHOICES:
+        return None
+    db.set_setting("upgrade_agent", choice)
+    return choice
+
+
+def agent_line(db, agents: list) -> str:
+    choice = agent_choice(db)
+    who, _ = successor(agents, choice)
+    return (f"🧠 Код самоулучшений пишет: {AGENT_LABELS.get(who, who)}"
+            + (" (авто: Claude Code, если включён и не на лимите, иначе Antigravity → ChatGPT → бесплатные)"
+               if choice == "auto" else f" (выбран {AGENT_LABELS.get(choice, choice)}, но он сейчас недоступен)"
+               if choice != who else ""))
+
+
+def status_text(db, update_dir: Path, agents: list | None = None) -> str:
     on = enabled(db)
     lines = [f"🧬 Upgrade control: {'включён' if on else 'выключен'}"
              + (f", цикл раз в {every_h(db):g} ч" if on else "")]
@@ -157,6 +185,8 @@ def status_text(db, update_dir: Path) -> str:
         lines.append("⚠️ На сервере стоит стоп-флаг upgrade.off — сторож не примет правки.")
     if not su.installed(Path(update_dir)):
         lines.append("⚠️ Сторож на сервере не установлен: sudo bash scripts/install_updater.sh")
+    if agents is not None:
+        lines.append(agent_line(db, agents))
     can = db.get_setting("upgrade_canary")
     if can:
         left = max(0, CANARY_S - (time.time() - float(can["since"])))
@@ -171,7 +201,8 @@ def status_text(db, update_dir: Path) -> str:
     ii = ideas(db)
     if ii:
         lines.append("\nИдеи в очереди: " + "; ".join(f"{i['n']}. {i['text'][:60]}" for i in ii[-5:]))
-    lines.append("\n/upgrade on|off · /upgrade now · /upgrade idea текст · /upgrade every 12")
+    lines.append("\n/upgrade on|off · /upgrade now · /upgrade idea текст · /upgrade every 12 · "
+                 "/upgrade agent auto|claude|agy|gpt|free")
     return "\n".join(lines)
 
 
@@ -346,6 +377,7 @@ class UpgradeControl:
         self.src = Path(src_root or Path(__file__).resolve().parents[1])
         self.update_dir = su.update_dir(settings.data_dir)
         self.claude = claude  # ClaudeCodeReserve: upgrade work may use the owner's Claude Code
+        self.agents: list = []  # set by build_services: the coding CLIs, for choosing who writes the upgrade
 
     def handlers(self):
         return {"upgrade": self.handle}
@@ -374,9 +406,11 @@ class UpgradeControl:
         tid = task["id"]
         cid = self.tasks.create(request, kind="code", goal=f"Самоулучшение #{tid}: {title[:100]}",
                                 priority=task.get("priority", 3), parent_id=tid)
+        who, skip = successor(self.agents, agent_choice(self.db))
         self.tasks.checkpoint(cid, {"project": f"upgrade-{tid}", "quiet": True, "max_steps": 40,
-                                    "prefer_agent": "claude-code"})
-        if self.claude is not None:
+                                    "prefer_agent": who, "skip_agents": skip})
+        self.tasks.note(tid, "handoff", f"код пишет: {AGENT_LABELS.get(who, who)}")
+        if self.claude is not None and who == "claude-code":
             self.claude.approve(cid)  # the owner's Claude Code is worth spending on making Bruce better
         return cid
 
