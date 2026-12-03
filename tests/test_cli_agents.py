@@ -116,3 +116,32 @@ async def test_antigravity_uses_its_own_persistent_home(make_services, tmp_path)
     root.mkdir()
     res = await AntigravityAgent(s.db, agy, True, str(home)).run("x", root, 1)
     assert res.ok and res.text == str(home) and home.is_dir()
+
+
+async def test_agy_brain_takes_heavy_calls_only_and_backs_off(make_services, tmp_path):
+    from app.cli_agents import AgyBrain, AntigravityAgent
+    s, llm = make_services([spec("p", "p")], FakeLLM(responder=lambda m: "от бесплатной"))
+    agy = fake_cli(tmp_path, "agy", """
+if [ -f "%s" ]; then echo '{"status":"error","response":"Quota exhausted"}'; exit 1; fi
+echo '{"status":"success","response":"думал antigravity"}'
+""" % (tmp_path / "LIMIT"))
+    brain = AgyBrain(s.db, AntigravityAgent(s.db, agy, True), tmp_path / "brain", daily=2)
+    s.manager.heavy_brain = brain
+    tid = s.tasks.create("x", kind="deep")
+    task = s.tasks.get(tid)
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    assert await s.manager._ask(task, msgs, heavy=True, competency="reasoning", sensitive=False) == ("думал antigravity", "antigravity")
+    assert (await s.manager._ask(task, msgs, competency="reasoning", sensitive=False))[0] == "от бесплатной"  # everyday calls stay on free models
+    assert (await s.manager._ask(task, msgs, heavy=True, competency="reasoning", sensitive=True))[0] == "от бесплатной"
+    assert brain.used_today() == 1
+
+    (tmp_path / "LIMIT").write_text("")
+    assert (await s.manager._ask(task, msgs, heavy=True, competency="reasoning", sensitive=False))[0] == "от бесплатной"
+    (tmp_path / "LIMIT").unlink()
+    assert not brain.active() and "отдыхает" in brain.status()  # 30 minutes of rest after a limit
+    brain.set_wanted(True)  # /brain agy on resets the rest
+    assert brain.used_today() == 2 and not brain.active()  # daily=2: the failed call counts too
+    brain.daily = 3
+    assert brain.active()
+    await brain.ask(msgs, tid)
+    assert brain.used_today() == 3 and not brain.active() and "исчерпан" in brain.status()

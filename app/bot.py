@@ -45,7 +45,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 
 <b>Система</b>: /status /health /stop /resume /emergency_stop
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID
-<b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует)
+<b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
 <b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
@@ -620,7 +620,13 @@ def build_router(s: Services) -> Router:
     @r.message(Command("brain"))
     async def brain(m: Message, command: CommandObject):
         b = s.manager.brain
+        heavy = s.manager.heavy_brain
         arg = (command.args or "").strip().lower()
+        if arg.startswith("agy") or arg.startswith("antigravity"):
+            heavy.set_wanted(not arg.endswith(("off", "выкл")))
+            s.db.audit(f"tg:{m.from_user.id}", f"brain:{arg}", Permission.ADMIN, None, "ok")
+            await m.answer(f"Тяжёлые задачи: {heavy.status()}", parse_mode=None)
+            return
         if arg in ("gpt", "chatgpt", "on"):
             b.set_wanted(True)
             if not s.codex.is_on() and s.codex.available():
@@ -629,7 +635,7 @@ def build_router(s: Services) -> Router:
         elif arg in ("free", "off", "бесплатные"):
             b.set_wanted(False)
         elif arg:
-            await m.answer("Использование: /brain gpt · /brain free")
+            await m.answer("Использование: /brain gpt · /brain free · /brain agy on|off")
             return
         if arg:
             s.db.audit(f"tg:{m.from_user.id}", f"brain:{arg}", Permission.ADMIN, None, "ok")
@@ -638,7 +644,8 @@ def build_router(s: Services) -> Router:
             hint = ("\n\nЧтобы ChatGPT заработал, на сервере один раз: в .env INSTALL_CODEX=1 и "
                     "CODEX_ENABLED=true, затем\ndocker compose build studio && docker compose up -d\n"
                     "docker compose exec studio codex login --device-auth")
-        await m.answer(f"Мозг Wayne: {b.status()}{hint}", parse_mode=None)
+        await m.answer(f"Мозг Wayne: {b.status()}\nТяжёлые задачи (дизайн игр, код Unity, планы): "
+                       f"{heavy.status()}{hint}\n\n/brain agy on|off — Antigravity для тяжёлых задач", parse_mode=None)
 
     @r.message(Command("answer"))
     async def answer_cmd(m: Message, command: CommandObject):

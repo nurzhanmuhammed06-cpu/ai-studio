@@ -17,7 +17,7 @@ from .video import VideoBuilder
 from .web_agent import WebAgent
 from .studio import DeepProject
 from .coder import CodeAgent, Sandbox
-from .cli_agents import AntigravityAgent, ClaudeCodeAgent, CodexAgent, GPTBrain
+from .cli_agents import AgyBrain, AntigravityAgent, ClaudeCodeAgent, CodexAgent, GPTBrain
 from .resources import ResourceManager
 from .router import ModelRouter, load_registry
 from .security import SecurityManager
@@ -68,6 +68,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     antigravity = AntigravityAgent(db, settings.antigravity_cli_path, settings.antigravity_enabled,
                                    settings.antigravity_home)
     manager.brain = GPTBrain(db, codex, settings.data_dir / "brain")
+    manager.heavy_brain = AgyBrain(db, antigravity, settings.data_dir / "agy-brain")
     claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,

@@ -44,7 +44,14 @@
   `idle_vm_check` выключает ВМ после 20 мин простоя), `worker/agent.py` (рабочий только на stdlib:
   shell/unity/blender/photoshop/gimp, Unity batchmode `-executeMethod WayneBuild.BuildWindows`, скриншот
   через `-wayne-shot`), `worker/install.ps1` (Tailscale + портативный Python + автозапуск), `docs/09-worker.md`.
-- Тесты: `.venv/bin/python -m pytest -q` (108 проходят). Перед коммитом — все тесты зелёные.
+- **Antigravity как «тяжёлый мозг»** (`AgyBrain` в `app/cli_agents.py`): вызовы `manager._ask(..., heavy=True)`
+  (план задачи, дизайн-док /deep, код Unity-игр и исправления, скрипты Blender/GIMP) сначала идут в Antigravity,
+  не больше 40 в сутки (остальное — для кода в /deep и /code); при лимите — 30 мин отдыха и бесплатные модели.
+  Обычные вызовы (чат, роутинг, судьи) — на быстрых бесплатных. `/brain agy on|off`.
+- **Картинки без GIMP** (`RemoteRunner._draw`): если GIMP не справился за 3 попытки или Windows-машины нет,
+  модель рисует картинку SVG/CSS-страницей, Chromium на сервере снимает PNG (с прозрачным фоном для спрайтов).
+  В подсказке GIMP — шпаргалка по API GIMP 3 (модели его плохо знают; падали на Gegl.Buffer.get_format).
+- Тесты: `.venv/bin/python -m pytest -q` (116 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
 - **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
@@ -54,7 +61,9 @@
 - **Старый Oracle** (E2.1.Micro, 1 ГБ, ubuntu@wayne, 92.6.134.216): бот там остановлен; крутится `a1hunter`
   (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (4 OCPU/24 ГБ) и пишет в
   Telegram. Когда найдёт — перенести Wayne туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
-- **Azure Windows-ВМ** (университетский тенант, без GPU) — для Unity/Blender/GIMP. Рабочий ещё НЕ установлен.
+- **Azure Windows-ВМ** (университетский тенант, без GPU, x64) — для Unity/Blender/GIMP. Рабочий установлен
+  (`C:\wayne-worker`, задача WayneWorker, Tailscale к AWS 100.87.101.81:8787), умеет blender, gimp, shell, unity.
+  Идут живые проверки /win, /image, /blender, /unity.
 - Ключи моделей в .env на AWS: Gemini, Groq, Cerebras, GitHub Models. Antigravity (Google One) — вход выполнен.
 - Ресурсы владельца: Google One, бесплатный ChatGPT (без Codex), GitHub Student Pack (появится 04–05.12),
   Google Colab, Kaggle, Hugging Face, Google Cloud (без карты нельзя), AWS Free plan.
@@ -70,8 +79,8 @@
    отправляет скриншот плейтеста модели vision, без неё — судит по коду и цифрам). Если в Unity установлен модуль
    WebGL Build Support, рабочий собирает и веб-копию (`WayneBuild.BuildWebGL`), ядро играет её в Chromium через
    локальный HTTP (`playtest(serve=True)`): ошибки, FPS, скриншот — не нужен открытый рабочий стол на ВМ.
-2. Помочь владельцу установить рабочего на Azure-ВМ по `docs/09-worker.md` (Tailscale на AWS и ВМ,
-   WORKER_TOKEN в .env, `install.ps1`, Unity Hub + Unity 6, Blender, GIMP), проверить `/workers`.
+2. ✅ Рабочий на Azure-ВМ установлен. Дальше — живые проверки /win, /image, /blender, /unity и исправление
+   найденного (после изменений ядра: `cd ~/ai-studio && git pull && sudo docker compose up -d --build studio`).
 3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.
 4. Kaggle/Colab-воркер для GPU: субтитры (Whisper), апскейл, генерация картинок/звуков/музыки.
 5. Computer use на ВМ (скриншот → модель с vision → pyautogui) для программ без CLI.

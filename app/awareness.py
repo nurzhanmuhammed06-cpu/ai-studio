@@ -61,6 +61,9 @@ def system_state(s, *, exclude_task: int | None = None, now: float | None = None
     brain = getattr(s.manager, "brain", None)
     if brain is not None:
         lines.append(f"Мозг Wayne (кто сейчас отвечает и планирует): {brain.status()}")
+    heavy = getattr(s.manager, "heavy_brain", None)
+    if heavy is not None:
+        lines.append(f"Тяжёлые задачи (дизайн игр, код Unity, планы): {heavy.status()}")
     agents = []
     for name, a in (("Antigravity (Google One)", getattr(s, "antigravity", None)), ("ChatGPT/Codex", s.codex),
                     ("Claude Code", s.claude_agent)):

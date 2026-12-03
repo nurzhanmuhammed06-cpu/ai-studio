@@ -165,7 +165,7 @@ class DeepProject:
         if not design:
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": DESIGN_PROMPT},
                                                          {"role": "user", "content": task["request"]}],
-                                          competency="reasoning", sensitive=False, max_tokens=3000)
+                                          competency="reasoning", sensitive=False, max_tokens=3000, heavy=True)
             try:
                 design = parse_design(raw)
             except (ValueError, json.JSONDecodeError) as e:

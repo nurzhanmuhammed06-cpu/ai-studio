@@ -245,6 +245,90 @@ class GPTBrain:
         return text
 
 
+AGY_BRAIN_DAILY = 40  # heavy thinking calls per 24 h; the rest of the Google One quota stays for coding
+
+
+class AgyBrain:
+    """Antigravity (Google One) for Wayne's heaviest thinking: game design documents, the code of Unity games
+    and its fixes, Blender/GIMP scripts, plans of big tasks (calls marked heavy=True).
+
+    Everyday calls (chat, routing, judges) stay on the fast free models so they do not eat the plan's quota,
+    and at most AGY_BRAIN_DAILY heavy calls a day go here, leaving the rest for coding in /deep and /code.
+    On a limit or an error Wayne falls back to the free models and leaves Antigravity alone for 30 minutes.
+    /brain agy on|off (default on whenever Antigravity is installed and /agy is on).
+    """
+    USAGE_NAME = "antigravity-brain"
+
+    def __init__(self, db, agy: "AntigravityAgent", workdir: Path, daily: int = AGY_BRAIN_DAILY):
+        self.db, self.agy, self.workdir, self.daily = db, agy, Path(workdir), daily
+
+    def wanted(self) -> bool:
+        return bool(self.db.get_setting("agy_brain", True))
+
+    def set_wanted(self, on: bool) -> None:
+        self.db.set_setting("agy_brain", bool(on))
+        if on:
+            self.db.set_setting("agy_brain_cooldown_until", 0)
+
+    def used_today(self, now: float | None = None) -> int:
+        row = self.db.one("SELECT COUNT(*) AS n FROM usage WHERE provider=? AND at>?",
+                          (self.USAGE_NAME, (now or time.time()) - 86400))
+        return int(row["n"]) if row else 0
+
+    def active(self) -> bool:
+        return (self.wanted() and self.agy.is_on()
+                and time.time() >= float(self.db.get_setting("agy_brain_cooldown_until", 0) or 0)
+                and self.used_today() < self.daily)
+
+    def status(self) -> str:
+        if not self.agy.available():
+            return "Antigravity не установлен"
+        if not self.wanted():
+            return "Antigravity для тяжёлых задач выключен (/brain agy on)"
+        if not self.agy.is_on():
+            return "Antigravity выключен (/agy on)"
+        if time.time() < float(self.db.get_setting("agy_brain_cooldown_until", 0) or 0):
+            return "Antigravity отдыхает после лимита"
+        used = self.used_today()
+        if used >= self.daily:
+            return f"Antigravity: дневной запас для мышления исчерпан ({used}/{self.daily}), код он пишет дальше"
+        return f"Antigravity думает над тяжёлыми задачами (сегодня {used}/{self.daily})"
+
+    def _log(self, task_id: int, started: float, ok: bool, err: str | None) -> None:
+        self.db.execute(
+            "INSERT INTO usage(provider, model, task_id, latency_ms, ok, error, at) VALUES(?,?,?,?,?,?,?)",
+            (self.USAGE_NAME, "cli", task_id, int((time.time() - started) * 1000), 1 if ok else 0, err, time.time()))
+
+    async def ask(self, messages: list[dict], task_id: int, timeout_s: int = 600) -> str | None:
+        """Antigravity's answer, or None (not active, limit, error) so the caller uses the free models."""
+        if not self.active():
+            return None
+        scratch = self.workdir / f"t{task_id}-{time.time_ns()}"  # empty: nothing for it to edit
+        scratch.mkdir(parents=True, exist_ok=True)
+        started = time.time()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *self.agy.command(GPTBrain.render(messages), scratch), cwd=str(scratch), env=self.agy.env(),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            except TimeoutError:
+                proc.kill()
+                self._log(task_id, started, False, "timeout")
+                return None
+        except OSError as e:
+            self._log(task_id, started, False, str(e)[:300])
+            return None
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        text = self.agy.parse(out.decode(errors="replace")).strip() if proc.returncode == 0 else ""
+        ok = bool(text)
+        self._log(task_id, started, ok, None if ok else err.decode(errors="replace")[-300:])
+        if not ok and any(h in (out + err).decode(errors="replace").lower() for h in LIMIT_HINTS):
+            self.db.set_setting("agy_brain_cooldown_until", time.time() + BRAIN_COOLDOWN_S)
+        return text or None
+
+
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
                    skip: set[str] = frozenset()) -> tuple[AgentResult | None, list[str]]:
     """Try allowed agents in order; return (first success or None, names tried)."""

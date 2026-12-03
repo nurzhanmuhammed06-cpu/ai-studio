@@ -503,3 +503,72 @@ async def test_unity_webgl_copy_is_playtested_in_the_browser(make_services, monk
     assert "FPS" in cp["webgl_playtest"] and "Canvas: есть" in cp["webgl_playtest"], cp["webgl_playtest"]
     assert "LEVEL-1" in cp["webgl_playtest"] or "Ошибки JS: 0" in cp["webgl_playtest"]
     assert Path(cp["screenshot"]).exists() and cp["build_review"]["score"] == 9
+
+
+DRAWING = ('<html><body style="margin:0"><svg width="400" height="300"><rect width="400" height="300" '
+           'fill="#123456"/><circle cx="200" cy="150" r="80" fill="#ffcc00"/></svg></body></html>')
+
+
+@pytest.mark.skipif(not __import__("tests.test_studio", fromlist=["CHROME"]).CHROME, reason="needs Chromium")
+async def test_gimp_failure_falls_back_to_drawing_on_the_server(make_services, monkeypatch, tmp_path):
+    from tests.test_studio import CHROME
+    monkeypatch.setenv("CHROMIUM_PATH", CHROME)
+    asked = []
+
+    def responder(messages):
+        system = messages[0]["content"]
+        asked.append(system[:40])
+        if "иллюстратор" in system:
+            return json.dumps({"title": "Солнце", "about": "солнце в ночи", "width": 400, "height": 300,
+                               "html": DRAWING})
+        return json.dumps({"title": "Солнце", "about": "a", "script": "import os  # gimp 3 script here"})
+
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing"))],
+                         FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.1
+    hub = s.workers
+    hub.heartbeat("azure-win", ["shell", "gimp"])
+    tid = s.tasks.create("нарисуй солнце", kind="image", chat_id=OWNER)
+    s.executor.start()
+    try:
+        await s.executor.run_until_idle(10)
+        approvals.decide(s.tasks, tid, "script", True)
+        s.executor.wake()
+        for _ in range(3):  # GIMP fails every round (as with a model that does not know the GIMP 3 API)
+            for _ in range(200):
+                j = hub.lease("azure-win", ["gimp"])
+                if j:
+                    break
+                await asyncio.sleep(0.05)
+            assert j, "no GIMP job"
+            hub.complete(j["id"], "azure-win", False, {"errors": ["AttributeError: 'Buffer' has no get_format"]})
+            s.executor.wake()
+        await s.executor.run_until_idle(30)
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "запасным способом" in t["result"] and "get_format" in t["result"]
+    shot = Path(t["checkpoint"]["screenshot"])
+    assert shot.exists() and shot.read_bytes()[:4] == b"\x89PNG"
+    with zipfile.ZipFile(t["checkpoint"]["zip"]) as zf:
+        assert {"image.png", "image.html"} <= set(zf.namelist())
+
+
+@pytest.mark.skipif(not __import__("tests.test_studio", fromlist=["CHROME"]).CHROME, reason="needs Chromium")
+async def test_image_without_any_windows_machine_is_drawn_right_away(make_services, monkeypatch):
+    from tests.test_studio import CHROME
+    monkeypatch.setenv("CHROMIUM_PATH", CHROME)
+    s, _ = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing"))],
+                         FakeLLM(responder=lambda m: json.dumps({"title": "Логотип", "about": "a", "html": DRAWING,
+                                                                 "transparent": True, "width": 99999})))
+    s.remote.vm = None
+    tid = s.tasks.create("нарисуй логотип", kind="image", chat_id=OWNER)
+    s.executor.start()
+    try:
+        await s.executor.run_until_idle(20)
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "2048×720" in t["result"] and not s.workers.active()

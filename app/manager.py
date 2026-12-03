@@ -128,6 +128,7 @@ class AIManager:
         self.state = None
         # set by build_services: GPTBrain (ChatGPT through the owner's plan) for the thinking calls
         self.brain = None
+        self.heavy_brain = None  # AgyBrain: Antigravity for heavy=True calls
 
     @property
     def handlers(self):
@@ -146,12 +147,20 @@ class AIManager:
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
                    sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
                    timeout_s: float | None = None, allow_claude: bool = True,
-                   strong: bool = False) -> tuple[str, str]:
+                   strong: bool = False, heavy: bool = False) -> tuple[str, str]:
         """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
         switching to another model or retrying after a restart needs no conversation replay.
 
         strong=True marks a "thinking" call (understanding, chat answer, plan, summary, review): it goes to
         the brain (ChatGPT) first when that is on, and to the free models if ChatGPT is off or fails."""
+        # heavy=True: the hardest thinking (designs, game code, plans) goes to Antigravity first
+        if heavy and not sensitive and self.heavy_brain is not None and self.heavy_brain.active():
+            text = await self.heavy_brain.ask(messages, task["id"])
+            if text:
+                return text, "antigravity"
+            if self.tasks:
+                self.tasks.note(task["id"], "handoff", "antigravity → другие модели")
+        strong = strong or heavy
         # personal topics (money, health…) stay off services that may train on chats, as for the router
         if strong and not sensitive and self.brain is not None and self.brain.active():
             text = await self.brain.ask(messages, task["id"])
@@ -223,7 +232,7 @@ class AIManager:
         raw, _ = await self._ask(task, [{"role": "system", "content": PLANNER_PROMPT},
                                         {"role": "user", "content": text}],
                                  competency="reasoning", sensitive=sensitive, max_tokens=1200,
-                                 min_quality=PLAN_MIN_QUALITY, strong=True)
+                                 min_quality=PLAN_MIN_QUALITY, strong=True, heavy=True)
         try:
             steps = parse_plan(raw)
         except (ValueError, json.JSONDecodeError) as e:

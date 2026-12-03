@@ -100,15 +100,44 @@ SCRIPT_PROMPTS = {
         "app.displayDialogs = DialogModes.NO. "
         'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","script":"полный код"}'),
     "gimp": (
-        "Ты дизайнер и автор скриптов GIMP 3. Напиши Python-скрипт для GIMP 3 (from gi.repository import "
-        "Gimp, Gegl, Gio), он выполняется через python-fu-eval в пакетном режиме без экрана. Создай "
-        "изображение по запросу (Gimp.Image.new, слои, заливки, текст, фильтры) и сохрани PNG в папку "
-        "os.environ['OUT_DIR'] через Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, image, Gio.File.new_for_path(путь), None). "
+        "Ты дизайнер и автор скриптов GIMP 3. Напиши Python-скрипт для GIMP 3 (import os; from gi.repository "
+        "import Gimp, Gegl, Gio), он выполняется через python-fu-eval в пакетном режиме без экрана. Создай "
+        "изображение по запросу и сохрани PNG в папку os.environ['OUT_DIR'].\n"
+        "API GIMP 3 сильно изменился по сравнению с GIMP 2, модели его плохо знают. Используй ТОЛЬКО эти вызовы:\n"
+        "- image = Gimp.Image.new(w, h, Gimp.ImageBaseType.RGB)\n"
+        "- layer = Gimp.Layer.new(image, 'имя', w, h, Gimp.ImageType.RGBA_IMAGE, 100.0, Gimp.LayerMode.NORMAL); "
+        "image.insert_layer(layer, None, 0)  (новый слой прозрачный, вставляй сверху: позиция 0)\n"
+        "- цвет: Gimp.context_set_foreground(Gegl.Color.new('#ff8800'))\n"
+        "- заливка всего слоя или выделения: layer.edit_fill(Gimp.FillType.FOREGROUND)\n"
+        "- фигуры: image.select_rectangle(Gimp.ChannelOps.REPLACE, x, y, w, h), image.select_ellipse("
+        "Gimp.ChannelOps.REPLACE, x, y, w, h) (ChannelOps.ADD — добавить к выделению), затем edit_fill; "
+        "Gimp.Selection.none(image) — снять выделение\n"
+        "- текст: Gimp.TextLayer.new(image, 'текст', Gimp.Font.get_by_name('Sans-serif'), 48.0, Gimp.Unit.pixel()) "
+        "→ image.insert_layer(tl, None, 0); tl.set_offsets(x, y); tl.set_color(Gegl.Color.new('#ffffff'))\n"
+        "- непрозрачность слоя: layer.set_opacity(60.0)\n"
+        "- в конце: flat = image.merge_visible_layers(Gimp.MergeType.CLIP_TO_IMAGE); "
+        "Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, image, Gio.File.new_for_path(os.path.join(os.environ['OUT_DIR'], "
+        "'image.png')), None)\n"
+        "ЗАПРЕЩЕНО: Gegl.Buffer и любые операции с пикселями напрямую (get_buffer, get_format, set_pixel), pdb "
+        "из GIMP 2 (pdb.gimp_*, gimpfu), Gimp.RGB, вызовы фильтров. Красоту делай композицией: фон, крупные "
+        "фигуры, градиент из нескольких полос с разной непрозрачностью, тени (тёмная копия фигуры со сдвигом "
+        "и opacity 40), аккуратный текст. Всё необязательное (текст, украшения) оберни в try/except, чтобы "
+        "картинка сохранилась в любом случае.\n"
         'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","script":"полный код"}'),
 }
 SCRIPT_FIX = ("Скрипт не сработал. Исправь все ошибки, сохрани задумку и пути сохранения. "
               'Ответь ТОЛЬКО JSON: {"script":"полный исправленный код"}')
 APP_RU = {"blender": "Blender", "photoshop": "Photoshop", "gimp": "GIMP"}
+DRAW_PROMPT = (
+    "Ты иллюстратор и веб-дизайнер. Нарисуй изображение по запросу как ОДНУ самодостаточную HTML-страницу: "
+    "inline SVG и CSS (градиенты, тени, фильтры SVG, path-кривые, паттерны), без внешних файлов, картинок, "
+    "шрифтов из интернета и JavaScript-анимаций — страница снимается браузером в PNG один раз. Рисунок "
+    "должен занимать ровно весь кадр width×height (body margin 0, overflow hidden). Делай красиво и "
+    "профессионально: продуманная композиция, гармоничная палитра, глубина (свет, тени, слои), аккуратная "
+    "типографика, если нужен текст. Для спрайтов, иконок и предметов для игр — прозрачный фон "
+    "(transparent: true) и объект по центру с отступами.\n"
+    'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","width":1280,"height":720,'
+    '"transparent":false,"html":"полная страница"}')
 
 
 def parse_script(raw: str) -> dict[str, str]:
@@ -120,6 +149,25 @@ def parse_script(raw: str) -> dict[str, str]:
     if not isinstance(script, str) or len(script.strip()) < 20:
         raise ValueError("в ответе нет скрипта")
     return {"title": str(d.get("title") or "")[:120], "about": str(d.get("about") or "")[:600], "script": script}
+
+
+def parse_drawing(raw: str) -> dict[str, Any]:
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        raise ValueError("ответ модели не в JSON")
+    d = json.loads(m.group(0))
+    html = d.get("html")
+    if not isinstance(html, str) or "<" not in html:
+        raise ValueError("в ответе нет HTML")
+
+    def size(v: Any, default: int) -> int:
+        try:
+            return max(64, min(2048, int(v)))
+        except (TypeError, ValueError):
+            return default
+    return {"title": str(d.get("title") or "")[:120], "about": str(d.get("about") or "")[:600], "html": html,
+            "width": size(d.get("width"), 1280), "height": size(d.get("height"), 720),
+            "transparent": bool(d.get("transparent"))}
 
 
 def parse_unity_files(raw: str) -> dict[str, Any]:
@@ -234,11 +282,24 @@ class RemoteRunner:
                 known = self._known_caps()
                 app = "photoshop" if "photoshop" in known else "gimp"
             cp = self.tasks.update_checkpoint(tid, app=app)
+        if task["kind"] == "image":
+            if cp.get("drawing") or (not self.hub.online(app) and self.vm is None):
+                return await self._draw(task, cp.get("draw_why") or "Windows-машина с GIMP не подключена")
+            try:
+                return await self._run_script(task, app, cp)
+            except PermanentError as e:
+                if "отменено" in str(e):
+                    raise
+                return await self._draw(task, str(e))
+        return await self._run_script(task, app, cp)
+
+    async def _run_script(self, task: dict[str, Any], app: str, cp: dict[str, Any]) -> str:
+        tid = task["id"]
         art = cp.get("art")
         if not art:
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]},
                                                          {"role": "user", "content": task["request"]}],
-                                          competency="coding", sensitive=False, max_tokens=8000)
+                                          competency="coding", sensitive=False, max_tokens=8000, heavy=True)
             try:
                 art = parse_script(raw)
             except (ValueError, json.JSONDecodeError) as e:
@@ -267,12 +328,43 @@ class RemoteRunner:
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]
                                                           + "\n\n" + SCRIPT_FIX},
                                                          {"role": "user", "content": user}],
-                                          competency="coding", sensitive=False, max_tokens=8000)
+                                          competency="coding", sensitive=False, max_tokens=8000, heavy=True)
             try:
                 art = {**art, "script": parse_script(raw)["script"]}
             except (ValueError, json.JSONDecodeError) as e:
                 raise RuntimeError(f"исправление не по формату: {e}") from e
             cp = self.tasks.update_checkpoint(tid, art=art, round=rnd + 1)
+
+    async def _draw(self, task: dict[str, Any], why: str) -> str:
+        """The fallback for pictures: GIMP failed or no Windows machine. The model draws the picture as an
+        SVG/CSS page and the server's headless Chromium renders it to a PNG."""
+        from .projects import make_zip
+        from .screenshot import render_html
+        tid = task["id"]
+        cp = self.tasks.update_checkpoint(tid, drawing=True, draw_why=why[:600])
+        d = cp.get("drawing_art")
+        if not d:
+            self.tasks.note(tid, "fallback", f"рисую без GIMP: {why[:200]}")
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": DRAW_PROMPT},
+                                                         {"role": "user", "content": task["request"]}],
+                                          competency="coding", sensitive=False, max_tokens=12000, heavy=True)
+            try:
+                d = parse_drawing(raw)
+            except (ValueError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"рисунок не по формату: {e}") from e
+            self.tasks.update_checkpoint(tid, drawing_art=d)
+        out = self.base / f"{tid}-image"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "image.html").write_text(d["html"], encoding="utf-8")
+        png = await render_html(d["html"], out / "image.png", width=d["width"], height=d["height"],
+                                transparent=d["transparent"])
+        if png is None:
+            raise PermanentError(f"{why}\n\nЗапасной способ (рисунок в браузере на сервере) тоже не сработал.")
+        z = make_zip(out, self.base / f"{tid}-image.zip")
+        self.tasks.update_checkpoint(tid, zip=str(z), screenshot=str(png))
+        return (f"🎨 {d['title'] or 'Картинка'} готово.\n{d['about']}\n\nФайлы: image.png, image.html "
+                f"({d['width']}×{d['height']})\nℹ️ Нарисовал запасным способом (SVG в браузере), потому что: "
+                f"{' '.join(why.split())[:300]}")
 
     def _finish_script(self, task: dict[str, Any], app: str, art: dict[str, str], job: dict[str, Any]) -> str:
         tid = task["id"]
@@ -298,7 +390,7 @@ class RemoteRunner:
         if not game:
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": UNITY_PROMPT},
                                                          {"role": "user", "content": task["request"]}],
-                                          competency="coding", sensitive=False, max_tokens=12000)
+                                          competency="coding", sensitive=False, max_tokens=12000, heavy=True)
             try:
                 game = parse_unity_files(raw)
             except (ValueError, json.JSONDecodeError) as e:
@@ -535,7 +627,7 @@ class RemoteRunner:
                 + f"\n\nТекущий код:\n{code[:60_000]}")
         raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": FIX_PROMPT},
                                                      {"role": "user", "content": user}],
-                                      competency="coding", sensitive=False, max_tokens=12000)
+                                      competency="coding", sensitive=False, max_tokens=12000, heavy=True)
         try:
             fixed = parse_unity_files(raw)
         except (ValueError, json.JSONDecodeError) as e:

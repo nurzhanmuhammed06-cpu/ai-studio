@@ -49,7 +49,8 @@ irm https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fer
 ## Как пользоваться
 - «сделай игру в юнити …» или `/unity …` — код игры → «Да» → сборка → архив с .exe и скриншот;
 - «сделай в блендере …» или `/blender …` — рендер PNG, модель .glb, файл .blend;
-- «нарисуй в фотошопе …» или `/image …` — PNG (и PSD в Photoshop);
+- «нарисуй в фотошопе …» или `/image …` — PNG (и PSD в Photoshop); если GIMP не справился или Windows-машины
+  нет, Wayne нарисует картинку запасным способом прямо на сервере (SVG в браузере);
 - `/win команда` — PowerShell на машине; `/workers` — рабочие и задания.
 
 ## Ограничения

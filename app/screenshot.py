@@ -52,8 +52,11 @@ async def screenshot_page(index: Path, out: Path, *, wait_ms: int = 2000, width:
     return Shot(out, list(dict.fromkeys(errors))[:10])
 
 
-async def render_html(html: str, out: Path, *, width: int = 1280, height: int = 720) -> Path | None:
-    """Render an HTML string to a PNG (used for video slides and thumbnails)."""
+async def render_html(html: str, out: Path, *, width: int = 1280, height: int = 720,
+                      transparent: bool = False) -> Path | None:
+    """Render an HTML string to a PNG (video slides, thumbnails, images drawn without GIMP).
+
+    transparent=True keeps the page background see-through (sprites and icons for games)."""
     try:
         from playwright.async_api import async_playwright
     except ImportError:
@@ -66,7 +69,8 @@ async def render_html(html: str, out: Path, *, width: int = 1280, height: int = 
                 page = await browser.new_page(viewport={"width": width, "height": height})
                 await page.set_content(html, wait_until="load", timeout=20_000)
                 out.parent.mkdir(parents=True, exist_ok=True)
-                await page.screenshot(path=str(out))
+                await page.wait_for_timeout(300)  # web fonts and CSS transitions settle
+                await page.screenshot(path=str(out), omit_background=transparent)
             finally:
                 await browser.close()
     except Exception as e:  # noqa: BLE001

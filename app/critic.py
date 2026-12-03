@@ -35,6 +35,7 @@ async def ask_strong(manager, task, messages, **kw) -> str:
         text, _ = await manager._ask(task, messages, min_quality=max(STRONG_QUALITY, floor), **kw)
     except (Deferred, PermanentError):
         kw["strong"] = False  # ChatGPT was already tried above
+        kw["heavy"] = False   # and Antigravity too
         text, _ = await manager._ask(task, messages, min_quality=floor, **kw)
     return text
 
