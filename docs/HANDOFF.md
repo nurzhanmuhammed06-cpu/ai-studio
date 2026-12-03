@@ -1,0 +1,79 @@
+# Передача проекта Wayne другому ИИ-ассистенту (03.12.2026)
+
+Ты продолжаешь разработку **Wayne** — автономной ИИ-студии, которой владелец управляет из Telegram.
+Репозиторий: `github.com/nurzhanmuhammed06-cpu/ai-studio`, рабочая ветка **`claude/fervent-cerf-3az1e7`**
+(пушить только в неё, PR не создавать без просьбы). Владелец — студент, говорит по-русски и плохо понимает
+английский: **все ответы ему — только по-русски**, команды давать готовыми к вставке, по одной в блоке.
+Он не программист: объясняй просто, по шагам, проси скриншоты при ошибках.
+
+## Цель владельца
+Полностью автономная, самоулучшающаяся система для очень сложных задач (на дни и недели): делать игры
+(HTML5, Unity), 3D (Blender), графику (Photoshop/GIMP), ролики, сайты, программы; управлять виртуальными
+машинами, в т.ч. мышью и клавиатурой (computer use) для программ без командной строки. Главное — **бесплатно**:
+бесплатные тарифы, пробные периоды, студенческие предложения.
+
+## Жёсткие правила
+- Секреты (ключи, токены, .env) не коммитить, не показывать, не сохранять в память. Ключи живут в `.env` на сервере.
+- Не обходить и не решать капчи автоматически (только передача владельцу: он вводит текст с картинки).
+- Не крутить много аккаунтов одного сервиса ради обхода лимитов (нарушает правила провайдеров).
+- Необратимые действия (оплата, удаление, отправка от имени владельца) — только после его «Да» (кнопки в Telegram).
+- Не включать платные тарифы без явной просьбы.
+
+## Архитектура (Python 3.13, asyncio, модульный монолит)
+- `app/main.py` — запуск, фоновые циклы (бэкап, здоровье, режимы, автовыключение ВМ), Worker API.
+- `app/bot.py` — Telegram (aiogram 3): команды, кнопки «Да/Нет», уведомления (`notify_owner`).
+- `app/tasks.py` (TaskEngine, SQLite WAL) + `app/executor.py` — персистентная очередь, пул исполнителей,
+  исключения `Deferred` (перепроверить позже), `Suspend` (ждать подзадачи), `NeedsApproval`, `PermanentError`.
+- `app/router/` — Model Router по бесплатным OpenAI-совместимым API (Gemini, Groq, Cerebras, GitHub Models,
+  OpenRouter, Mistral) с переключением при сбое, лимитами RPM/RPD; список моделей `data/models.yaml`.
+- `app/manager.py` — чат, планы, синтез; `_ask(strong=True)` идёт к сильнейшим моделям (качество ≥8) или к
+  «мозгу» GPTBrain (Codex CLI, если есть подписка). `app/critic.py` — самопроверка ответов.
+- `app/awareness.py` — снимок состояния системы в системный промпт (бот понимает «что сейчас происходит»).
+- `app/intent.py` — распознавание запросов без команд → вид задачи (deep, unity, blender, image, project, code, web, video…).
+- `app/dispatch.py` — создание задач и ответ «принято».
+- `app/studio.py` — «игра как студия» (/deep): дизайн-док → этапы → агент-программист → плейтест в Chromium
+  (`app/playtest.py`: FPS, ошибки JS, пустой/застывший canvas, скриншоты) → судья → доработки.
+- `app/coder.py` — агент-программист: внешние CLI-агенты (`app/cli_agents.py`: Antigravity `agy`, Codex,
+  Claude Code) по очереди, иначе свой цикл инструментов на бесплатных моделях в песочнице (`sandbox/`).
+- `app/web_agent.py` — браузер Playwright, капча передаётся владельцу; `app/video.py` — ролики через ffmpeg.
+- `app/azure_vm.py` — включение/выключение Azure Windows-ВМ через Azure Function relay (`azure/vm_relay`).
+- **R4 (сделано сегодня):** `app/workers.py` (WorkerHub: рабочие, задания, аренда с продлением, идемпотентные
+  ключи), `app/worker_api.py` (aiohttp, Bearer WORKER_TOKEN, порт 8787, через Tailscale), `app/remote.py`
+  (задачи `remote` = /win PowerShell, `unity`, `blender`, `image` = Photoshop если установлен, иначе GIMP;
+  ошибки сборки/скрипта уходят модели на исправление до 3 раз; автозапуск ВМ, если рабочий не в сети;
+  `idle_vm_check` выключает ВМ после 20 мин простоя), `worker/agent.py` (рабочий только на stdlib:
+  shell/unity/blender/photoshop/gimp, Unity batchmode `-executeMethod WayneBuild.BuildWindows`, скриншот
+  через `-wayne-shot`), `worker/install.ps1` (Tailscale + портативный Python + автозапуск), `docs/09-worker.md`.
+- Тесты: `.venv/bin/python -m pytest -q` (108 проходят). Перед коммитом — все тесты зелёные.
+
+## Инфраструктура сейчас
+- **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
+  ap-southeast-2 Сидней): EC2 c7i-flex.large, IP 52.62.207.124, пользователь ubuntu, Docker Compose
+  (`studio`, `sandbox`). SSH-ключ к нему лежит на старом сервере Oracle (`~/.ssh/aws_wayne`), владелец заходит
+  через Oracle: `ssh -i ~/.ssh/aws_wayne ubuntu@52.62.207.124`. Кредиты кончатся примерно через 1,5 месяца.
+- **Старый Oracle** (E2.1.Micro, 1 ГБ, ubuntu@wayne, 92.6.134.216): бот там остановлен; крутится `a1hunter`
+  (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (4 OCPU/24 ГБ) и пишет в
+  Telegram. Когда найдёт — перенести Wayne туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
+- **Azure Windows-ВМ** (университетский тенант, без GPU) — для Unity/Blender/GIMP. Рабочий ещё НЕ установлен.
+- Ключи моделей в .env на AWS: Gemini, Groq, Cerebras, GitHub Models. Antigravity (Google One) — вход выполнен.
+- Ресурсы владельца: Google One, бесплатный ChatGPT (без Codex), GitHub Student Pack (появится 04–05.12),
+  Google Colab, Kaggle, Hugging Face, Google Cloud (без карты нельзя), AWS Free plan.
+
+## Что делать дальше (по порядку)
+1. **Ресурсы для Unity-игр (владелец попросил сейчас).** В `app/remote.py` `handle_unity`: после кода игры
+   модель составляет список ассетов (модели/текстуры/иконки) → дочерние задачи `blender`/`image` (через
+   `Suspend`, как в studio.py) → проверка превью → файлы `.glb/.png` передаются рабочему вместе с кодом
+   (нужна передача двоичных файлов: например GET-эндпоинт `/worker/asset/{job}/{name}` в worker_api и
+   поле `assets` в payload; рабочий кладёт их в `Assets/Resources/`), код грузит их через `Resources.Load`
+   (glb в Unity без пакета не импортируется — экспортировать из Blender в **.fbx**). Если ассет не удался —
+   игра собирается на примитивах. Тесты по образцу `tests/test_workers.py`.
+2. Помочь владельцу установить рабочего на Azure-ВМ по `docs/09-worker.md` (Tailscale на AWS и ВМ,
+   WORKER_TOKEN в .env, `install.ps1`, Unity Hub + Unity 6, Blender, GIMP), проверить `/workers`.
+3. GitHub Student Pack → Copilot как ещё один агент в `cli_agents.py`.
+4. Kaggle/Colab-воркер для GPU: субтитры (Whisper), апскейл, генерация картинок/звуков/музыки.
+5. Computer use на ВМ (скриншот → модель с vision → pyautogui) для программ без CLI.
+6. Самоулучшение (свой веб-интерфейс, правка своего кода через PR и «Да» владельца) — владелец отложил.
+
+## Известные факты (проверено в декабре 2026)
+Gemini CLI для личных аккаунтов больше не бесплатен; Antigravity CLI `agy -p --output-format json` разрешён;
+DaVinci Resolve без GPU не работает, Colab/Kaggle для GUI не подходят; Photoshop платный (замена — GIMP 3).
