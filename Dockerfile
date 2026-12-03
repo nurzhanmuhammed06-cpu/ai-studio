@@ -7,11 +7,23 @@ RUN useradd --create-home --uid 10001 studio
 ARG INSTALL_CLAUDE=0
 ARG INSTALL_CODEX=0
 ARG INSTALL_COPILOT=0
-RUN if [ "$INSTALL_CLAUDE" = "1" ] || [ "$INSTALL_CODEX" = "1" ] || [ "$INSTALL_COPILOT" = "1" ]; then \
+RUN if [ "$INSTALL_CLAUDE" = "1" ] || [ "$INSTALL_CODEX" = "1" ]; then \
       apt-get update && apt-get install -y --no-install-recommends nodejs npm git ca-certificates && \
       if [ "$INSTALL_CLAUDE" = "1" ]; then npm install -g @anthropic-ai/claude-code; fi && \
       if [ "$INSTALL_CODEX" = "1" ]; then npm install -g @openai/codex; fi && \
-      if [ "$INSTALL_COPILOT" = "1" ]; then npm install -g @github/copilot; fi && \
+      rm -rf /var/lib/apt/lists/* /root/.npm; \
+    fi
+# GitHub Copilot CLI needs Node.js 22+, newer than Debian's: the official Node 22 build from nodejs.org (its
+# SHA-256 checked) goes to /usr/local, then the CLI. `copilot --version` makes a broken install fail the build.
+RUN if [ "$INSTALL_COPILOT" = "1" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils git && \
+      ARCH=$(dpkg --print-architecture | sed 's/amd64/x64/') && BASE=https://nodejs.org/dist/latest-v22.x && \
+      curl -fsSL "$BASE/SHASUMS256.txt" -o /tmp/node.sums && \
+      FILE=$(grep -o "node-v22[.0-9]*-linux-$ARCH.tar.xz" /tmp/node.sums | head -1) && \
+      curl -fsSL "$BASE/$FILE" -o "/tmp/$FILE" && (cd /tmp && grep " $FILE\$" node.sums | sha256sum -c -) && \
+      tar -xJf "/tmp/$FILE" -C /usr/local --strip-components=1 --exclude='*.md' --exclude=LICENSE --exclude=doc && \
+      rm -f "/tmp/$FILE" /tmp/node.sums && \
+      npm install -g @github/copilot && copilot --version && \
       rm -rf /var/lib/apt/lists/* /root/.npm; \
     fi
 # Google Antigravity CLI (`agy`, the owner's Google AI plan): official installer, checks the SHA-512 of the
