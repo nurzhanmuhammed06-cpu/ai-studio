@@ -3,7 +3,8 @@
 #   stops it. It does not start with Windows unless you pass -AutoStart.
 # - Bruce asks in Telegram before giving it each task (/laptop on = without asking, /laptop off = never).
 # - It runs at low priority and pauses while the laptop is on battery.
-# - It never controls your screen (no computer use here).
+# - A second process can see and control this screen for /pc tasks that mention the laptop: Bruce asks first,
+#   risky steps (buying, deleting, sending, installing, passwords) need your "Da" in Telegram.
 #
 # Run in PowerShell (no Administrator needed if Tailscale is already installed and logged in):
 #   irm https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/worker/install-laptop.ps1 -OutFile $env:TEMP\bruce-laptop.ps1
@@ -59,6 +60,7 @@ $stop | Set-Content "$dir\stop.ps1" -Encoding ASCII
 @"
 & '$dir\stop.ps1'
 Start-Process -FilePath '$dir\python\pythonw.exe' -ArgumentList '"$dir\agent.py" --env "$dir\worker.env" --laptop' -WorkingDirectory '$dir' -WindowStyle Hidden
+Start-Process -FilePath '$dir\python\pythonw.exe' -ArgumentList '"$dir\agent.py" --env "$dir\worker.env" --laptop --desktop' -WorkingDirectory '$dir' -WindowStyle Hidden
 "@ | Set-Content "$dir\start.ps1" -Encoding ASCII
 
 $shell = New-Object -ComObject WScript.Shell
@@ -79,7 +81,7 @@ if ($AutoStart) {
 
 & "$dir\start.ps1"
 Write-Host ""
-Write-Host "DONE. The laptop worker '$Name' is running (low priority, pauses on battery)."
+Write-Host "DONE. The laptop workers '$Name' (jobs; low priority, pauses on battery) and '$Name-desktop' (screen) are running."
 Write-Host "Desktop shortcuts: 'Bruce - allow laptop' starts it, 'Bruce - stop laptop' stops it."
 Write-Host "In Telegram: /workers shows it; /laptop on | ask | off decides how Bruce may use it."
 Write-Host "Optional: install Blender, GIMP 3 or Unity here and press 'Bruce - allow laptop' again - Bruce finds them."

@@ -128,6 +128,17 @@ def describe(actions: list[dict[str, Any]]) -> str:
     return ", ".join(parts)[:300]
 
 
+def target(request: str, hub) -> str | None:
+    """Which screen the owner means: their laptop ("…на ноутбуке"), the Azure VM, or None (whichever is free)."""
+    low = request.lower()
+    if re.search(r"ноут|laptop|моём компьютер|моем компьютер|мой компьютер|мой пк", low):
+        names = [w["name"] for w in hub.list() if hub.personal(w) and "desktop" in w["capabilities"]]
+        return names[0] if names else "laptop-desktop"
+    if re.search(r"azure|виртуал|\bvm\b|windows-машин", low):
+        return "azure"
+    return None
+
+
 class DesktopRunner:
     def __init__(self, remote, manager, tasks):
         self.r, self.m, self.tasks = remote, manager, tasks
@@ -135,16 +146,28 @@ class DesktopRunner:
     async def handle(self, task: dict[str, Any]) -> str:
         task = self.tasks.get(task["id"]) or task
         tid = task["id"]
-        if not approvals.ask(self.tasks, task, "desktop",
-                             f"🖱 Управлять Windows-машиной: {task['request'][:300]}\n\nБуду смотреть на экран, "
-                             "кликать и печатать. Важные шаги (покупки, удаление, отправка, установка) спрошу "
-                             "отдельно. Если машина выключена — включу и выключу после."):
-            return "Хорошо, не трогаю Windows-машину."
         cp = task.get("checkpoint") or {}
+        want = target(task["request"], self.r.hub)
+        where = ("на вашем ноутбуке" if want and want != "azure" else
+                 "на Windows-машине Azure" if want == "azure" else "на компьютере (ноутбук или Windows-машина Azure)")
+        if not approvals.ask(self.tasks, task, "desktop",
+                             f"🖱 Управлять экраном {where}: {task['request'][:300]}\n\nБуду смотреть на экран, "
+                             "кликать и печатать. Важные шаги (покупки, удаление, отправка, установка) спрошу "
+                             "отдельно. Если это ноутбук — не трогайте мышь, пока я работаю; остановить — ярлык "
+                             "«Bruce - stop laptop» или /stop."):
+            return "Хорошо, не трогаю экран."
         while True:
             step = int(cp.get("step", 0))
             actions = cp.get("next_actions") or []
-            job = await self.r._job(task, "desktop", {"actions": actions}, f"desktop:{tid}:{step}")
+            payload: dict[str, Any] = {"actions": actions}
+            machine = cp.get("machine") or (want if want and want != "azure" else None)
+            if machine:
+                payload["only"] = machine  # every step on the same screen
+            elif want == "azure":
+                payload["only"] = self.r.hub_vm_desktop()
+            job = await self.r._job(task, "desktop", payload, f"desktop:{tid}:{step}")
+            if job.get("worker") and not cp.get("machine"):
+                cp = self.tasks.update_checkpoint(tid, machine=job["worker"])
             res = job["result"] or {}
             if job["status"] == "cancelled":
                 raise PermanentError("задание отменено")

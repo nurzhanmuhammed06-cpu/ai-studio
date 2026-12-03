@@ -77,3 +77,55 @@ def test_agent_laptop_helpers():
     assert worker_agent.VERSION == "4"
     text = (ROOT / "worker" / "install-laptop.ps1").read_text()
     assert text.isascii() and "--laptop" in text and "AtStartup" not in text
+
+
+def test_pinned_jobs_go_only_to_their_machine(db, tmp_path):
+    hub = WorkerHub(db, tmp_path / "w")
+    hub.heartbeat("azure-win-desktop", ["desktop"])
+    hub.heartbeat("laptop-desktop", ["desktop"], LAPTOP)
+    hub.set_policy("laptop-desktop", "on")
+    j = hub.enqueue(5, "desktop", {"actions": [], "only": "laptop-desktop"}, "d1")
+    assert hub.lease("azure-win-desktop", ["desktop"]) is None
+    assert hub.online("desktop", 5, only="laptop-desktop") and not hub.online("desktop", 5, only="nope")
+    assert hub.lease("laptop-desktop", ["desktop"])["id"] == j
+    free = hub.enqueue(6, "desktop", {"actions": []}, "d2")
+    assert hub.lease("azure-win-desktop", ["desktop"])["id"] == free
+    assert hub.machine("laptop-desktop") == "laptop" and hub.machine("azure-win") == "azure-win"
+
+
+async def _until(pred, n=200):
+    for _ in range(n):
+        if pred():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+@pytest.mark.asyncio
+async def test_pc_on_the_laptop_asks_twice_and_stays_on_the_laptop(make_services):
+    from app.desktop import target
+    s, _ = make_services([spec("p", "p", comps=("vision", "writing"))])
+    hub = s.workers
+    hub.heartbeat("azure-win-desktop", ["desktop"])
+    hub.heartbeat("laptop-desktop", ["desktop"], LAPTOP)
+    assert target("открой блокнот на ноутбуке", hub) == "laptop-desktop"
+    assert target("открой блокнот на azure", hub) == "azure" and target("открой блокнот", hub) is None
+    tid = s.tasks.create("открой блокнот на ноутбуке", kind="desktop", chat_id=OWNER)
+    s.executor.min_defer_s = 0.05
+    s.executor.start()
+    try:
+        assert await _until(lambda: s.tasks.get(tid)["status"] == "waiting")
+        q = s.tasks.get(tid)["checkpoint"]["approval"]
+        assert q["key"] == "desktop" and "на вашем ноутбуке" in q["question"]
+        approvals.decide(s.tasks, tid, "desktop", True)
+        s.executor.wake()
+        assert await _until(lambda: (s.tasks.get(tid)["checkpoint"].get("approval") or {}).get("key")
+                            == "use:laptop-desktop")
+        assert hub.lease("azure-win-desktop", ["desktop"]) is None      # the VM never gets the laptop's job
+        approvals.decide(s.tasks, tid, "use:laptop-desktop", True)
+        s.executor.wake()
+        got = []
+        assert await _until(lambda: got.append(hub.lease("laptop-desktop", ["desktop"])) or got[-1])
+        assert got[-1]["payload"]["only"] == "laptop-desktop"
+    finally:
+        await s.executor.stop()

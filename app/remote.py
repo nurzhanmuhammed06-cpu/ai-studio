@@ -221,11 +221,16 @@ class RemoteRunner:
         return {c for w in self.hub.list() for c in w["capabilities"]}
 
     # --- waiting for a job -------------------------------------------------------------------------------
-    async def _ensure_worker(self, task: dict[str, Any], capability: str) -> None:
-        if self.hub.online(capability, task["id"]):
+    def hub_vm_desktop(self) -> str:
+        """The Azure VM's visible-session worker (install.ps1 names it "<name>-desktop")."""
+        names = [w["name"] for w in self.hub.list() if not self.hub.personal(w) and "desktop" in w["capabilities"]]
+        return names[0] if names else "azure-win-desktop"
+
+    async def _ensure_worker(self, task: dict[str, Any], capability: str, only: str | None = None) -> None:
+        if self.hub.online(capability, task["id"], only=only):
             return
         # the owner's own computer is on and could do it: ask first (it is free, the Azure VM spends credit)
-        for name in self.hub.undecided(capability, task["id"]):
+        for name in self.hub.undecided(capability, task["id"], only=only):
             other = ("«Нет» — сделаю на Windows-машине Azure (тратит кредит)."
                      if self.vm is not None and capability in VM_CAPS else "«Нет» — подожду другую машину.")
             yes = approvals.ask(self.tasks, task, f"use:{name}",
@@ -235,6 +240,14 @@ class RemoteRunner:
             self.hub.grant(name, task["id"], yes)
             if yes:
                 return
+        pinned = next((w for w in self.hub.list() if w["name"] == only), None) if only else None
+        if pinned is not None and self.hub.personal(pinned):  # the owner's computer: never swap it for the VM
+            if self.hub.policy(only) == "off":
+                raise PermanentError(f"«{only}» выключен для Bruce (/laptop off). /laptop ask или on — и повторите.")
+            if self.hub.grants(only).get(str(task["id"])) == "no":
+                raise PermanentError(f"Вы ответили «Нет» на использование «{only}».")
+            raise Deferred(f"жду, пока «{only}» выйдет на связь (на ноутбуке: ярлык «Bruce - allow laptop»)",
+                           time.time() + 60)
         cp = (self.tasks.get(task["id"]) or task).get("checkpoint") or {}
         if self.vm is None or capability not in VM_CAPS:
             raise PermanentError(f"Нет рабочего, который умеет «{capability}», и Windows-машина не настроена. "
@@ -270,7 +283,7 @@ class RemoteRunner:
             self.hub.cancel_task_jobs(task["id"])
             raise PermanentError(f"задание на Windows-машине не закончилось за {JOB_TIMEOUT_S // 3600} ч и снято")
         if job["status"] == "queued":
-            await self._ensure_worker(task, capability)
+            await self._ensure_worker(task, capability, payload.get("only"))
             raise Deferred(f"🖥 задание #{job_id} ждёт рабочего: {job['progress'] or 'в очереди'}",
                            time.time() + CHECK_S)
         raise Deferred(f"🖥 {job['worker']} работает: {job['progress'] or 'начал'}", time.time() + CHECK_S)
@@ -481,8 +494,12 @@ class RemoteRunner:
             return f"Монтаж трейлера уже идёт: #{cp['edit_task']}"
         video = cp.get("gameplay")
         if not video or not Path(video).exists():
-            job = await self._job(task, "desktop", {"op": "record", "project": game["name"],
-                                                    "seconds": RECORD_S}, f"record:{tid}")
+            payload = {"op": "record", "project": game["name"], "seconds": RECORD_S}
+            builds = [b for b in ((gt.get("checkpoint") or {}).get("builds") or []) if b.get("ok")]
+            built_by = (self.hub.get(int(builds[-1]["job"])) or {}).get("worker") if builds else None
+            if built_by:  # the build lives on that computer: record there (its visible-session worker)
+                payload["only"] = f"{self.hub.machine(built_by)}-desktop"
+            job = await self._job(task, "desktop", payload, f"record:{tid}")
             r = job["result"] or {}
             if job["status"] != "done" or not r.get("recorded"):
                 why = (r.get("errors") or [job.get("error") or "запись не удалась"])[0]

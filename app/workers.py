@@ -88,11 +88,12 @@ class WorkerHub:
                         "online": now - w["last_seen"] <= self.online_s})
         return out
 
-    def online(self, capability: str, task_id: int | None = None, now: float | None = None) -> bool:
+    def online(self, capability: str, task_id: int | None = None, now: float | None = None,
+               only: str | None = None) -> bool:
         """A worker that can take this task's job is up. The owner's own computers count only when the owner
-        allowed them: /laptop on, or «Да» for this task."""
+        allowed them: /laptop on, or «Да» for this task. `only`: this one worker (a job pinned to a machine)."""
         return any(w["online"] and capability in w["capabilities"] and self.may_use(w, task_id)
-                   for w in self.list(now))
+                   and (only is None or w["name"] == only) for w in self.list(now))
 
     # --- the owner's own computers (a laptop): used only with permission ---------------------------------
     @staticmethod
@@ -122,11 +123,16 @@ class WorkerHub:
             return True
         return p == "ask" and task_id is not None and self.grants(w["name"]).get(str(task_id)) == "yes"
 
-    def undecided(self, capability: str, task_id: int, now: float | None = None) -> list[str]:
+    def undecided(self, capability: str, task_id: int, now: float | None = None,
+                  only: str | None = None) -> list[str]:
         """The owner's computers that are on and could do this job, but the owner has not said yes or no."""
         return [w["name"] for w in self.list(now) if w["online"] and capability in w["capabilities"]
                 and self.personal(w) and self.policy(w["name"]) == "ask"
-                and str(task_id) not in self.grants(w["name"])]
+                and str(task_id) not in self.grants(w["name"]) and (only is None or w["name"] == only)]
+
+    def machine(self, name: str) -> str:
+        """The computer a worker runs on: "laptop-desktop" and "laptop" are the same laptop."""
+        return name[:-len("-desktop")] if name.endswith("-desktop") else name
 
     # --- jobs ----------------------------------------------------------------------------------------------
     def enqueue(self, task_id: int | None, capability: str, payload: dict[str, Any], key: str,
@@ -181,8 +187,8 @@ class WorkerHub:
         if not caps:
             return None
         marks = ",".join("?" * len(caps))
-        params: list[Any] = list(caps)
-        only = ""
+        params: list[Any] = list(caps) + [worker]
+        only = " AND (json_extract(payload, '$.only') IS NULL OR json_extract(payload, '$.only') = ?)"
         w = self.db.one("SELECT info FROM workers WHERE name=?", (worker,))
         if w and json.loads(w["info"] or "{}").get("personal"):
             p = self.policy(worker)
@@ -192,7 +198,7 @@ class WorkerHub:
                 ok = [int(k) for k, v in self.grants(worker).items() if v == "yes"]
                 if not ok:
                     return None
-                only = f" AND task_id IN ({','.join('?' * len(ok))})"
+                only += f" AND task_id IN ({','.join('?' * len(ok))})"
                 params += ok
         with self.db._lock:  # check-and-set under one lock: two workers never get the same job
             j = self.db.one(f"SELECT id FROM remote_jobs WHERE status='queued' AND capability IN ({marks}) "

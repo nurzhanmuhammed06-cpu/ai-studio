@@ -147,7 +147,7 @@ async def test_pc_task_looks_acts_asks_before_risky_step_and_finishes(make_servi
 
     try:
         assert await wait(lambda: s.tasks.get(tid)["status"] == "waiting")
-        assert "Управлять Windows-машиной" in s.tasks.get(tid)["checkpoint"]["approval"]["question"]
+        assert "Управлять экраном" in s.tasks.get(tid)["checkpoint"]["approval"]["question"]
         approvals.decide(s.tasks, tid, "desktop", True)
         s.executor.wake()
         first = await serve_step()

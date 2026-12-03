@@ -1003,8 +1003,8 @@ def main() -> int:
     log(f"worker {name}: {', '.join(caps)} → {url}")
     while True:
         try:
-            if args.laptop:  # on battery: stay visible, take nothing
-                paused = on_battery() and os.environ.get("LAPTOP_ON_BATTERY") != "1"
+            if args.laptop:  # heavy work pauses on battery; the screen worker does not (quick steps)
+                paused = (not args.desktop and on_battery() and os.environ.get("LAPTOP_ON_BATTERY") != "1")
                 caps = [] if paused else all_caps
                 info["paused"] = "на батарее" if paused else ""
             status, job = core.post("/worker/lease", {"capabilities": caps, "info": info})
