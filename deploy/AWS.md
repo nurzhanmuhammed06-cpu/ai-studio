@@ -13,7 +13,8 @@
 | c7i-flex.large | 2 / 4 GB | ~$70 | ~3 месяца |
 | t3.small | 2 / 2 GB | ~$20 | все 6 месяцев |
 
-Берём **m7i-flex.large**: 8 GB хватает на браузер, агентов и игры. Когда найдётся A1 — переезжаем и удаляем AWS.
+Берём **c7i-flex.large**: 4 GB + подкачка 4 GB хватает на браузер и игры, кредитов хватает дольше
+(m7i-flex.large с 8 GB — если кредитов много). Плюс $20 за каждое задание «Explore AWS» (запуск EC2, бюджет и др.). Когда найдётся A1 — переезжаем и удаляем AWS.
 
 ## 1. Аккаунт
 https://aws.amazon.com/free → Create account → план **Free**. Нужны карта (проверка $1, вернут) и телефон.
@@ -28,7 +29,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/aws_wayne -N "" && cat ~/.ssh/aws_wayne.pub
 ## 3. Сервер
 EC2 → **Launch instance**:
 - Name `wayne`; образ **Ubuntu Server 24.04** (64-bit x86);
-- Instance type **m7i-flex.large** (с пометкой Free tier eligible);
+- Instance type **c7i-flex.large** (с пометкой Free tier eligible);
 - Key pair **wayne**;
 - Network: Allow SSH from **Anywhere** (боту входящие порты не нужны, только SSH);
 - Storage **30 GB gp3** → Launch.
