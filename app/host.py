@@ -28,11 +28,19 @@ ENV_LINE = re.compile(r"^\s*([A-Z][A-Z0-9_]{2,63})\s*=\s*(\S+)\s*$")
 OUT_LIMIT = 20_000
 # looking around without changing anything: no shell operators, nothing about .env or keys
 LOOK = re.compile(
-    r"^\s*(sudo\s+)?(docker\s+(ps|images|stats\s+--no-stream|inspect|logs|compose\s+(ps|logs|images|config\s+--services))"
+    r"^\s*(docker\s+(ps|images|stats\s+--no-stream|logs|compose\s+(ps|logs|images|config\s+--services))"
     r"|df|free|uptime|uname|whoami|hostname|ls|pwd|du|cat|head|tail|wc|grep|find|ps|nvidia-smi|ip\s+a|ss\s+-\w+"
     r"|git\s+(status|log|diff|show|branch|remote\s+-v)|systemctl\s+(status|list-units|is-active)|journalctl"
     r"|tailscale\s+status|lsblk|top\s+-bn1)\b[^;&|`$<>\n]*$")
-SECRET_HINT = re.compile(r"\.env|secret|token|password|passwd|\.ssh|\.aws|\.oci|credential|id_rsa|id_ed25519", re.I)
+SECRET_HINT = re.compile(
+    r"\.env|secret|token|password|passwd|\.ssh|\.aws|\.oci|credential|id_rsa|id_ed25519|auth\.json|\.netrc|"
+    r"agy-home|copilot-home|\.claude|\.codex|var/(claude|codex)\b|environ|\.docker/config|"
+    # the agents' logins live in var/*: only the work folders there are open for looking
+    r"(^|[\s=/])var(/(?!projects|update|upgrade|workers|web|videos|imports|backups/?\s)[^\s]*|/?(\s|$))", re.I)
+# arguments that turn a looking command into one that changes or deletes things, or hangs
+CHANGES = re.compile(r"\s-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b|--output\b|--vacuum|--rotate|--flush|"
+                     r"--relinquish|--setup-keys|\s-[a-zA-Z]*f\b(?=.*\btail\b)|^\s*tail\s+.*-[a-zA-Z]*[fF]|"
+                     r"^\s*grep\s+(.*\s)?-[a-zA-Z]*[rR]|--recursive")
 
 
 def host_dir(data_dir: Path) -> Path:
@@ -58,7 +66,7 @@ def set_mode(db, m: str) -> bool:
 
 def is_look(cmd: str) -> bool:
     """Only looks, changes nothing, does not read keys: runs without asking."""
-    return bool(LOOK.match(cmd)) and not SECRET_HINT.search(cmd)
+    return bool(LOOK.match(cmd)) and not SECRET_HINT.search(cmd) and not CHANGES.search(cmd)
 
 
 def secrets_on(db) -> bool:

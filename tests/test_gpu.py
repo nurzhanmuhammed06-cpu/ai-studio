@@ -183,7 +183,7 @@ async def test_video_request_runs_on_gpu_and_returns_mp4(make_services, tmp_path
     hub = s.workers
     hub.heartbeat("kaggle-gpu", ["gpu"])
     prompt = "Сделай короткий ролик о полёте над Марсом"
-    tid = s.tasks.create(prompt, kind="video", chat_id=OWNER)
+    tid = s.tasks.create(prompt, kind="gpu_video", chat_id=OWNER)
     s.executor.start()
     try:
         assert await wait(lambda: any(j["capability"] == "gpu" and j["status"] == "queued" for j in hub.active()))
@@ -207,7 +207,7 @@ async def test_video_without_mp4_fails_task(make_services):
     s, _ = make_services([spec("p", "p")])
     hub = s.workers
     hub.heartbeat("kaggle-gpu", ["gpu"])
-    tid = s.tasks.create("ролик без результата", kind="video", chat_id=OWNER)
+    tid = s.tasks.create("ролик без результата", kind="gpu_video", chat_id=OWNER)
     s.executor.start()
     try:
         assert await wait(lambda: any(j["capability"] == "gpu" and j["status"] == "queued" for j in hub.active()))

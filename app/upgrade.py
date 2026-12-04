@@ -539,6 +539,23 @@ def patch_problems(patch: str, secrets: list[str]) -> list[str]:
     return probs
 
 
+def review_verdict(raw: str) -> dict[str, Any]:
+    """The reviewer's answer. Only an explicit "ship" ships: an answer that cannot be read, or has no verdict,
+    is a rejection (before 04.12 such an answer shipped the change unreviewed)."""
+    dec = json.JSONDecoder()
+    i = (raw or "").find("{")
+    while i != -1:
+        try:
+            obj, end = dec.raw_decode(raw, i)
+        except ValueError:
+            i = raw.find("{", i + 1)
+            continue
+        if isinstance(obj, dict) and str(obj.get("verdict") or "").strip().lower() in ("ship", "reject"):
+            return {"verdict": str(obj["verdict"]).strip().lower(), "notes": str(obj.get("notes") or "")}
+        i = raw.find("{", end)
+    return {"verdict": "reject", "notes": "ответ ревьюера не разобрать: " + re.sub(r"\s+", " ", raw or "")[:300]}
+
+
 def exam_counts(output: str) -> dict[str, int]:
     tail = output[-3000:]
 
@@ -770,9 +787,8 @@ class UpgradeControl:
                                             f"Экзамен: {cp.get('exam')} (до правки: {cp.get('baseline')})\n\n"
                                             f"Правка:\n{patch[:60_000]}"}],
                 competency="coding", sensitive=False, max_tokens=1500)
-            m = re.search(r"\{.*\}", raw, re.S)
-            v = json.loads(m.group(0)) if m else {"verdict": "ship", "notes": raw[:300]}
-            if v.get("verdict") == "reject":
+            v = review_verdict(raw)
+            if v["verdict"] != "ship":
                 return self._end(task, title, "rejected", f"ревьюер: {str(v.get('notes') or '')[:400]}")
             pdir = self.update_dir / "patches"
             pdir.mkdir(parents=True, exist_ok=True)

@@ -57,6 +57,18 @@ class Services:
     agent_tools: Any = None  # Bruce's tools for the agents (app/agent_tools.py; its server starts in main)
 
 
+def merge_handlers(*groups: dict[str, Any]) -> dict[str, Any]:
+    """All task handlers in one map. Two parts claiming the same kind of task is a bug (04.12 a GPU "video" took
+    over the slideshow films of /video without any error): refuse to start instead of silently picking one."""
+    out: dict[str, Any] = {}
+    for g in groups:
+        for kind, h in g.items():
+            if kind in out:
+                raise ValueError(f"task kind {kind!r} has two handlers: {out[kind]!r} and {h!r}")
+            out[kind] = h
+    return out
+
+
 def build_services(settings: Settings, *, db: Database | None = None, router: ModelRouter | None = None,
                    models_file: str = "data/models.yaml") -> Services:
     db = db or Database(settings.db_path)
@@ -104,8 +116,9 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     upgrade = UpgradeControl(manager, tasks, settings, coder.sandbox, settings.data_dir / "projects", claude=claude)
     upgrade.agents = [a for a in (claude_agent, antigravity, copilot, codex) if a is not None]
     executor = Executor(
-        tasks, security, {**manager.handlers, **upgrade.handlers(), **projects.handlers, **videos.handlers, **web.handlers, **coder.handlers,
-                          **deep.handlers, **remote.handlers, **gpu.handlers(), **editor.handlers()},
+        tasks, security, merge_handlers(manager.handlers, upgrade.handlers(), projects.handlers, videos.handlers,
+                                        web.handlers, coder.handlers, deep.handlers, remote.handlers, gpu.handlers(),
+                                        editor.handlers()),
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
@@ -124,7 +137,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     # Windows / GPU / live chat tools for the coding agents (app/agent_tools.py)
     from .agent_tools import AgentGpu, AgentTools
     from .host import HostTasks
-    executor.handlers.update({**HostTasks(svc).handlers(), **AgentGpu(svc).handlers()})
+    executor.handlers = merge_handlers(executor.handlers, HostTasks(svc).handlers(), AgentGpu(svc).handlers())
     svc.agent_tools = AgentTools(svc, settings.agent_tools_port)
     terminal.bruce = svc.agent_tools.conf()
     from .dispatch import start_work

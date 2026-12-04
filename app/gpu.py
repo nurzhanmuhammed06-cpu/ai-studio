@@ -5,7 +5,8 @@ worker/agent.py and runs it with --gpu: the same pull model as the Windows VM, c
 by itself after GPU_IDLE_EXIT_S without jobs, so the weekly quota is not wasted.
 
 Tasks (kind → op): gen (SDXL pictures), upscale (Real-ESRGAN x4 photos), subs (Whisper subtitles; for a
-video also a copy with burned-in subtitles), music (MusicGen), video (video generation).
+video also a copy with burned-in subtitles), music (MusicGen), gpu_video (video generation; the worker's
+"video" op is still to be written).
 Setup (.env): KAGGLE_USERNAME, KAGGLE_KEY, TAILSCALE_AUTHKEY — docs/10-gpu.md.
 """
 from __future__ import annotations
@@ -26,7 +27,8 @@ BOOT_WAIT_S = 25 * 60     # pip installs and Tailscale take a few minutes; Kaggl
 RELAUNCH_S = 30 * 60      # do not push a new notebook run more often than this
 JOB_TIMEOUT_S = 3 * 3600
 CHECK_S = 20
-OPS = {"gen": "image", "upscale": "upscale", "subs": "subs", "music": "music", "video": "video"}
+OPS = {"gen": "image", "upscale": "upscale", "subs": "subs", "music": "music",
+       "gpu_video": "video"}  # not "video": that kind is the slideshow/voice-over film (app/video.py)
 GPU_HELP = ("Видеокарта Kaggle не настроена. Нужны в .env на сервере: KAGGLE_USERNAME и KAGGLE_KEY "
             "(kaggle.com → Settings → API → Create New Token) и TAILSCALE_AUTHKEY (login.tailscale.com → "
             "Settings → Keys → Generate auth key: Reusable + Ephemeral). Подробно: docs/10-gpu.md.")

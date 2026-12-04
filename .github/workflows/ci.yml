@@ -1,7 +1,10 @@
 name: CI
+# Every branch: the self-improvement exam runs this same suite on the server, so CI must see what it sees —
+# with Chromium and ffmpeg, nothing skipped for lack of tools. The image is built for both machines Bruce
+# runs on: Oracle A1 (arm64) and AWS (x86).
 on:
   push:
-    branches: [main]
+    paths-ignore: ["ops/**", "docs/**", "*.md"]
   pull_request:
 permissions:
   contents: read
@@ -15,10 +18,14 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements*.txt
-      - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - run: pip install -r requirements-dev.txt playwright==1.65.3 && playwright install --with-deps chromium
+      - run: python -m pytest -q -rfEs
   docker:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t ai-studio .
+      - run: docker build -t ai-studio . && docker build -t ai-studio-sandbox sandbox
