@@ -1,11 +1,11 @@
-# hosts: aws
-# 2026-12-04T22:28:38Z
-cd ~/ai-studio
-echo "## env (non-secret)"; grep -E '^(INSTALL_|[A-Z_]*_ENABLED|MAX_PARALLEL|STUDIO_MEM|WORKER_API_BIND|TIMEZONE|GPU_CORE_URL|SANDBOX_URL|LOG_LEVEL|WAYNE_)' .env 2>/dev/null || sudo grep -E '^(INSTALL_|[A-Z_]*_ENABLED|MAX_PARALLEL|STUDIO_MEM|WORKER_API_BIND)' .env
-echo "## env names"; sudo sed -n 's/^\([A-Z_0-9]*\)=.*/\1/p' .env | tr '\n' ' '; echo
-echo "## var sizes"; sudo du -sh var 2>/dev/null; sudo du -sh var/* 2>/dev/null | sort -h | tail -15
-echo "## git"; git remote -v; git config --get credential.helper; git status --short | head
-echo "## ssh files"; ls -la ~/.ssh; cat ~/.ssh/config 2>/dev/null
-echo "## systemd"; systemctl list-units --all 'wayne*' --no-pager | head; ls /usr/local/lib/wayne 2>/dev/null
-echo "## compose"; sudo docker compose ps; sudo docker images | head
-echo "## service env"; systemctl cat wayne-update.service 2>/dev/null | head -20
+# hosts: a1
+# 2026-12-04T22:29:22Z
+set -e
+export DEBIAN_FRONTEND=noninteractive
+sudo apt-get update -q >/dev/null
+sudo apt-get install -y -q fail2ban unattended-upgrades git >/dev/null
+curl -fsSL https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/quirky-thompson-kfy9b6/scripts/bootstrap_server.sh | SWAP_GB=8 BRANCH=claude/quirky-thompson-kfy9b6 bash
+sudo usermod -aG docker ubuntu
+sudo systemctl enable --now fail2ban >/dev/null
+grep -E '^(PasswordAuthentication|PermitRootLogin)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* 2>/dev/null || true
+free -g | sed -n 2,3p; docker --version; git -C ~/ai-studio log -1 --oneline; git -C ~/ai-studio rev-parse --abbrev-ref HEAD
