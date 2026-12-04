@@ -5,7 +5,7 @@ worker/agent.py and runs it with --gpu: the same pull model as the Windows VM, c
 by itself after GPU_IDLE_EXIT_S without jobs, so the weekly quota is not wasted.
 
 Tasks (kind → op): gen (SDXL pictures), upscale (Real-ESRGAN x4 photos), subs (Whisper subtitles; for a
-video also a copy with burned-in subtitles), music (MusicGen).
+video also a copy with burned-in subtitles), music (MusicGen), video (video generation).
 Setup (.env): KAGGLE_USERNAME, KAGGLE_KEY, TAILSCALE_AUTHKEY — docs/10-gpu.md.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ BOOT_WAIT_S = 25 * 60     # pip installs and Tailscale take a few minutes; Kaggl
 RELAUNCH_S = 30 * 60      # do not push a new notebook run more often than this
 JOB_TIMEOUT_S = 3 * 3600
 CHECK_S = 20
-OPS = {"gen": "image", "upscale": "upscale", "subs": "subs", "music": "music"}
+OPS = {"gen": "image", "upscale": "upscale", "subs": "subs", "music": "music", "video": "video"}
 GPU_HELP = ("Видеокарта Kaggle не настроена. Нужны в .env на сервере: KAGGLE_USERNAME и KAGGLE_KEY "
             "(kaggle.com → Settings → API → Create New Token) и TAILSCALE_AUTHKEY (login.tailscale.com → "
             "Settings → Keys → Generate auth key: Reusable + Ephemeral). Подробно: docs/10-gpu.md.")
@@ -244,7 +244,8 @@ class GpuRunner:
                                      "«субтитры».")
         params = cp.get("params")
         if params is None:
-            params = await self._params(task, op) if op in ("image", "music") else {}
+            params = ({"prompt": task["request"]} if op == "video" else
+                      await self._params(task, op) if op in ("image", "music") else {})
             self.tasks.update_checkpoint(tid, params=params)
         payload = {**params, "op": op, "inputs": [f.name for f in files]}
         job = await self._job(task, payload, f"gpu:{tid}", files)
@@ -260,13 +261,20 @@ class GpuRunner:
         out.mkdir(parents=True, exist_ok=True)
         r = job["result"] or {}
         names = [n for n in r.get("outputs") or [] if (src / n).is_file()]
+        if op == "video":
+            names = [n for n in names if Path(n).suffix.lower() == ".mp4"]
         for n in names:
             shutil.copyfile(src / n, out / n)
         if not names:
-            raise PermanentError("видеокарта ничего не вернула")
+            message = "видеокарта не вернула mp4-файл" if op == "video" else "видеокарта ничего не вернула"
+            raise PermanentError(message)
         upd: dict[str, Any] = {}
         title = params.get("title") or ""
-        if op == "image":
+        if op == "video":
+            video = out / names[0]
+            upd["video"] = str(video)
+            text = f"🎬 Видео готово: {video.name}"
+        elif op == "image":
             upd["screenshot"] = str(out / names[0])
             text = (f"🎨 {title or 'Картинки'} готовы: {len(names)} шт., {r.get('size', ['?'])[0]}×"
                     f"{r.get('size', ['?', '?'])[1]} (SDXL на видеокарте Kaggle).\nПромпт: {params.get('prompt', '')[:400]}")
@@ -295,6 +303,7 @@ class GpuRunner:
                     f"фраз {r.get('segments', '?')}." + (" Видео с вшитыми субтитрами — ниже." if burned else "")
                     + f"\n\n{txt[:2500]}")
         from .projects import make_zip
-        upd["zip"] = str(make_zip(out, self.base / f"{tid}-{op}.zip"))
+        if op != "video":
+            upd["zip"] = str(make_zip(out, self.base / f"{tid}-{op}.zip"))
         self.tasks.update_checkpoint(tid, **upd)
         return text

@@ -177,6 +177,51 @@ async def test_music_comes_back_as_mp3(make_services, tmp_path):
     assert Path(t["checkpoint"]["audio"]).exists()
 
 
+@pytest.mark.asyncio
+async def test_video_request_runs_on_gpu_and_returns_mp4(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p")])
+    hub = s.workers
+    hub.heartbeat("kaggle-gpu", ["gpu"])
+    prompt = "Сделай короткий ролик о полёте над Марсом"
+    tid = s.tasks.create(prompt, kind="video", chat_id=OWNER)
+    s.executor.start()
+    try:
+        assert await wait(lambda: any(j["capability"] == "gpu" and j["status"] == "queued" for j in hub.active()))
+        job = hub.lease("kaggle-gpu", ["gpu"])
+        assert job["payload"] == {"prompt": prompt, "op": "video", "inputs": []}
+        hub.save_file(job["id"], "kaggle-gpu", "generated.mp4", b"fake-mp4")
+        hub.complete(job["id"], "kaggle-gpu", True, {"outputs": ["generated.mp4"]})
+        s.executor.wake()
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed")
+    finally:
+        await s.executor.stop()
+
+    task = s.tasks.get(tid)
+    result = Path(task["checkpoint"]["video"])
+    assert result.name == "generated.mp4" and result.read_bytes() == b"fake-mp4"
+    assert "generated.mp4" in task["result"]
+
+
+@pytest.mark.asyncio
+async def test_video_without_mp4_fails_task(make_services):
+    s, _ = make_services([spec("p", "p")])
+    hub = s.workers
+    hub.heartbeat("kaggle-gpu", ["gpu"])
+    tid = s.tasks.create("ролик без результата", kind="video", chat_id=OWNER)
+    s.executor.start()
+    try:
+        assert await wait(lambda: any(j["capability"] == "gpu" and j["status"] == "queued" for j in hub.active()))
+        job = hub.lease("kaggle-gpu", ["gpu"])
+        hub.save_file(job["id"], "kaggle-gpu", "result.txt", b"not a video")
+        hub.complete(job["id"], "kaggle-gpu", True, {"outputs": ["result.txt"]})
+        s.executor.wake()
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "failed")
+    finally:
+        await s.executor.stop()
+
+    assert "не вернула mp4-файл" in s.tasks.get(tid)["error"]
+
+
 def test_kaggle_status_masks_secrets(tmp_path, settings, db):
     settings.kaggle_username, settings.kaggle_key = "me", "KGAT_secret"
     k = KaggleGPU(settings, db, tmp_path / "k", fake_kaggle(tmp_path))
