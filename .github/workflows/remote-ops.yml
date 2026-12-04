@@ -1,0 +1,26 @@
+# Claude's bridge to the servers: the cloud session that develops Bruce cannot open SSH itself (only HTTPS leaves
+# it), so it commits a script to ops/job.sh on its branch and this job runs it over SSH. The output is encrypted
+# with the session's age key (AGE_RECIPIENT in ops/runner.sh): the public logs show only ciphertext.
+# The SSH key lives in the environment "servers", which only the branch below may use.
+name: Remote ops (Claude bridge)
+on:
+  push:
+    branches: [claude/quirky-thompson-kfy9b6]
+    paths: [ops/job.sh]
+concurrency:
+  group: remote-ops
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment: servers
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -q age >/dev/null
+      - name: run ops/job.sh on the servers
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: bash ops/runner.sh
