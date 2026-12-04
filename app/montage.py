@@ -390,13 +390,15 @@ async def join(parts: list[Path], segments: list[dict[str, Any]], out: Path) -> 
     for p in parts:
         args += ["-i", str(p)]
     for i in range(len(parts)):
-        graph.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS[v{i}];[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
+        # fps= on every input and after every concat: newer ffmpeg (Debian trixie, the server) refuses xfade on a
+        # stream whose frame rate is unknown, and concat's output has none ("current rate of 1/0 is invalid")
+        graph.append(f"[{i}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS[v{i}];[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
     v, a, t = "v0", "a0", seg_duration(segments[0])
     for i in range(1, len(parts)):
         kind = segments[i].get("transition", "cut")
         x = fades[i]
         if kind == "cut" or x <= 0:
-            graph.append(f"[{v}][{a}][v{i}][a{i}]concat=n=2:v=1:a=1[cv{i}][ca{i}]")
+            graph.append(f"[{v}][{a}][v{i}][a{i}]concat=n=2:v=1:a=1[cc{i}][ca{i}];[cc{i}]fps={FPS}[cv{i}]")
         else:
             name = "fade" if kind not in TRANSITIONS else kind
             graph.append(f"[{v}][v{i}]xfade=transition={name}:duration={x:.3f}:offset={t - x:.3f}[cv{i}];"

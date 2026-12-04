@@ -58,7 +58,7 @@ async def check_model(s) -> Check:
     if not s.router.models:
         return ("fail", "модели", "не настроено ни одной бесплатной модели")
     t0 = time.monotonic()
-    res = await s.router.chat([{"role": "user", "content": "Ответь одним словом: ок"}], max_tokens=10, timeout_s=60)
+    res = await s.router.chat([{"role": "user", "content": "Ответь одним словом: ок"}], max_tokens=300, timeout_s=60)
     took = time.monotonic() - t0
     return ("ok" if (res.text or "").strip() else "warn", "модели",
             f"ответила {res.model_id} за {took:.1f} с; настроено моделей: {len(s.router.models)}")
