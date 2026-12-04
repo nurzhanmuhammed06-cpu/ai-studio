@@ -1,18 +1,10 @@
-# hosts: runner
-# 2026-12-04T22:41:23Z
-set -o pipefail
-echo "## stop AWS"; $S $AWS 'cd ~/ai-studio && sudo docker compose stop studio sandbox 2>&1 | tail -3'
-echo "## copy"; $S $AWS 'cd ~/ai-studio && sudo tar czf - --exclude=var/oci var' | $S $A1 'cd ~/ai-studio && sudo tar xzf - && echo copied'
-$S $A1 'bash -s' <<'IN'
+# hosts: a1
+# 2026-12-04T22:52:18Z
 cd ~/ai-studio
-sudo rm -f var/update/request.json var/update/result.json var/host/*.req.json var/host/*.work.json var/update/booted
-sudo chown -R 10001:10001 var
-git config credential.helper '!bash /home/ubuntu/ai-studio/scripts/git_credential_env.sh'
-sudo bash scripts/install_updater.sh
-sudo docker compose up -d studio sandbox 2>&1 | tail -3
-for i in $(seq 1 36); do sleep 5; [ -f var/update/booted ] && break; done
-echo "booted: $(cat var/update/booted 2>/dev/null)"; sudo docker compose ps
-sudo docker compose logs --tail 40 studio | sed -E 's/(bot[0-9]+:)[A-Za-z0-9_-]+/\1***/g'
-systemctl is-active wayne-update.path wayne-host.path
-ls var/update
-IN
+echo "## errors since start"; sudo docker compose logs --since 30m studio 2>&1 | grep -E "ERROR|Traceback|WARNING" | sed -E 's/(bot[0-9]+:)[A-Za-z0-9_-]+/\1***/g' | tail -20
+echo "## update"; echo '{}' | sudo -u '#10001' tee var/update/request.json >/dev/null
+for i in $(seq 1 90); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
+sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r[k] for k in ('ok','message','changes','rolled_back')})"
+git log -1 --oneline; sudo docker compose ps --format '{{.Name}} {{.Status}}'
+sudo docker compose logs --since 3m studio 2>&1 | grep -E "ERROR|Traceback|polling" | sed -E 's/(bot[0-9]+:)[A-Za-z0-9_-]+/\1***/g' | tail
+curl -s -o /dev/null -w "web %{http_code}\n" http://100.118.221.5:8787/
