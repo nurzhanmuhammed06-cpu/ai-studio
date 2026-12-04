@@ -375,3 +375,90 @@ def test_snapshot_carries_pytest_ini_and_the_image_ships_every_source_part(tmp_p
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     for part in up.SRC_PARTS:
         assert part.split("/")[0] in dockerfile, f"{part} is copied into the snapshot but not into the image"
+
+
+class JunitSandbox(FakeSandbox):
+    """Writes pytest's junit file the way the real exam does: test_video fails in this sandbox — for lack of a
+    browser on the current code, for lack of Kaggle when the change hands /video to the GPU (04.12)."""
+
+    async def run(self, cwd, cmd, timeout=120):
+        self.calls.append(cmd)
+        root = self.projects / cwd
+        if "install" in cmd:
+            return {"code": 0, "stdout": "deps ok", "stderr": ""}
+        calc = (root / "app" / "calc.py").read_text()
+        video = "Видеокарта Kaggle не настроена" if "GPU_VIDEO" in calc else "в контейнере нет браузера"
+        cases = [("tests.test_calc", "test_add", None), ("tests.test_video", "test_video", video)]
+        cases += [(f"tests.{f.stem}", "test_new", None) for f in (root / "tests").glob("test_new*.py")]
+        xml = "".join(f'<testcase classname="{c}" name="{n}">'
+                      + (f'<failure message="AssertionError: {m}">trace</failure>' if m else "") + "</testcase>"
+                      for c, n, m in cases)
+        (root / ".upgrade" / "junit.xml").write_text(f'<testsuites><testsuite name="pytest">{xml}</testsuite></testsuites>')
+        n_ok = sum(1 for *_, m in cases if not m)
+        return {"code": 1, "stdout": f"1 failed, {n_ok} passed in 1.0s", "stderr": ""}
+
+
+def _cycle(make_services, tmp_path, fake_code, review='{"verdict":"ship","notes":"ок"}'):
+    src = fake_src(tmp_path / "src")
+    (src / "tests" / "test_video.py").write_text("def test_video():\n    assert 1\n    assert 2\n")
+
+    def responder(messages):
+        system = messages[0]["content"]
+        if "upgrade control, отдел самоулучшения" in system:
+            return json.dumps({"title": "Видео на видеокарте", "kind": "feature", "why": "w", "plan": "p",
+                               "files": ["app/calc.py"], "test": "t", "risk": "low"})
+        if "строгий ревьюер изменений" in system:
+            return review
+        return "{}"
+    s, _ = make_services([spec("p", "p", comps=("reasoning", "coding", "writing"))], FakeLLM(responder=responder))
+    s.executor.min_defer_s = 0.05
+    projects = s.settings.data_dir / "projects"
+    sandbox = JunitSandbox(projects)
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, sandbox, projects, src_root=src, claude=s.claude)
+    s.executor.handlers["upgrade"] = ctl.handle
+    s.executor.handlers["code"] = lambda task: fake_code(s, projects / s.tasks.get(task["id"])["checkpoint"]["project"])
+    s.db.set_setting("upgrade_sync", False)
+    return s, sandbox
+
+
+@pytest.mark.asyncio
+async def test_exam_catches_a_test_that_fails_for_another_reason(make_services, tmp_path):
+    """The 04.12 /video break: same numbers before and after, but the test now fails because of the change."""
+    async def fake_code(s, root):
+        (root / "app" / "calc.py").write_text("# GPU_VIDEO: /video goes to Kaggle\ndef add(a, b):\n    return a + b\n")
+        return "сделал"
+    s, sandbox = _cycle(make_services, tmp_path, fake_code)
+    tid = up.start_cycle(s)
+    s.executor.start()
+    try:
+        assert await wait(lambda: s.tasks.get(tid)["status"] in ("completed", "failed"), n=600)
+    finally:
+        await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert "не прошло экзамен" in (t["result"] or "") and "по другой причине" in t["result"]
+    fixes = [r for r in s.db.all("SELECT request FROM tasks WHERE kind='code' ORDER BY id")]
+    assert len(fixes) == 1 + up.MAX_FIX_ROUNDS and "по другой причине" in fixes[1]["request"]
+    assert any("tests/test_video.py::test_video" in c for c in sandbox.calls)  # the suspect was run again
+
+
+@pytest.mark.asyncio
+async def test_weakening_tests_needs_the_owners_yes(make_services, tmp_path):
+    from app import approvals
+
+    async def fake_code(s, root):
+        (root / "app" / "calc.py").write_text("def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n")
+        (root / "tests" / "test_video.py").write_text("def test_video():\n    assert 1\n")   # one assert less
+        (root / "tests" / "test_new_mul.py").write_text("def test_new():\n    assert 1\n")
+        return "сделал"
+    s, _ = _cycle(make_services, tmp_path, fake_code)
+    tid = up.start_cycle(s)
+    s.executor.start()
+    try:
+        assert await wait(lambda: (s.tasks.get(tid)["checkpoint"] or {}).get("approval"), n=600), s.tasks.get(tid)
+        q = s.tasks.get(tid)["checkpoint"]["approval"]
+        assert "ослабляет тесты" in q["question"] and "test_video меньше проверок" in q["question"]
+        approvals.decide(s.tasks, tid, q["key"], yes=False)
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed", n=600)
+    finally:
+        await s.executor.stop()
+    assert "отклонено" in s.tasks.get(tid)["result"] and "владелец не разрешил" in s.tasks.get(tid)["result"]

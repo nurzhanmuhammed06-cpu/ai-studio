@@ -19,7 +19,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
-      - run: pip install -r requirements-dev.txt playwright==1.65.3 && playwright install --with-deps chromium
+      - run: pip install -r requirements-dev.txt && playwright install --with-deps chromium
       - run: python -m pytest -q -rfEs
   docker:
     strategy:

@@ -25,12 +25,14 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import shlex
 import shutil
 import time
 from pathlib import Path
 from typing import Any
 
-from . import critic
+from . import approvals, critic
+from . import exam as exams
 from . import self_update as su
 from .cli_agents import AGENT_LABELS, successor
 from .executor import Deferred, PermanentError, Suspend
@@ -154,7 +156,9 @@ if [ "$1" = "install" ]; then
     || { tail -30 /tmp/upgrade-pip.log; exit 3; }
   echo "deps ok"; exit 0
 fi
-"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" --continue-on-collection-errors -rfE "$@" 2>&1 | tail -80
+rm -f .upgrade/junit.xml
+"$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" --continue-on-collection-errors -rfE \
+  --junitxml=.upgrade/junit.xml -o junit_family=xunit2 "$@" 2>&1 | tail -80
 exit "${PIPESTATUS[0]}"
 """
 
@@ -591,19 +595,54 @@ class UpgradeControl:
     def _base(self, tid: int) -> Path:
         return Path(self.s.data_dir) / "upgrade" / str(tid) / "base"
 
-    async def _exam(self, tid: int, install: bool = False) -> dict[str, Any]:
+    async def _exam(self, tid: int, install: bool = False, only: list[str] | None = None) -> dict[str, Any]:
         cwd = f"upgrade-{tid}"
+        # the official exam script is written anew before every run: the agent works in this folder and must
+        # not be able to grade itself by editing it
+        (self._work(tid) / ".upgrade").mkdir(parents=True, exist_ok=True)
+        (self._work(tid) / ".upgrade" / "exam.sh").write_text(EXAM_SH, encoding="utf-8")
+        junit = self._work(tid) / ".upgrade" / "junit.xml"
+        junit.unlink(missing_ok=True)
         try:
             if install:
                 r = await self.sandbox.run(cwd, "bash .upgrade/exam.sh install", 600)
                 if r["code"] != 0:
                     raise PermanentError(f"песочница не смогла поставить зависимости: "
                                          f"{(r['stdout'] + r['stderr'])[-400:]}")
-            r = await self.sandbox.run(cwd, "bash .upgrade/exam.sh", 600)
+            args = " ".join(shlex.quote(t) for t in only or [])
+            r = await self.sandbox.run(cwd, f"bash .upgrade/exam.sh {args}".strip(), 900)
         except OSError as e:
             raise RuntimeError(f"песочница недоступна: {e}") from e
         out = (r.get("stdout") or "") + (r.get("stderr") or "")
-        return {**exam_counts(out), "code": r["code"], "tail": out[-2500:]}
+        return {**exam_counts(out), "code": r["code"], "tail": out[-2500:], "tests": exams.parse_junit(junit)}
+
+    def _baseline_file(self, tid: int) -> Path:
+        return self._base(tid).parent / "baseline_tests.json"
+
+    async def _judge(self, tid: int, base_counts: dict[str, int], res: dict[str, Any]) -> tuple[bool, str]:
+        """Test by test against the baseline; a test that broke gets one rerun (a flaky one is not a regression)."""
+        try:
+            base_tests = json.loads(self._baseline_file(tid).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            base_tests = {}
+        if not base_tests or not res.get("tests"):  # no per-test results: the old rule by numbers
+            ok = exam_ok(base_counts, res)
+            return ok, ("" if ok else "по числу тестов")
+        now = dict(res["tests"])
+        c = exams.compare(base_tests, now)
+        if c["regressions"] or c["new_failing"] or c["other_reason"]:
+            suspects = c["regressions"] + c["new_failing"] + c["other_reason"]
+            again = await self._exam(tid, only=[exams.node_id(t) for t in suspects][:60])
+            for t, o in (again.get("tests") or {}).items():
+                if o == exams.PASS and t in now:
+                    now[t] = "flaky-passed"
+            flaky = [t for t, o in now.items() if o == "flaky-passed"]
+            now = {t: (exams.PASS if o == "flaky-passed" else o) for t, o in now.items()}
+            c = exams.compare(base_tests, now)
+            if flaky:
+                c["flaky"] = flaky
+        text = exams.summary(c) + (f"\nмигающие (прошли при повторе): {len(c['flaky'])}" if c.get("flaky") else "")
+        return c["ok"], text
 
     def _child(self, task: dict[str, Any], request: str, title: str) -> int:
         tid = task["id"]
@@ -726,6 +765,8 @@ class UpgradeControl:
             (work / ".upgrade").mkdir(exist_ok=True)
             (work / ".upgrade" / "exam.sh").write_text(EXAM_SH, encoding="utf-8")
             baseline = await self._exam(tid, install=True)
+            self._baseline_file(tid).parent.mkdir(parents=True, exist_ok=True)
+            self._baseline_file(tid).write_text(json.dumps(baseline.get("tests") or {}), encoding="utf-8")
             self.tasks.note(tid, "exam", "до правки:\n" + baseline["tail"][-2500:])
             if baseline["failed"] or baseline["errors"]:
                 from . import bugs
@@ -758,17 +799,19 @@ class UpgradeControl:
         if stage == "exam":
             res = await self._exam(tid)
             base = cp.get("baseline") or {"passed": 0, "failed": 0, "errors": 0}
-            if not exam_ok(base, res):
+            ok, by_test = await self._judge(tid, base, res)
+            self.tasks.note(tid, "exam", "после правки:\n" + by_test[:2500])
+            if not ok:
                 rounds = int(cp.get("fix_rounds") or 0)
                 summary = (f"было: {base['passed']} прошло / {base['failed'] + base['errors']} с ошибкой; стало: "
-                           f"{res['passed']} / {res['failed'] + res['errors']}")
+                           f"{res['passed']} / {res['failed'] + res['errors']}\n{by_test}")
                 if rounds >= MAX_FIX_ROUNDS:
                     return self._end(task, title, "failed", f"не прошло экзамен ({summary})\n{res['tail'][-800:]}")
                 child = self._child(task, FIX_PROMPT.format(title=title, exam=summary + "\n" + res["tail"]), title)
                 self.tasks.update_checkpoint(tid, stage="code", child=child, fix_rounds=rounds + 1)
                 raise Suspend([child], f"исправляю после экзамена: {title}")
             cp = self.tasks.update_checkpoint(tid, exam={k: res[k] for k in ("passed", "failed", "errors")},
-                                              stage="review")
+                                              exam_by_test=by_test[:1500], stage="review")
             stage = "review"
 
         if stage == "review":
@@ -781,15 +824,31 @@ class UpgradeControl:
             probs = patch_problems(patch, self.s.secret_values())
             if probs:
                 return self._end(task, title, "rejected", "; ".join(probs))
-            raw = await critic.ask_strong(self.m, task, [
-                {"role": "system", "content": REVIEW_PROMPT},
-                {"role": "user", "content": f"Заявлено: {json.dumps(prop, ensure_ascii=False)[:3000]}\n\n"
-                                            f"Экзамен: {cp.get('exam')} (до правки: {cp.get('baseline')})\n\n"
-                                            f"Правка:\n{patch[:60_000]}"}],
-                competency="coding", sensitive=False, max_tokens=1500)
-            v = review_verdict(raw)
+            weak = exams.weakened(self._base(tid), self._work(tid))
+            guarded = exams.protected_changes(changed, self._base(tid), self._work(tid))
+            v = cp.get("review_v")
+            if not v:  # asked once: the owner's «Да» below re-enters this stage
+                raw = await critic.ask_strong(self.m, task, [
+                    {"role": "system", "content": REVIEW_PROMPT},
+                    {"role": "user", "content": f"Заявлено: {json.dumps(prop, ensure_ascii=False)[:3000]}\n\n"
+                                                f"Экзамен: {cp.get('exam')} (до правки: {cp.get('baseline')})\n"
+                                                f"{cp.get('exam_by_test') or ''}\n"
+                                                + (f"Ослабление тестов: {'; '.join(weak)}\n" if weak else "")
+                                                + f"\nПравка:\n{patch[:60_000]}"}],
+                    competency="coding", sensitive=False, max_tokens=1500)
+                v = review_verdict(raw)
+                cp = self.tasks.update_checkpoint(tid, review_v=v)
             if v["verdict"] != "ship":
                 return self._end(task, title, "rejected", f"ревьюер: {str(v.get('notes') or '')[:400]}")
+            if weak or guarded:
+                # free to do it, but the owner sees it first: these are what make the freedom safe
+                what = ([f"ослабляет тесты: {'; '.join(weak)[:700]}"] if weak else []) + \
+                       ([f"меняет страховку: {', '.join(guarded)[:400]}"] if guarded else [])
+                question = (f"🧬 Самоулучшение #{tid} «{title[:120]}» прошло экзамен и ревью, но " + " и ".join(what)
+                            + ". Выкатить?")
+                if not approvals.ask(self.tasks, task, approvals.short_key(f"upgrade-guard|{tid}|{patch}"),
+                                     question):
+                    return self._end(task, title, "rejected", "владелец не разрешил: " + "; ".join(what)[:400])
             pdir = self.update_dir / "patches"
             pdir.mkdir(parents=True, exist_ok=True)
             (pdir / f"{tid}.patch").write_text(patch, encoding="utf-8")
