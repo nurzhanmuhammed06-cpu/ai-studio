@@ -1023,6 +1023,9 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
     if word in ("bugs", "ошибки"):
         from . import bugs
         return bugs.command(s, rest, chat=chat), None
+    if word in ("self", "reflect", "rate"):
+        from . import reflect
+        return reflect.command(s, word, rest, chat, actor), None
     if word in ("schedule", "расписание"):
         from . import schedule
         return schedule.command(s, chat, rest)

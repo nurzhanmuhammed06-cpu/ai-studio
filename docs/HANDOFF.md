@@ -147,15 +147,19 @@
 - Тесты: `.venv/bin/python -m pytest -q` (194 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
-- **Wayne работает на AWS** (бесплатный план, $100 кредитов, до 03.06.2027; аккаунт разрешает только регион
-  ap-southeast-2 Сидней): EC2 c7i-flex.large, IP 52.62.207.124, пользователь ubuntu, Docker Compose
-  (`studio`, `sandbox`). SSH-ключ к нему лежит на старом сервере Oracle (`~/.ssh/aws_wayne`), владелец заходит
-  через Oracle: `ssh -i ~/.ssh/aws_wayne ubuntu@52.62.207.124`. Кредиты кончатся примерно через 1,5 месяца.
+- **Bruce работает на Oracle A1** (с 04.12.2026; бесплатно навсегда, Франкфурт): VM.Standard.A1.Flex 4 OCPU /
+  24 ГБ, aarch64, IP 130.61.170.124, Tailscale 100.118.221.5, пользователь ubuntu, вход
+  `ssh -i a1_ssh ubuntu@130.61.170.124`. Docker Compose (`studio`, `sandbox`), репозиторий на ветке
+  `claude/quirky-thompson-kfy9b6`, службы `wayne-update.path` и `wayne-host.path` установлены.
+  В `.env`: WORKER_API_BIND=100.118.221.5, MAX_PARALLEL_TASKS=5, STUDIO_MEM_LIMIT=12g.
+- **AWS** (EC2 c7i-flex.large, Сидней, IP 52.62.207.124, кредиты до ~середины января): бот там ОСТАНОВЛЕН
+  (`docker compose stop`), данные на 04.12 сохранены — это запасной сервер. Идеи использования — docs/20-freedom-plan.md.
+- **Мост Claude Code → серверы**: ops/README.md (GitHub Actions, окружение `servers`, секрет SSH_KEY).
 - **Старый Oracle** (E2.1.Micro, 1 ГБ, ubuntu@wayne, 92.6.134.216): бот там остановлен; крутится `a1hunter`
   (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (лесенка размеров 4/24 → 3/18 → 2/12 → 1/6 в каждой зоне, берёт самый большой свободный) и пишет в
   Telegram. Когда найдёт — перенести Wayne туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
 - **Azure Windows-ВМ** (университетский тенант, без GPU, x64) — для Unity/Blender/GIMP. Рабочий установлен
-  (`C:\wayne-worker`, задача WayneWorker, Tailscale к AWS 100.87.101.81:8787), умеет blender, gimp, shell, unity.
+  (`C:\wayne-worker`, задача WayneWorker, Tailscale к ядру: был AWS 100.87.101.81:8787 — после переезда перевести на A1, см. 20-freedom-plan.md), умеет blender, gimp, shell, unity.
   Идут живые проверки /win, /image, /blender, /unity.
 - Ключи моделей в .env на AWS: Gemini, Groq, Cerebras, GitHub Models. Antigravity (Google One) — вход выполнен.
 - Ресурсы владельца: Google One, бесплатный ChatGPT (без Codex), GitHub Student Pack (появится 04–05.12),

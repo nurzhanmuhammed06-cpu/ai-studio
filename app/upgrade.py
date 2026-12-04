@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import re
 import shlex
 import shutil
@@ -36,6 +37,8 @@ from . import exam as exams
 from . import self_update as su
 from .cli_agents import AGENT_LABELS, successor
 from .executor import Deferred, PermanentError, Suspend
+
+log = logging.getLogger(__name__)
 
 SRC_PARTS = ("app", "tests", "scripts", "data", "worker", "docs", "AGENTS.md", "requirements.txt",
              "requirements-dev.txt", "pytest.ini", "sandbox")
@@ -718,6 +721,12 @@ class UpgradeControl:
                     extra += PLAN_TASK.format(n=planned["n"], text=planned["text"])
             else:
                 planned = None
+            from . import reflect  # Bruce's picture of himself from facts: improve the real weak spots
+            try:
+                extra += "\n\nМой портрет из фактов (app/reflect.py):\n" + reflect.portrait(self.db)[:3000]
+            except Exception:  # noqa: BLE001
+                log.debug("portrait failed", exc_info=True)
+            extra += reflect.prompt_block(self.db, "upgrade", tid)
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": PROPOSE_PROMPT},
                                                          {"role": "user", "content": report + extra}],
                                           competency="reasoning", sensitive=False, max_tokens=3000, heavy=True)

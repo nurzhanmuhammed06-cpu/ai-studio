@@ -137,7 +137,11 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     # Windows / GPU / live chat tools for the coding agents (app/agent_tools.py)
     from .agent_tools import AgentGpu, AgentTools
     from .host import HostTasks
-    executor.handlers = merge_handlers(executor.handlers, HostTasks(svc).handlers(), AgentGpu(svc).handlers())
+    from . import reflect
+    reflect.ensure(db)
+    executor.handlers = merge_handlers(executor.handlers, HostTasks(svc).handlers(), AgentGpu(svc).handlers(),
+                                       reflect.Reflection(svc).handlers())
+    executor.on_finish = lambda task: reflect.settle(db, task)
     svc.agent_tools = AgentTools(svc, settings.agent_tools_port)
     terminal.bruce = svc.agent_tools.conf()
     from .dispatch import start_work

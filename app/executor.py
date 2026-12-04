@@ -73,6 +73,7 @@ class Executor:
         self.retry_base_delay_s = retry_base_delay_s
         self.notify = notify
         self.on_error = None  # (task, error, traceback) → bug control (app/bugs.py)
+        self.on_finish = None  # (task) when it completed or failed → self-reflection (app/reflect.py)
         self.poll_interval_s = poll_interval_s
         self.max_defer_s = max_defer_s
         self.min_defer_s = min_defer_s
@@ -241,6 +242,13 @@ class Executor:
             await self._notify(tid, deferred=True)
 
     async def _notify(self, tid: int, *, deferred: bool = False, approval: bool = False) -> None:
+        if self.on_finish is not None and not deferred and not approval:
+            try:
+                task = self.engine.get(tid)
+                if task and task["status"] in ("completed", "failed"):
+                    self.on_finish(task)
+            except Exception:  # noqa: BLE001 — learning must never break the executor
+                log.debug("on_finish failed", exc_info=True)
         if self.notify:
             try:
                 task = self.engine.get(tid)

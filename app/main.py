@@ -164,6 +164,19 @@ async def bugfinder_watch(s, bot: Bot, interval_s: float = 60) -> None:
             log.exception("bug finder patrol failed")
 
 
+async def reflect_watch(s, interval_s: float = 600) -> None:
+    """Self-reflection (app/reflect.py): once a day Bruce reviews what went wrong and writes lessons."""
+    from . import reflect
+    await asyncio.sleep(interval_s)
+    while True:
+        try:
+            if reflect.due(s.db):
+                reflect.start_review(s)
+        except Exception:  # noqa: BLE001
+            log.exception("reflection tick failed")
+        await asyncio.sleep(interval_s)
+
+
 async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
     """Upgrade control's schedule and the canary of its last change; bug control starts fixing the worst bug."""
     from . import bugs, upgrade
@@ -206,7 +219,8 @@ async def run() -> None:
     except OSError as e:
         log.warning("agent tools not started: %s", e)
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
-                        upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot))
+                        upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot),
+                        reflect_watch(s))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve

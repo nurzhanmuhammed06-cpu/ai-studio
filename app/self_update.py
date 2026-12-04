@@ -121,7 +121,7 @@ def format_result(res: dict[str, Any]) -> str:
 
 
 INSTALL_HELP = (
-    "Чтобы /update заработал, один раз включите службу обновления на сервере AWS. С Oracle:\n"
-    "ssh -t -i ~/.ssh/aws_wayne ubuntu@52.62.207.124 'cd ~/ai-studio && git pull && "
+    "Чтобы /update заработал, один раз включите службу обновления на сервере (Oracle A1):\n"
+    "ssh -t -i a1_ssh ubuntu@130.61.170.124 'cd ~/ai-studio && git pull && "
     "sudo bash scripts/install_updater.sh'\n"
-    "После этого обновлять Wayne можно одной командой /update.")
+    "После этого обновлять Bruce можно одной командой /update.")

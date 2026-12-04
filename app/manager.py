@@ -185,13 +185,18 @@ class AIManager:
                 "synthesize": self.handle_synthesize}
 
     # ---- helpers ----------------------------------------------------------
-    def _system(self, query: str, sensitive: bool) -> str:
+    def _system(self, query: str, sensitive: bool, task: dict[str, Any] | None = None) -> str:
+        base = SYSTEM_PROMPT
+        db = getattr(self.tasks, "db", None)
+        if task is not None and db is not None:  # lessons from earlier tasks of this kind (app/reflect.py)
+            from . import reflect
+            base += reflect.prompt_block(db, task.get("kind") or "chat", task.get("id"))
         if not self.memory:
-            return SYSTEM_PROMPT
+            return base
         mems = self.memory.context_for(query, include_sensitive=sensitive)
         if not mems:
-            return SYSTEM_PROMPT
-        return SYSTEM_PROMPT + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
+            return base
+        return base + "\n\nЧто известно о пользователе и его делах:\n" + "\n".join(f"- {m}" for m in mems)
 
     async def _ask(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
                    sensitive: bool, **kw: Any) -> tuple[str, str]:
@@ -312,7 +317,7 @@ class AIManager:
             if route["kind"] != "chat":
                 return self.dispatch(task["chat_id"], route["kind"], text, task["priority"], route["project"])
         history = self.memory.recent_dialog(task["chat_id"]) if (self.memory and task.get("chat_id")) else []
-        system = self._system(text, sensitive)
+        system = self._system(text, sensitive, task)
         if self.state:
             try:
                 system += f"\n\n{STATE_RULES}\n\nСостояние системы:\n{self.state(task['id'])}"
@@ -436,7 +441,7 @@ class AIManager:
         user = (f"Общая цель: {root['request']}\n\n" if root else "") + \
                (f"Результаты предыдущих шагов:\n{context}\n\n" if context else "") + \
                f"Твой шаг:\n{task['request']}"
-        answer, model = await self._ask(task, [{"role": "system", "content": self._system(task["request"], sensitive)},
+        answer, model = await self._ask(task, [{"role": "system", "content": self._system(task["request"], sensitive, task)},
                                                {"role": "user", "content": user}],
                                         competency=cp.get("competency"), sensitive=sensitive)
         return answer
@@ -447,7 +452,7 @@ class AIManager:
         context = self._dependency_results(task)
         answer, model = await self._ask(
             task,
-            [{"role": "system", "content": self._system(text, sensitive)},
+            [{"role": "system", "content": self._system(text, sensitive, task)},
              {"role": "user", "content": f"Задача: {text}\n\nРезультаты шагов:\n{context}\n\n"
                                          "Собери из них один цельный, проверенный итоговый ответ. "
                                          "Убери повторы, отметь противоречия и то, что не удалось проверить."}],
