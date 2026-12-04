@@ -1,11 +1,16 @@
-# hosts: a1
-# 2026-12-04T22:29:22Z
-set -e
-export DEBIAN_FRONTEND=noninteractive
-sudo apt-get update -q >/dev/null
-sudo apt-get install -y -q fail2ban unattended-upgrades git >/dev/null
-curl -fsSL https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/quirky-thompson-kfy9b6/scripts/bootstrap_server.sh | SWAP_GB=8 BRANCH=claude/quirky-thompson-kfy9b6 bash
-sudo usermod -aG docker ubuntu
-sudo systemctl enable --now fail2ban >/dev/null
-grep -E '^(PasswordAuthentication|PermitRootLogin)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* 2>/dev/null || true
-free -g | sed -n 2,3p; docker --version; git -C ~/ai-studio log -1 --oneline; git -C ~/ai-studio rev-parse --abbrev-ref HEAD
+# hosts: runner
+# 2026-12-04T22:30:53Z
+set -o pipefail
+$S $AWS 'cd ~/ai-studio && sudo tar czf - --exclude=var/oci --exclude=var/backups .env var' | $S $A1 'cd ~/ai-studio && sudo tar xzf - && echo copied && sudo du -sh var'
+$S $A1 'bash -s' <<'IN'
+cd ~/ai-studio
+sudo sed -i -e 's/^WORKER_API_BIND=.*/WORKER_API_BIND=100.118.221.5/' -e 's/^MAX_PARALLEL_TASKS=.*/MAX_PARALLEL_TASKS=5/' .env
+sudo awk '!seen[$0]++' .env | sudo tee .env.tmp >/dev/null && sudo mv .env.tmp .env
+grep -q '^STUDIO_MEM_LIMIT=' .env || echo 'STUDIO_MEM_LIMIT=12g' | sudo tee -a .env >/dev/null
+sudo chmod 600 .env; sudo chown ubuntu:ubuntu .env
+sudo chown -R 10001:10001 var
+grep -E '^(WORKER_API_BIND|MAX_PARALLEL|STUDIO_MEM|INSTALL_)' .env
+time sudo docker compose build studio sandbox > /tmp/build.log 2>&1; echo "build exit $?"
+tail -25 /tmp/build.log
+sudo docker images | head
+IN
