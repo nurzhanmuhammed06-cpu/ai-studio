@@ -391,8 +391,8 @@ async def join(parts: list[Path], segments: list[dict[str, Any]], out: Path) -> 
         args += ["-i", str(p)]
     for i in range(len(parts)):
         # fps= on every input and after every concat: newer ffmpeg (Debian trixie, the server) refuses xfade on a
-        # stream whose frame rate is unknown, and concat's output has none ("current rate of 1/0 is invalid")
-        graph.append(f"[{i}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS[v{i}];[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
+        # stream whose frame rate is unknown; setpts and concat drop it there ("current rate of 1/0 is invalid"), so fps= last
+        graph.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS,fps={FPS}[v{i}];[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
     v, a, t = "v0", "a0", seg_duration(segments[0])
     for i in range(1, len(parts)):
         kind = segments[i].get("transition", "cut")
