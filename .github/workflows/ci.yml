@@ -20,6 +20,11 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
       - run: pip install -r requirements-dev.txt && playwright install --with-deps chromium
+      # the tests look for the browser at /opt/pw-browsers/chromium; without it 26 browser/video tests are skipped
+      - run: |
+          sudo mkdir -p /opt/pw-browsers
+          sudo ln -sf "$(find ~/.cache/ms-playwright -path '*/chrome-linux*/chrome' -type f | head -1)" /opt/pw-browsers/chromium
+          /opt/pw-browsers/chromium --version
       - run: python -m pytest -q -rfEs
   docker:
     strategy:

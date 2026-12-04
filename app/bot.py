@@ -75,7 +75,7 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("ping", "Проверить доступность"), ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "Bruce о себе: факты и уроки"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "Bruce о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"),
     ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -790,6 +790,16 @@ def build_router(s: Services) -> Router:
             await m.answer(text[:4000], parse_mode=None)
         await m.answer(bugs.command(s, command.args or "", tell=tell)[:4000], parse_mode=None)
         s.executor.wake()
+
+    @r.message(Command("selftest"))
+    async def selftest_cmd(m: Message):
+        from . import selftest
+
+        async def tell(text: str) -> None:
+            await m.answer(text, parse_mode=None)
+        started = selftest.start(s, tell)
+        await m.answer("🩺 Проверяю себя: база, песочница, модели, веб, службы, рабочие… Пришлю отчёт."
+                       if started else "🩺 Самопроверка уже идёт.", parse_mode=None)
 
     @r.message(Command("self", "reflect", "rate"))
     async def reflect_cmd(m: Message, command: CommandObject):

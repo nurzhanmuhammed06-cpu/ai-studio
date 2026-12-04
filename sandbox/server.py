@@ -19,7 +19,8 @@ MAX_OUT = 12_000
 MAX_TIMEOUT = 1800  # the whole test suite with browser tests; agents' long builds
 CLEAN_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp/home", "LANG": "C.UTF-8",
              "PYTHONUNBUFFERED": "1", "npm_config_cache": "/tmp/npm",
-             "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/ms-playwright")}
+             "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/ms-playwright"),
+             "CHROMIUM_PATH": os.environ.get("CHROMIUM_PATH", "/opt/pw-browsers/chromium")}
 
 
 def run(cwd: str, cmd: str, timeout: float) -> dict:
