@@ -1,22 +1,28 @@
 # hosts: a1
-# 2026-12-05T16:12:48Z
+# 2026-12-05T16:17:44Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 cat > /tmp/q.py <<'PY'
-import asyncio, os, httpx, urllib.parse
-import edge_tts
-print("edge-tts", edge_tts.__version__ if hasattr(edge_tts, "__version__") else "?")
-async def main():
-    for v in ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural"):
-        try:
-            await edge_tts.Communicate("Привет, это проверка голоса для ролика.", v).save("/tmp/e.mp3")
-            print(v, "OK", os.path.getsize("/tmp/e.mp3"))
-        except Exception as e:
-            print(v, "FAIL", type(e).__name__, str(e)[:150])
-    q = urllib.parse.quote("Привет, это проверка голоса для ролика.")
-    r = httpx.get(f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ru&q={q}", headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-    print("google", r.status_code, r.headers.get("content-type"), len(r.content))
-asyncio.run(main())
+import time
+from app.db import Database
+from app import monitor
+db = Database("/srv/var/studio.db")
+t=time.time(); monitor.stats(db, 24); print("stats %.2fs" % (time.time()-t))
+print(db.all("SELECT count(*) n FROM model_calls")[0], db.all("SELECT count(*) n FROM usage")[0])
+print(db.all("SELECT sql FROM sqlite_master WHERE tbl_name IN ('model_calls','usage') AND type='index'"))
+t=time.time(); db.all("SELECT * FROM usage WHERE ts > ?", (time.time()-86400,)) if 0 else None
+import os; print("db size MB", os.path.getsize("/srv/var/studio.db")//2**20)
 PY
 sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -8
-sudo docker compose exec -T studio sh -c 'pip install -q --target /tmp/et edge-tts==7.4.2 >/dev/null 2>&1; PYTHONPATH=/tmp/et python - ' < /tmp/q.py 2>&1 | tail -4
-sudo docker compose exec -T studio sh -c 'which espeak-ng piper 2>/dev/null; echo ---'
+for i in 1 2 3; do sudo docker compose exec -T studio python -c "
+import time,urllib.request
+t=time.time()
+try: urllib.request.urlopen('http://127.0.0.1:8080/api/models', timeout=30)
+except Exception as e: print(type(e).__name__, str(e)[:80])
+print('api %.2fs'%(time.time()-t))"; done
+sudo docker compose exec -T studio python -c "
+import time,urllib.request
+for u in ('/api/feed','/api/live','/api/limits'):
+  t=time.time()
+  try: urllib.request.urlopen('http://127.0.0.1:8080'+u, timeout=30)
+  except Exception as e: pass
+  print(u,'%.2fs'%(time.time()-t))"
