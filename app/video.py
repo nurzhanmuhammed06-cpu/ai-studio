@@ -620,7 +620,7 @@ class VideoBuilder:
 
     async def _final(self, joined: Path, final: Path, srt: Path | None, music: Path | None, length: float) -> None:
         """One last pass: music ducked under the voice, loudness −14 LUFS, subtitles burned in."""
-        cmd = ["ffmpeg", "-y", "-i", str(joined)]
+        cmd = ["ffmpeg", "-y", "-filter_threads", "1", "-filter_complex_threads", "1", "-i", str(joined)]
         if music:
             cmd += ["-stream_loop", "-1", "-i", str(music)]
             fade = max(length - 3, 0)
@@ -635,7 +635,7 @@ class VideoBuilder:
                      "BorderStyle=1,Outline=1.6,Shadow=0,MarginV=34")
             path = str(srt).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             af += f";[0:v]subtitles='{path}':force_style='{style}'[v]"
-            maps, vcodec = ["-map", "[v]"], X264
+            maps, vcodec = ["-map", "[v]"], [*X264, "-threads", "1"]
         else:
             maps, vcodec = ["-map", "0:v"], ["-c:v", "copy"]
         await run(cmd + ["-filter_complex", af, *maps, "-map", "[a]", "-t", f"{length:.2f}", *vcodec, *AAC,

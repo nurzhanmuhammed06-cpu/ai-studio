@@ -450,6 +450,14 @@ async function loadLimits() {
       ${a.note ? `<div class="muted small">${esc(a.note)}</div>` : ""}
       ${a.last_limit ? `<div class="small" style="color:var(--bad)" title="${esc(a.last_limit)}">последний отказ: ${esc(a.last_limit.slice(0, 140))}</div>` : ""}</div>`;
   };
+  $("#limitGenerators").innerHTML = (d.generators || []).map((g) => {
+    const resting = g.state === "отдыхает";
+    const state = resting && g.resting_until
+      ? `отдыхает — вернётся ${back(g.resting_until)} (через ${left(g.resting_until)})`
+      : "работает";
+    return `<div class="mcard"><div class="h"><span class="dot ${resting ? "warn" : "on"}"></span><span>${esc(g.label)}</span></div>
+      <div class="small">${esc(state)}</div>${g.why ? `<div class="muted small">Причина: ${esc(g.why)}</div>` : ""}</div>`;
+  }).join("") || '<div class="muted">Нет данных о встроенных генераторах.</div>';
   $("#limitAgents").innerHTML = [...d.agents, ...d.brains].map(card).join("") || '<div class="muted">Агенты не подключены.</div>';
   const u = d.upgrade, mo = d.month;
   $("#limitBudget").innerHTML = `<div class="mcard"><div class="h">Самоулучшение</div><div class="small">запусков агентов за сутки: <b>${u.used}</b> из ${u.budget}</div>${bar(u.used, u.budget)}<div class="muted small">остальное — для ваших задач (их запусков: ${u.other})</div></div>
