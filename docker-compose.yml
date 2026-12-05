@@ -41,6 +41,7 @@ services:
       - ./var/projects:/work
     mem_limit: 512m
     pids_limit: 256
+    init: true  # reaps orphaned processes: without it zombies filled pids_limit and exams failed with «fork»
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }

@@ -1,4 +1,4 @@
-"""Sandbox command runner for Wayne's coding agent.
+"""Sandbox command runner for KARA's coding agents.
 
 Runs in its own container with no secrets: only the project workspaces are mounted at /work. The bot
 sends POST /run {"cwd": "<dir under /work>", "cmd": "...", "timeout": 120} with the shared token and gets
@@ -9,7 +9,9 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import signal
 import subprocess
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,20 +25,39 @@ CLEAN_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp/home", "LANG"
              "CHROMIUM_PATH": os.environ.get("CHROMIUM_PATH", "/opt/pw-browsers/chromium")}
 
 
+def _kill_group(pgid: int) -> None:
+    """Whatever the command left behind (a browser, a server started with &, a test that hung) dies with it:
+    leftovers used to pile up until the container hit pids_limit and every exam failed with «fork: retry»."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run(cwd: str, cmd: str, timeout: float) -> dict:
     where = (ROOT / cwd).resolve()
     if ROOT not in where.parents and where != ROOT:
         return {"code": -1, "stdout": "", "stderr": "cwd outside /work"}
     where.mkdir(parents=True, exist_ok=True)
     os.makedirs("/tmp/home", exist_ok=True)
-    try:
-        p = subprocess.run(["bash", "-lc", cmd], cwd=where, env=CLEAN_ENV, capture_output=True, text=True,
-                           timeout=min(float(timeout), MAX_TIMEOUT))
-        return {"code": p.returncode, "stdout": p.stdout[-MAX_OUT:], "stderr": p.stderr[-MAX_OUT:]}
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"")[-MAX_OUT:] if isinstance(e.stdout, bytes) else (e.stdout or "")[-MAX_OUT:]
-        return {"code": -9, "stdout": out if isinstance(out, str) else out.decode(errors="replace"),
-                "stderr": f"timeout after {timeout}s"}
+    # output goes to files, not pipes: a leftover holding a pipe open made the call wait for the timeout
+    with tempfile.TemporaryFile("w+") as fo, tempfile.TemporaryFile("w+") as fe:
+        p = subprocess.Popen(["bash", "-lc", cmd], cwd=where, env=CLEAN_ENV, stdout=fo, stderr=fe, text=True,
+                             start_new_session=True)
+        try:
+            code = p.wait(timeout=min(float(timeout), MAX_TIMEOUT))
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        _kill_group(p.pid)
+        if timed_out:
+            p.wait()
+        fo.seek(0)
+        fe.seek(0)
+        out, err = fo.read()[-MAX_OUT:], fe.read()[-MAX_OUT:]
+    if timed_out:
+        return {"code": -9, "stdout": out, "stderr": f"timeout after {timeout}s"}
+    return {"code": code, "stdout": out, "stderr": err}
 
 
 class Handler(BaseHTTPRequestHandler):
