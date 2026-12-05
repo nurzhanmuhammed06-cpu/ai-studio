@@ -1,7 +1,7 @@
 # hosts: a1
-# 2026-12-05T23:02:32Z
+# 2026-12-05T23:03:12Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 mkdir -p ~/.kara-inbox && chmod 700 ~/.kara-inbox
-[ -f ~/.kara-inbox/key.txt ] || age-keygen -o ~/.kara-inbox/key.txt 2>/dev/null
-chmod 600 ~/.kara-inbox/key.txt
-grep -o "age1[a-z0-9]*" ~/.kara-inbox/key.txt | head -1
+[ -f ~/.kara-inbox/key.pem ] || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out ~/.kara-inbox/key.pem 2>/dev/null
+chmod 600 ~/.kara-inbox/key.pem
+openssl pkey -in ~/.kara-inbox/key.pem -pubout
