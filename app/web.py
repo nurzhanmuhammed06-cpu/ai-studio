@@ -538,6 +538,18 @@ class WebApp:
         self.s.executor.wake()
         return web.json_response({"ok": True, "id": tid})
 
+    async def task_hint(self, request: web.Request):
+        """«💡 Подсказать»: the owner's remark reaches the next model and agent calls of this task and its steps."""
+        from .tasks import add_hint
+        t = self._task(request)
+        text = str((await _json(request)).get("text") or "").strip()
+        if not text:
+            raise web.HTTPBadRequest(text="empty hint")
+        add_hint(self.db, t["id"], text)
+        self.s.tasks._event(t["id"], "progress", f"💡 подсказка владельца: {text[:200]}")
+        self.db.audit("web", "task_hint", "EXECUTE", str(t["id"]), text[:200])
+        return web.json_response({"ok": True})
+
     async def task_rate(self, request: web.Request):
         from . import reflect
         t = self._task(request)
@@ -921,7 +933,7 @@ class WebApp:
             web.get("/api/tasks", self.tasks), web.get("/api/tasks/{tid}", self.task),
             web.post("/api/tasks/{tid}/cancel", self.task_cancel), web.post("/api/tasks/{tid}/approve", self.task_approve),
             web.post("/api/tasks/{tid}/rate", self.task_rate),
-            web.post("/api/tasks/{tid}/retry", self.task_retry), web.post("/api/client-error", self.client_error),
+            web.post("/api/tasks/{tid}/retry", self.task_retry), web.post("/api/tasks/{tid}/hint", self.task_hint), web.post("/api/client-error", self.client_error),
             web.post("/api/tasks/{tid}/answer", self.task_answer),
             web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/calls", self.calls),
             web.get("/api/live", self.live),

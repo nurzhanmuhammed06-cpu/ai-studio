@@ -221,6 +221,13 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (e.target.closest("#notifyBtn")) { askNotify(); return; }
+  const hb = e.target.closest("[data-hint]");
+  if (hb) {
+    const text = prompt("Подсказка для задачи (дойдёт до следующих шагов моделей и агентов):") || "";
+    if (!text.trim()) return;
+    await api(`/api/tasks/${hb.dataset.hint}/hint`, { method: "POST", body: { text } });
+    toast("💡 Подсказка передана"); return;
+  }
   const rr = e.target.closest("[data-retry]");
   if (rr) {
     let note = "";
@@ -322,7 +329,7 @@ async function openTask(id) {
     ${t.result ? `<h4>Результат</h4><div class="md card">${md(t.result)}</div>` : ""}${t.error ? `<h4>Ошибка</h4><pre class="block" style="color:var(--bad)">${esc(t.error)}</pre>` : ""}
     ${mediaBox(t.media)}
     <h4>Ход работы</h4><div class="timeline">${ev || '<span class="muted">пусто</span>'}</div>${kids}${calls}
-    ${ACTIVE.includes(t.status) ? `<p><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}
+    ${ACTIVE.includes(t.status) ? `<p style="display:flex;gap:8px"><button class="btn" data-hint="${t.id}">💡 Подсказать</button><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}
     ${["completed", "failed", "cancelled"].includes(t.status) && !["step", "reflect"].includes(t.kind) ? `<p style="display:flex;gap:8px"><button class="btn small" data-retry="${t.id}">🔁 Повторить</button><button class="btn small" data-retry="${t.id}" data-other="1">✏️ Сделай иначе</button></p>` : ""}`);
 }
 function modal(html) { $("#modalBody").innerHTML = html; $("#modal").classList.remove("hidden"); }
@@ -712,7 +719,7 @@ async function loadLive() {
         : '<div class="small muted">ждёт ответа модели…</div>';
       const think = e.thinking ? `<div class="small muted">Как думает:</div><pre class="stream think">${esc(e.thinking.slice(-3000))}</pre>` : "";
       const open = LIVE_OPEN.has(e.id);
-      return `<div class="card live-card"><div class="top"><span class="dot on pulse"></span><b>${esc(e.model === "—" ? "выбирает модель" : e.model)}</b> <span class="pill">${src}</span><span class="muted small" style="margin-left:auto">${secs(e.elapsed_s)}</span>${e.task ? `<button class="btn small danger" data-cancel="${e.task.root?.id || e.task.id}" title="Отменить всю задачу">⏹ Остановить</button>` : ""}</div>
+      return `<div class="card live-card"><div class="top"><span class="dot on pulse"></span><b>${esc(e.model === "—" ? "выбирает модель" : e.model)}</b> <span class="pill">${src}</span><span class="muted small" style="margin-left:auto">${secs(e.elapsed_s)}</span>${e.task ? `<button class="btn small" data-hint="${e.task.root?.id || e.task.id}" title="Подсказка дойдёт до следующих шагов">💡 Подсказать</button><button class="btn small danger" data-cancel="${e.task.root?.id || e.task.id}" title="Отменить всю задачу">⏹ Остановить</button>` : ""}</div>
         <div class="small">${taskLine(e.task)}</div>${tried}
         <details data-live="${e.id}" ${open ? "open" : ""}><summary class="small">Что ему поручили</summary><pre class="stream">${esc(e.prompt.slice(-4000))}</pre></details>
         ${think}${out}</div>`;

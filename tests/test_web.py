@@ -292,3 +292,22 @@ async def test_task_search_and_retry_with_a_remark(client):
     assert new["request"].startswith("сделай видео про кота") and "покороче" in new["request"] and f"#{a}" in new["request"]
     r = await (await c.post(f"/api/tasks/{b}/retry", json={}, headers=H)).json()
     assert s.tasks.get(r["id"])["request"] == "напиши стих про море"
+
+
+@pytest.mark.asyncio
+async def test_owner_hint_reaches_the_next_calls_of_the_task_and_its_steps(client):
+    c, s, _ = client
+    await login(c)
+    from app.tasks import hints_block, hints_for
+    root = s.tasks.create("сделай игру змейка", kind="deep", goal="Змейка")
+    step = s.tasks.create("код змейки", kind="code", parent_id=root)
+    other = s.tasks.create("стих", kind="writing")
+    assert (await c.post(f"/api/tasks/{root}/hint", json={"text": "сделай поле 30×30"})).status == 403
+    assert (await c.post(f"/api/tasks/{root}/hint", json={"text": "  "}, headers=H)).status == 400
+    assert (await c.post(f"/api/tasks/{root}/hint", json={"text": "сделай поле 30×30"}, headers=H)).status == 200
+    assert hints_for(s.db, step) == ["сделай поле 30×30"] and hints_for(s.db, other) == []
+    assert "поле 30×30" in hints_block(s.db, step)
+    assert "поле 30×30" in s.manager._system("x", False, s.tasks.get(step))  # the next model call sees it
+    assert "поле 30×30" not in s.manager._system("x", False, s.tasks.get(other))
+    ev = s.db.all("SELECT detail FROM task_events WHERE task_id=?", (root,))
+    assert any("подсказка владельца" in (e["detail"] or "") for e in ev)

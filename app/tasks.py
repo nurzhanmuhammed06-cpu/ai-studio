@@ -248,3 +248,36 @@ class TaskEngine:
             "INSERT INTO task_events(task_id, event, detail, at) VALUES(?,?,?,?)",
             (task_id, event, detail, time.time()),
         )
+
+
+# --- the owner's hints to a running task (the «💡 Подсказать» button in the web app's «Работа») ---------------
+HINTS_SQL = ("CREATE TABLE IF NOT EXISTS task_hints (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, "
+             "text TEXT NOT NULL, at REAL NOT NULL)")
+
+
+def add_hint(db, task_id: int, text: str) -> None:
+    db.execute(HINTS_SQL)
+    db.execute("INSERT INTO task_hints(task_id, text, at) VALUES(?,?,?)", (task_id, text.strip()[:2000], time.time()))
+
+
+def hints_for(db, task_id: int | None) -> list[str]:
+    """The owner's hints to this task and to every task above it (a hint to a big task reaches all its steps)."""
+    if not task_id:
+        return []
+    db.execute(HINTS_SQL)
+    ids, cur, seen = [], task_id, set()
+    while cur and cur not in seen and len(ids) < 20:
+        seen.add(cur)
+        ids.append(cur)
+        row = db.one("SELECT parent_id FROM tasks WHERE id=?", (cur,))
+        cur = row["parent_id"] if row else None
+    rows = db.all(f"SELECT text FROM task_hints WHERE task_id IN ({','.join('?' * len(ids))}) ORDER BY id", tuple(ids))
+    return [r["text"] for r in rows][-10:]
+
+
+def hints_block(db, task_id: int | None) -> str:
+    h = hints_for(db, task_id)
+    if not h:
+        return ""
+    return ("\n\nПодсказки владельца к этой задаче (он прислал их, пока ты работал; учти обязательно):\n"
+            + "\n".join(f"- {x}" for x in h))

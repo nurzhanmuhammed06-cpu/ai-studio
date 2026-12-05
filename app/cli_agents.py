@@ -221,6 +221,9 @@ class CLIAgent:
         started = time.time()
         term = self.term_config(cwd, task_id)
         env = self.env()
+        if task_id:
+            from .tasks import hints_block
+            prompt += hints_block(self.db, task_id)
         if term:
             prompt += TERMINAL_HINT + (bruce_hint(bool(self.db.get_setting("agents_secrets", False)))
                                          if self.terminal and self.terminal.bruce else "")

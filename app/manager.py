@@ -191,6 +191,8 @@ class AIManager:
         if task is not None and db is not None:  # lessons from earlier tasks of this kind (app/reflect.py)
             from . import reflect
             base += reflect.prompt_block(db, task.get("kind") or "chat", task.get("id"))
+            from .tasks import hints_block
+            base += hints_block(db, task.get("id"))
         if not self.memory:
             return base
         mems = self.memory.context_for(query, include_sensitive=sensitive)
