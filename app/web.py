@@ -821,7 +821,7 @@ class WebApp:
     async def desktops(self, request: web.Request):
         from . import desktops as dk
         items = dk.machines(self.s.settings)
-        ups = await asyncio.gather(*(dk.reachable(d.host, d.port) for d in items))
+        ups = await asyncio.gather(*(dk.reachable_cached(d.host, d.port) for d in items))
         power = ""
         if self.s.vm is not None:
             try:

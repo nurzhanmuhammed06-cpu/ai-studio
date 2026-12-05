@@ -109,3 +109,19 @@ async def test_desktops_open_only_over_tailscale_and_proxy_guacamole(client, mon
         assert (await c.get("/desk/app.js")).status == 403
     finally:
         await gs.close()
+
+
+async def test_reachability_is_checked_at_most_once_a_minute(monkeypatch):
+    calls = []
+
+    async def probe(host, port, timeout=2.0):
+        calls.append(host)
+        return True
+    monkeypatch.setattr(dk, "reachable", probe)
+    dk._SEEN.clear()
+    assert await dk.reachable_cached("100.1.1.1", 5901) and await dk.reachable_cached("100.1.1.1", 5901)
+    assert calls == ["100.1.1.1"]
+    monkeypatch.setattr(dk.time, "time", lambda: 10 ** 10)
+    await dk.reachable_cached("100.1.1.1", 5901)
+    assert len(calls) == 2
+

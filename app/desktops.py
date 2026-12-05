@@ -137,3 +137,19 @@ async def reachable(host: str, port: int, timeout: float = 2.0) -> bool:
     except OSError:
         pass
     return True
+
+
+_SEEN: dict[tuple[str, int], tuple[float, bool]] = {}
+CHECK_EVERY_S = 60
+
+
+async def reachable_cached(host: str, port: int) -> bool:
+    """reachable(), at most once a minute per machine: each check is a connection without a password, and VNC
+    servers count those (TigerVNC blacklisted the gateway after five, 05.12)."""
+    now = time.time()
+    seen = _SEEN.get((host, port))
+    if seen and now - seen[0] < CHECK_EVERY_S:
+        return seen[1]
+    up = await reachable(host, port)
+    _SEEN[(host, port)] = (now, up)
+    return up
