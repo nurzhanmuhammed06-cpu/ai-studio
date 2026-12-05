@@ -766,7 +766,8 @@ class UpgradeControl:
         who, skip = successor(self.agents, agent_choice(self.db))
         self.tasks.checkpoint(cid, {"project": f"upgrade-{tid}", "quiet": True, "max_steps": 40,
                                     "agent_timeout_s": 3600,  # time to run the tests and fix in the terminal
-                                    "prefer_agent": who, "skip_agents": skip})
+                                    "prefer_agent": who, "skip_agents": skip,
+                                    "trust_agent": True})  # the exam, fix round and review below check it
         self.tasks.note(tid, "handoff", f"код пишет: {AGENT_LABELS.get(who, who)}")
         if self.claude is not None and who == "claude-code":
             self.claude.approve(cid)  # the owner's Claude Code is worth spending on making KARA better

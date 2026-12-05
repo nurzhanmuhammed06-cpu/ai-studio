@@ -19,7 +19,7 @@ import httpx
 from . import approvals, critic
 from .manager import pin_of
 from .cli_agents import delegate
-from .executor import PermanentError
+from .executor import Deferred, PermanentError
 from .projects import detect_and_plan, make_zip, safe_path, strip_fences
 
 MAX_STEPS = 30
@@ -140,6 +140,11 @@ class CodeAgent:
                                         timeout_s=int(cp.get("agent_timeout_s") or 1800))
             if res:
                 log.append(f"{res.agent}: написал код")
+                if cp.get("trust_agent"):
+                    # self-improvement: the parent runs the full exam, a fix round and a review itself — a second
+                    # pass by the free models adds nothing and stalled on «нет доступной модели» (task #87)
+                    self.tasks.update_checkpoint(tid, delegated=True, log=log)
+                    return f"{res.agent}: {res.text[:3000]}\n\nШаги: {len(log)}"
                 last_obs = (f"{res.agent} уже выполнил задачу в этой папке и сообщает:\n{res.text[:OBS_LIMIT]}\n\n"
                             "Теперь проверь: запусти программу и тесты, исправь ошибки, затем done.")
             elif tried:
@@ -155,10 +160,18 @@ class CodeAgent:
                         f"Шаг {len(log) + 1} из {max_steps}.\n\nФайлы проекта:\n{self._tree(root)}\n\n"
                         + ("Предыдущие шаги:\n" + "\n".join(log[-12:]) + "\n\n" if log else "")
                         + (f"Результат последнего действия:\n{last_obs}" if last_obs else ""))
-                raw, _ = await self.m._ask(task, [{"role": "system", "content": SYSTEM},
-                                                  {"role": "user", "content": user}],
-                                           competency="coding", sensitive=False, allow_claude=False,
-                                           max_tokens=8192, min_quality=MIN_QUALITY, timeout_s=180)
+                try:
+                    raw, _ = await self.m._ask(task, [{"role": "system", "content": SYSTEM},
+                                                      {"role": "user", "content": user}],
+                                               competency="coding", sensitive=False, allow_claude=False,
+                                               max_tokens=8192, min_quality=MIN_QUALITY, timeout_s=180)
+                except Deferred:
+                    if not any(x.endswith(": написал код") for x in log):
+                        raise  # nobody did the work yet: wait for a model
+                    # a strong agent already wrote and ran it; only the extra check has no model right now
+                    summary = "Код написал сильный агент; проверка бесплатными моделями пропущена (нет свободной модели)."
+                    log.append("проверка бесплатными моделями пропущена: нет свободной модели")
+                    break
                 try:
                     action = parse_tool(raw)
                 except (ValueError, json.JSONDecodeError) as e:

@@ -239,8 +239,8 @@ pre.block { background: var(--code); border: 1px solid var(--line); border-radiu
   .scrim.open { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 25; }
   #menuBtn { display: inline-flex; }
   .topbar { padding-top: calc(10px + env(safe-area-inset-top)); }
-  .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--line); background: var(--bg2); padding-bottom: env(safe-area-inset-bottom); }
-  .tabbar a { display: grid; justify-items: center; font-size: 11px; color: var(--muted); padding: 7px 0 6px; }
+  .tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-top: 1px solid var(--line); background: var(--bg2); padding-bottom: env(safe-area-inset-bottom); }
+  .tabbar a { display: grid; justify-items: center; font-size: 10px; white-space: nowrap; overflow: hidden; color: var(--muted); padding: 7px 0 6px; }
   .tabbar a i { font-style: normal; font-size: 19px; line-height: 1.2; }
   .tabbar a.active { color: var(--accent); }
   .app:has(#view-chat:not(.hidden)) .tabbar { display: none; }

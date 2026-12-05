@@ -243,3 +243,42 @@ def test_agy_brain_is_off_by_default_and_skips_a_resting_antigravity(db, tmp_pat
     assert brain.active()
     agy.rest("Resets in 151h")
     assert not brain.active()
+
+
+def _claude_writes(s, tmp_path):
+    claude = fake_cli(tmp_path, "claude", "printf 'print(42)\\n' > main.py\necho '{\"result\":\"Создал main.py\"}'\n")
+    s.claude_agent.path, s.claude_agent.installed_enabled = claude, True
+    s.claude.enabled, s.claude.cli_path = True, claude
+    s.claude_agent.set_on(True)
+    s.codex.installed_enabled = False
+
+
+async def test_self_improvement_trusts_the_agent_no_free_model_pass(make_services, tmp_path):
+    """Task #87 (05.12.2026): Codex had written the change, then the extra check by free models stalled on «нет
+    доступной модели». A self-improvement child is checked by the parent's exam and review, so it ends here."""
+    asked = []
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=lambda m: asked.append(1) or "{}"))
+    _claude_writes(s, tmp_path)
+    tid = s.tasks.create("правка", kind="code", chat_id=OWNER)
+    s.tasks.checkpoint(tid, {"quiet": True, "trust_agent": True, "prefer_agent": "claude-code"})
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "Создал main.py" in t["result"] and asked == []
+
+
+async def test_no_free_model_after_the_agent_did_the_work_still_finishes(make_services, tmp_path):
+    def down(messages):
+        raise RuntimeError("503 service unavailable")
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=down))
+    _claude_writes(s, tmp_path)
+    tid = s.tasks.create("напиши скрипт", kind="code", chat_id=OWNER)
+    s.tasks.checkpoint(tid, {"quiet": True, "prefer_agent": "claude-code"})
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "проверка бесплатными моделями пропущена" in t["result"]

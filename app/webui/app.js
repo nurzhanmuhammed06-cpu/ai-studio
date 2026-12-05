@@ -134,7 +134,7 @@ function setLed(state, title) {
 }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", settings: "Настройки" };
+const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -147,7 +147,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -426,6 +426,35 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------- models ----------
+// ---------- limits ----------
+const left = (t) => { const mins = Math.ceil(Math.max(0, t - Date.now() / 1000) / 60), h = Math.floor(mins / 60), m = mins % 60; return h >= 24 ? `${Math.floor(h / 24)} д ${h % 24} ч` : h ? `${h} ч${m ? " " + m + " мин" : ""}` : `${m} мин`; };
+const back = (t) => new Date(t * 1000).toLocaleString("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+function bar(used, max) {
+  if (!max) return "";
+  const p = Math.min(100, Math.round(100 * used / max)), c = p >= 90 ? "var(--bad)" : p >= 70 ? "var(--warn, #e0a030)" : "var(--accent2)";
+  return `<div class="meter" title="${used} из ${max}"><i style="width:${p}%;background:${c}"></i></div>`;
+}
+async function loadLimits() {
+  const d = await api("/api/limits");
+  const card = (a) => {
+    const st = a.rest_until ? ["warn", `⏳ лимит исчерпан — вернётся ${back(a.rest_until)} (через ${left(a.rest_until)})`]
+      : a.available === false ? ["", "не установлен"] : a.on === false ? ["", "выключен"] : ["on", "✓ доступен"];
+    return `<div class="mcard"><div class="h"><span class="dot ${st[0]}"></span><span>${esc(a.label)}</span></div>
+      <div class="small">${esc(st[1])}</div><div class="nums"><div><b>${a.calls_24h}</b>вызовов за сутки</div></div>
+      ${a.note ? `<div class="muted small">${esc(a.note)}</div>` : ""}
+      ${a.last_limit ? `<div class="small" style="color:var(--bad)" title="${esc(a.last_limit)}">последний отказ: ${esc(a.last_limit.slice(0, 140))}</div>` : ""}</div>`;
+  };
+  $("#limitAgents").innerHTML = [...d.agents, ...d.brains].map(card).join("") || '<div class="muted">Агенты не подключены.</div>';
+  const u = d.upgrade, mo = d.month;
+  $("#limitBudget").innerHTML = `<div class="mcard"><div class="h">🧬 Самоулучшение</div><div class="small">запусков агентов за сутки: <b>${u.used}</b> из ${u.budget}</div>${bar(u.used, u.budget)}<div class="muted small">остальное — для ваших задач (их запусков: ${u.other})</div></div>
+    <div class="mcard"><div class="h">💳 Платные модели за 30 дней</div><div class="small"><b>$${mo.cost}</b>${mo.budget ? ` из $${mo.budget}` : " (бюджет 0 — платные не используются)"}</div>${bar(mo.cost, mo.budget)}</div>`;
+  const stRu = (m) => m.resume_in_s ? `⏳ пауза ещё ${Math.ceil(m.resume_in_s / 60)} мин${m.kind && m.kind !== "ok" ? " (" + esc(m.kind) + ")" : ""}` : m.kind === "ok" ? "✓ работает" : m.kind ? esc(m.kind) : "ещё не вызывалась";
+  $("#limitModels").innerHTML = "<tr><th>Модель</th><th>В минуту</th><th>За сутки</th><th>Состояние</th></tr>" + d.models
+    .sort((a, b) => b.day / (b.rpd || 1) - a.day / (a.rpd || 1)).map((m) => `<tr><td>${esc(m.id)}${m.local ? ' <span class="pill">локальная</span>' : ""}</td>
+      <td>${m.minute} / ${m.rpm}${bar(m.minute, m.rpm)}</td><td>${m.day} / ${m.rpd}${bar(m.day, m.rpd)}</td>
+      <td class="small" title="${esc(m.last_error || "")}">${stRu(m)}</td></tr>`).join("");
+}
+
 async function loadModels() {
   const d = await api("/api/models");
   const st = d.settings, c = st.claude;

@@ -37,6 +37,7 @@
       <a data-view="monitor">🖥<span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
       <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
       <a data-view="models">🧠<span>Модели</span></a>
+      <a data-view="limits">📊<span>Лимиты</span></a>
       <a data-view="settings">⚙️<span>Настройки</span></a>
     </nav>
     <div class="convs-title muted">Чаты</div>
@@ -167,6 +168,16 @@
       <button class="btn wide" id="moreCalls">Ещё</button>
     </section>
 
+    <section class="view hidden" id="view-limits">
+      <div class="muted small">Сколько каждый ИИ уже потратил из своих лимитов, кто отдыхает после лимита и когда вернётся.</div>
+      <h2>Агенты на ваших подписках</h2>
+      <div class="grid models" id="limitAgents"></div>
+      <h2>Расход</h2>
+      <div class="grid models" id="limitBudget"></div>
+      <h2>Бесплатные модели по API <span class="muted small">запросов в минуту и за сутки</span></h2>
+      <div class="card table-wrap"><table class="table" id="limitModels"></table></div>
+    </section>
+
     <section class="view hidden" id="view-settings">
       <div class="settings" id="settingsBox"></div>
     </section>
@@ -179,6 +190,7 @@
     <a data-view="monitor"><i>🖥</i>Монитор</a>
     <a data-view="live"><i>⚡</i>Работа</a>
     <a data-view="models"><i>🧠</i>Модели</a>
+    <a data-view="limits"><i>📊</i>Лимиты</a>
   </nav>
 </div>
 

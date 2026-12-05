@@ -256,6 +256,64 @@ def _agents(s) -> list:
     return [a for a in (s.claude_agent, s.antigravity, s.copilot, s.codex) if a is not None]
 
 
+LIMIT_WORDS = ("limit", "quota", "rate", "exceeded", "resets", "лимит", "429", "credit", "usage")
+
+
+def limits_view(s, now: float | None = None) -> dict[str, Any]:
+    """The «Лимиты» tab: how much of every model's and agent's allowance is used, who rests after a limit and
+    until when, the agents' daily share for self-improvement and the month's spend."""
+    from . import upgrade as up
+    from .cli_agents import AGENT_LABELS
+    now = now or time.time()
+    db, r = s.db, s.router
+    health = {h["id"]: h for h in r.health()}
+    day = {(x["provider"], x["model"]): x["n"] for x in db.all(
+        "SELECT provider, model, COUNT(*) AS n FROM usage WHERE at>? GROUP BY provider, model", (now - 86400,))}
+    models = []
+    for m in r.models:
+        q = r._minute.get(m.id) or ()
+        h = health.get(m.id) or {}
+        models.append({"id": m.id, "provider": m.provider, "local": m.local,
+                       "minute": sum(1 for t in q if now - t <= 60), "rpm": m.rpm,
+                       "day": int(day.get((m.provider, m.model), 0)), "rpd": m.rpd,
+                       "state": h.get("state"), "kind": h.get("kind"), "resume_in_s": h.get("resume_in_s") or 0,
+                       "last_error": h.get("last_error")})
+
+    def last_limit(name: str) -> str | None:
+        row = db.one("SELECT COALESCE(error, '') || ' ' || COALESCE(output, '') AS t FROM model_calls "
+                     "WHERE model=? AND ok=0 ORDER BY id DESC LIMIT 1", (name,))
+        text = " ".join(str(row["t"] if row else "").split())
+        return text[:240] if any(w in text.lower() for w in LIMIT_WORDS) else None
+
+    calls = {x["model"]: x["n"] for x in db.all(
+        "SELECT model, COUNT(*) AS n FROM model_calls WHERE source='agent' AND at>? GROUP BY model", (now - 86400,))}
+    agents = []
+    if s.claude is not None:
+        until = s.claude.resting_until()
+        agents.append({"id": "claude-code", "label": AGENT_LABELS["claude-code"], "available": s.claude.available(),
+                       "on": s.claude.mode.value != "OFF", "rest_until": until if until > now else None,
+                       "calls_24h": max(int(calls.get("claude-code", 0)), s.claude.usage_today()),
+                       "note": s.claude.status(), "last_limit": last_limit("claude-code")})
+    for a in (s.codex, s.antigravity, s.copilot):
+        if a is None:
+            continue
+        until = a.rest_until()
+        agents.append({"id": a.name, "label": AGENT_LABELS.get(a.name, a.name), "available": a.available(),
+                       "on": a.is_on(), "rest_until": until if until > now else None,
+                       "calls_24h": int(calls.get(a.name, 0)), "last_limit": last_limit(a.name)})
+    brains = []
+    for key, label, cd in (("chatgpt", "ChatGPT — мозг (думает в чате)", "brain_cooldown_until"),
+                           ("antigravity-brain", "Antigravity — тяжёлые размышления", "agy_brain_cooldown_until")):
+        until = float(db.get_setting(cd, 0) or 0)
+        brains.append({"id": key, "label": label, "rest_until": until if until > now else None,
+                       "calls_24h": int(calls.get(key, 0) or db.one(
+                           "SELECT COUNT(*) AS n FROM model_calls WHERE model=? AND at>?", (key, now - 86400))["n"])})
+    used, other = up.agent_runs(db, now)
+    return {"now": now, "models": models, "agents": agents, "brains": brains,
+            "upgrade": {"used": used, "budget": up.agent_budget(db), "other": other},
+            "month": {"cost": round(float(r.month_cost() or 0), 4), "budget": float(r.monthly_budget_usd or 0)}}
+
+
 def settings_view(s) -> dict[str, Any]:
     from . import self_update as su
     from . import upgrade as up
@@ -657,6 +715,9 @@ class WebApp:
             "stability": stability(self.db)})
 
     # ---- monitoring ----
+    async def limits(self, _request: web.Request):
+        return web.json_response(limits_view(self.s))
+
     async def models(self, _request: web.Request):
         r = self.s.router
         health = {h["id"]: h for h in r.health()}
@@ -991,7 +1052,7 @@ class WebApp:
             web.post("/api/tasks/{tid}/answer", self.task_answer),
             web.get("/api/look", self.look_info), web.get("/api/look/{kind}", self.look_get),
             web.post("/api/look", self.look_set),
-            web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/calls", self.calls),
+            web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/limits", self.limits), web.get("/api/calls", self.calls),
             web.get("/api/live", self.live),
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),

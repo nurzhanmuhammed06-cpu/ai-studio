@@ -389,3 +389,24 @@ def test_waiting_for_a_subtask_is_not_waiting_for_the_owner(make_services):
     s.tasks.update_checkpoint(parent, approval={"key": "k", "question": "Выкатить?"})
     s.tasks.set_status(parent, Status.COMPLETED)
     assert web.task_view(s, s.tasks.get(parent))["waiting_on"] == []
+
+
+async def test_limits_tab_shows_usage_rests_and_budgets(client):
+    """The owner (05.12.2026): a tab to follow the AI models' limits — who rests after a limit and until when."""
+    import time as _t
+    c, s, _ = client
+    await login(c)
+    s.db.set_setting("agent_rest_until:antigravity", _t.time() + 3600)
+    monitor.record(s.db, model="antigravity", task=None, prompt="x", ok=False, source="agent",
+                   error="Resets in 151h47m55s: quota exhausted")
+    r = await c.get("/api/limits")
+    assert r.status == 200
+    d = await r.json()
+    m = d["models"][0]
+    assert m["id"] == "p" and {"minute", "rpm", "day", "rpd", "resume_in_s"} <= set(m)
+    agy = next(a for a in d["agents"] if a["id"] == "antigravity")
+    assert agy["rest_until"] and agy["calls_24h"] == 1 and "Resets in 151h" in agy["last_limit"]
+    assert {b["id"] for b in d["brains"]} == {"chatgpt", "antigravity-brain"}
+    assert {"used", "budget"} <= set(d["upgrade"]) and "cost" in d["month"]
+    page = await (await c.get("/static/app.js")).text()
+    assert "loadLimits" in page and "/api/limits" in page

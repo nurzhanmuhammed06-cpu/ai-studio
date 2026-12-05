@@ -453,3 +453,21 @@ async def test_kara_theme_led_and_own_portrait(app, tmp_path):
     await page.click('#taskFilter [data-f="all"]')
     if shots:
         await page.screenshot(path=f"{shots}/kara-tasks.png")
+
+
+async def test_limits_view_shows_who_rests_and_until_when(app):
+    page, s, _ = app
+    import time as _t
+    s.db.set_setting("agent_rest_until:antigravity", _t.time() + 5 * 3600)
+    await go(page, "limits")
+    await page.wait_for_selector("#limitModels tr >> nth=1")
+    await page.wait_for_selector("#limitAgents .mcard")
+    assert "лимит исчерпан" in await page.inner_text("#limitAgents")
+    assert "Самоулучшение" in await page.inner_text("#limitBudget")
+    await page.set_viewport_size({"width": 390, "height": 900})
+    await page.click("#tabbar [data-view=limits]")  # on the phone too, without sideways scrolling
+    await page.wait_for_timeout(400)
+    assert await page.evaluate("document.documentElement.scrollWidth") <= 392
+    shots = os.environ.get("KARA_SHOTS")
+    if shots:
+        await page.screenshot(path=f"{shots}/kara-limits.png", full_page=True)
