@@ -1,16 +1,16 @@
 # hosts: a1
-# 2026-12-05T01:10:39Z
+# 2026-12-05T01:50:01Z
 cd ~/ai-studio
-echo "## update"; sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-for i in $(seq 1 180); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
+sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
+for i in $(seq 1 120); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
 sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
-sudo tail -5 var/update/last.log 2>/dev/null
-git log -1 --oneline; sudo docker compose ps --format '{{.Name}} {{.Status}}' </dev/null
-echo "## exam in the sandbox image (arm64)"
-echo "## exam in the sandbox image (arm64)"
-T=$(mktemp -d); git archive HEAD | tar -x -C "$T"
-sudo timeout 1500 docker compose run --rm --no-deps -T -u 0 --entrypoint bash -v "$T:/work" -w /work sandbox -c \
-  'python -m venv /tmp/v >/dev/null && /tmp/v/bin/pip install -q --disable-pip-version-check -r requirements-dev.txt >/tmp/pip.log 2>&1 || tail -20 /tmp/pip.log; /opt/pw-browsers/chromium --version; /tmp/v/bin/python -m pytest -q -p no:cacheprovider -rfEs 2>&1 | grep -E "passed|failed|FAILED|SKIPPED|Error" | tail -20' </dev/null
-sudo rm -rf "$T"
-echo "## smoke_live"; sleep 30
-sudo docker compose exec -T -e PYTHONPATH=/srv studio python scripts/smoke_live.py </dev/null 2>&1 | grep -v -iE 'token|password' | tail -25
+git log --oneline -1
+echo "## env names present (values hidden)"
+sudo grep -oE '^(KAGGLE_[A-Z_]+|LIGHTNING_[A-Z_]+|TAILSCALE_AUTHKEY|BRUCE_BRANCH|GPU_CORE_URL|WEB_PASSWORD|WORKER_API_BIND|CORE_URL)=.' .env | sed 's/=.$/=<set>/'
+echo "## public ports"
+sudo iptables -S INPUT | head -20
+sudo ss -ltnp | grep -E ':(80|443|8787)\b' | sed 's/users:.*//'
+sleep 30
+echo "## bot name"
+TOKEN=$(sudo grep -oP '^TELEGRAM_BOT_TOKEN=\K.*' .env); curl -s "https://api.telegram.org/bot$TOKEN/getMe" | python3 -c "import sys,json;d=json.load(sys.stdin)['result'];print(d['first_name'], d['username'])"; unset TOKEN
+sudo docker compose logs --since 3m studio </dev/null 2>&1 | grep -E "ERROR|Traceback|polling|rename|set_my_name" | sed -E 's/(bot[0-9]+:)[A-Za-z0-9_-]+/\1***/g' | tail -6
