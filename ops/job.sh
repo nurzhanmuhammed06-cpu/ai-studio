@@ -1,18 +1,6 @@
 # hosts: a1
-# 2026-12-05T05:04:05Z
+# 2026-12-05T05:04:46Z
 cd ~/ai-studio
-sudo docker compose exec -T studio python3 -c "
-import re
-p='/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex'
-b=open(p,'rb').read()
-pats=[rb'approval_mode',rb'tools_approval',rb'interactive approval is unavailable',rb'approve_for_me',rb'trust_level',rb'default_tools',rb'elicitation',rb'auto_approve',rb'approve-for-me']
-for pat in pats:
-    seen=set()
-    for m in re.finditer(re.escape(pat),b):
-        s=b[max(0,m.start()-120):m.end()+160]
-        txt=re.sub(rb'[^\x20-\x7e]',b'|',s).decode()
-        k=txt[100:200]
-        if k in seen: continue
-        seen.add(k); print(pat.decode(),'::',txt); 
-        if len(seen)>=4: break
-" </dev/null 2>&1 | tail -60
+sudo docker compose exec -T -w /tmp studio sh -c '
+timeout 60 codex exec --skip-git-repo-check -c "mcp_servers.x.command=\"true\"" -c "mcp_servers.x.default_tools_approval_mode=\"bogus\"" "say ok" 2>&1 | head -12
+' </dev/null 2>&1 | tail -15
