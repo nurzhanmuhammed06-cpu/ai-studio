@@ -1,10 +1,15 @@
-# hosts: old
-# 2026-12-05T11:27:37Z
+# hosts: a1
+# 2026-12-05T11:44:39Z
 cd ~/ai-studio
-sudo tar czf /tmp/old-wayne-var.tgz var .env 2>/dev/null; ls -la /tmp/old-wayne-var.tgz | awk '{print $5}'
-sudo chown ubuntu /tmp/old-wayne-var.tgz
-sudo cp var/oci/a1_ssh /tmp/k && sudo chown ubuntu /tmp/k && chmod 600 /tmp/k
-ssh -i /tmp/k -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 ubuntu@100.118.221.5 'mkdir -p ~/old-wayne-backup && chmod 700 ~/old-wayne-backup' && \
-scp -i /tmp/k -o ConnectTimeout=15 /tmp/old-wayne-var.tgz ubuntu@100.118.221.5:old-wayne-backup/ && \
-ssh -i /tmp/k ubuntu@100.118.221.5 'chmod 600 ~/old-wayne-backup/*; ls -la ~/old-wayne-backup; tar tzf ~/old-wayne-backup/old-wayne-var.tgz | wc -l'
-rm -f /tmp/k /tmp/old-wayne-var.tgz
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINT /dev/sda | head; findmnt -no FSTYPE /
+sudo growpart /dev/sda 1; sudo resize2fs /dev/sda1 2>&1 | tail -1
+df -h / | tail -1
+echo "## installer"; sudo bash scripts/install_updater.sh 2>&1 | tail -3; grep -c "image prune" /usr/local/lib/wayne/wayne_updater.sh
+echo "## camber tasks"
+sudo docker compose exec -T studio python -c "
+from app.config import get_settings
+from app.services import build_services
+s=build_services(get_settings())
+rows=s.db.all(\"SELECT id,kind,status,substr(request,1,160) r,substr(coalesce(error,''),1,300) e,substr(coalesce(result,''),1,600) res,created_at FROM tasks ORDER BY id DESC LIMIT 12\")
+for r in rows: print(dict(r)); print()
+" </dev/null 2>&1 | sed -E 's/(sk-|gsk_|AIza|ghp_|github_pat_|csk-)[A-Za-z0-9_-]+/\1***/g' | tail -40
