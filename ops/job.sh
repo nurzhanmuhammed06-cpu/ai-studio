@@ -1,8 +1,8 @@
 # hosts: a1
-# 2026-12-05T21:52:19Z
+# 2026-12-05T21:53:00Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-sudo cat var/update/result.json | head -c 3500; echo
-ls -la var/update/ | head -30
-sudo tail -60 var/update/update.log 2>/dev/null || sudo ls var/update
-git status --short | head; git fetch -q origin; git log --oneline -3 origin/claude/quirky-thompson-kfy9b6; git rev-parse --abbrev-ref HEAD
-sudo docker compose ps
+sudo cat var/update/last.log | tail -80
+sudo cat var/update/version.json var/update/reported.json; echo
+ls -la var/booted var/update/booted 2>&1; sudo find var -maxdepth 2 -name booted -exec ls -la --time-style=+%s {} \;
+date +%s
+grep -n "REPO=\|U=" scripts/wayne_updater.sh | head
