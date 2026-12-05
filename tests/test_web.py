@@ -400,6 +400,11 @@ async def test_limits_tab_shows_usage_rests_and_budgets(client):
     c, s, _ = client
     await login(c)
     s.db.set_setting("agent_rest_until:antigravity", _t.time() + 3600)
+    from app.native_media import IMAGE_MODELS, MUSIC_MODEL, TTS_MODELS, NativeMedia
+    s.videos.native = NativeMedia(s.db, "test-key")
+    voice_until = _t.time() + 1800
+    s.db.set_setting(f"native_rest:{TTS_MODELS[0]}", voice_until)
+    s.db.set_setting(f"native_why:{TTS_MODELS[0]}", "сбой аудио")
     monitor.record(s.db, model="antigravity", task=None, prompt="x", ok=False, source="agent",
                    error="Resets in 151h47m55s: quota exhausted")
     r = await c.get("/api/limits")
@@ -410,9 +415,16 @@ async def test_limits_tab_shows_usage_rests_and_budgets(client):
     agy = next(a for a in d["agents"] if a["id"] == "antigravity")
     assert agy["rest_until"] and agy["calls_24h"] == 1 and "Resets in 151h" in agy["last_limit"]
     assert {b["id"] for b in d["brains"]} == {"chatgpt", "antigravity-brain"}
+    voice, music, image = d["generators"]
+    assert voice["state"] == "отдыхает" and voice["resting_until"] == voice_until
+    assert voice["why"] == "сбой аудио"
+    assert music["state"] == image["state"] == "работает"
+    assert music["resting_until"] is image["resting_until"] is None
     assert {"used", "budget"} <= set(d["upgrade"]) and "cost" in d["month"]
     page = await (await c.get("/static/app.js")).text()
+    html = await (await c.get("/static/index.html")).text()
     assert "loadLimits" in page and "/api/limits" in page
+    assert "limitGenerators" in page and "Встроенные генераторы" in html
 
 
 async def test_limits_are_detailed_and_the_rating_ranks_models_by_facts(client):

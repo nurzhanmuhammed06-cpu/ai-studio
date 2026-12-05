@@ -350,9 +350,20 @@ def limits_view(s, now: float | None = None) -> dict[str, Any]:
     until when, the agents' daily share for self-improvement and the month's spend."""
     from . import upgrade as up
     from .cli_agents import AGENT_LABELS
+    from .native_media import IMAGE_MODELS, MUSIC_MODEL, TTS_MODELS
     monitor._init(s.db)  # the calls table may not exist yet on a fresh database
     now = now or time.time()
     db, r = s.db, s.router
+    native = getattr(getattr(s.videos, "native", None), "status", None)
+    native_status = native() if callable(native) else {}
+    generators = []
+    for key, label, model in (("voice", "Голос Gemini", TTS_MODELS[0]),
+                              ("music", "Музыка Lyria", MUSIC_MODEL),
+                              ("image", "Изображения Gemini", IMAGE_MODELS[0])):
+        state = native_status.get(model) or {}
+        until = state.get("resting_until")
+        generators.append({"id": key, "label": label, "state": "отдыхает" if until else "работает",
+                           "resting_until": until, "why": state.get("why")})
     health = {h["id"]: h for h in r.health()}
     rows = {(x["provider"], x["model"]): x for x in db.all(
         "SELECT provider, model, COUNT(*) AS n, SUM(ok=0) AS bad, SUM(prompt_tokens) AS pin, "
@@ -425,7 +436,7 @@ def limits_view(s, now: float | None = None) -> dict[str, Any]:
                            "SELECT COUNT(*) AS n FROM model_calls WHERE model=? AND at>?", (key, now - 86400))["n"])})
     used, other = up.agent_runs(db, now)
     return {"now": now, "models": models, "providers": sorted(providers.values(), key=lambda p: -p["day"]),
-            "free_left": total_left, "agents": agents, "brains": brains,
+            "generators": generators, "free_left": total_left, "agents": agents, "brains": brains,
             "upgrade": {"used": used, "budget": up.agent_budget(db), "other": other},
             "month": {"cost": round(float(r.month_cost() or 0), 4), "budget": float(r.monthly_budget_usd or 0)}}
 
