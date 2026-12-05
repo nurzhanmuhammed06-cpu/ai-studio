@@ -20,7 +20,7 @@ const KIND = { chat: "Чат", plan: "План", step: "Шаг", synthesize: "И
   blender: "Blender", image: "GIMP", gen: "Картинка", music: "Музыка", desktop: "Экран", remote: "PowerShell",
   trailer: "Трейлер", upgrade: "Самоулучшение", milestone: "Этап", improve: "Улучшение", setenv: "Ключ",
   agent_host: "Сервер", agent_gpu: "Видеокарта", fix: "Исправление" };
-const STATUS = { pending: "в очереди", running: "работает", waiting: "ждёт вас", paused: "пауза", completed: "готово",
+const STATUS = { pending: "в очереди", running: "работает", waiting: "ждёт", paused: "пауза", completed: "готово",
   failed: "ошибка", cancelled: "отменено", deferred: "отложено" };
 const ACTIVE = ["pending", "running", "waiting", "paused"];
 const STAGE = { sync: "свежий код с GitHub", propose: "выбираю, что улучшить", prepare: "готовлю копию кода",
@@ -207,12 +207,16 @@ function renderMsg(m) {
   }
   return `<div class="msg bruce"><div class="who">${avatarImg()}KARA</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
 }
-function pill(st) { return `<span class="pill ${st}">${STATUS[st] || st}</span>`; }
+function pill(st, t) {  // «ждёт вас» only when KARA really needs the owner; a parent waiting for its sub-task is not an error
+  let label = STATUS[st] || st;
+  if (st === "waiting" && t) label = t.approval || t.input_request ? "ждёт вас" : t.waiting_on?.length ? "ждёт подзадачу #" + t.waiting_on.join(", #") : "ждёт";
+  return `<span class="pill ${st}">${label}</span>`;
+}
 function taskCard(t) {
   const live = ACTIVE.includes(t.status);
   const res = t.status === "completed" && t.result ? `<div class="result md">${md(t.result.length > 3000 ? t.result.slice(0, 3000) + "\n…" : t.result)}</div>`
     : t.status === "failed" ? `<div class="result" style="color:var(--bad)">${esc(t.error || "")}</div>` : "";
-  return `<div class="tcard" data-task="${t.id}"><div class="head"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="goal">${esc(t.goal || "")}</span>${pill(t.status)}</div>
+  return `<div class="tcard" data-task="${t.id}"><div class="head"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="goal">${esc(t.goal || "")}</span>${pill(t.status, t)}</div>
     ${t.deferred_reason && live ? `<div class="muted small" style="margin-top:6px">⏳ ${esc(t.deferred_reason)}</div>` : ""}
     ${live && t.last_step ? `<div class="small step" style="margin-top:6px">▶ ${esc(t.last_step.text)} <span class="muted">· ${ago(t.last_step.at)}</span></div>` : ""}
     ${live && t.stage ? `<div class="muted small">этап: ${esc(STAGE[t.stage] || t.stage)}</div>` : ""}
@@ -354,7 +358,7 @@ async function openTask(id) {
   const ev = t.events.map((e) => `<div><span class="tm">${hhmm(e.at)}</span><span class="ev muted">${esc(e.event)}</span><span>${esc(e.detail || "")}</span></div>`).join("");
   const kids = t.children.length ? `<h4>Подзадачи</h4><div class="list">${t.children.map((c) => `<div class="row-item" data-open-task="${c.id}"><div class="top"><span class="pill">#${c.id}</span><span class="g">${esc(c.goal)}</span>${pill(c.status)}</div></div>`).join("")}</div>` : "";
   const calls = t.calls.length ? `<h4>Вызовы моделей</h4><div class="list">${t.calls.map(callRow).join("")}</div>` : "";
-  modal(`<h3>#${t.id} · ${esc(t.goal)}</h3><div>${pill(t.status)} <span class="pill">${KIND[t.kind] || t.kind}</span> <span class="pill">${t.priority_name}</span>${t.model ? ` <span class="pill">${esc(t.model)}</span>` : ""}</div>
+  modal(`<h3>#${t.id} · ${esc(t.goal)}</h3><div>${pill(t.status, t)} <span class="pill">${KIND[t.kind] || t.kind}</span> <span class="pill">${t.priority_name}</span>${t.model ? ` <span class="pill">${esc(t.model)}</span>` : ""}</div>
     ${askBox(t)}${rateBox(t) ? `<p class="rate-row">Как вам результат? ${rateBox(t)}</p>` : ""}
     <div class="kv"><span>Создана</span><span>${new Date(t.created_at * 1000).toLocaleString("ru")}</span><span>Обновлена</span><span>${ago(t.updated_at)}</span><span>Попыток</span><span>${t.attempts}</span>${t.parent_id ? `<span>Родитель</span><span><a data-open-task="${t.parent_id}">#${t.parent_id}</a></span>` : ""}</div>
     <h4>Запрос</h4><pre class="block">${esc(t.request)}</pre>
@@ -379,7 +383,7 @@ async function loadTasks() {
   if (needle) q = "q=" + encodeURIComponent(needle);
   const d = await api("/api/tasks?limit=120&" + q);
   $("#taskCounts").textContent = Object.entries(d.counts).map(([k, v]) => `${STATUS[k] || k}: ${v}`).join(" · ");
-  $("#taskList").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="g">${esc(t.goal)}</span>${pill(t.status)}</div><div class="sub">${t.approval ? "🔐 " + esc(t.approval.question) : t.deferred_reason && ACTIVE.includes(t.status) ? "⏳ " + esc(t.deferred_reason) : esc((t.result || t.error || "").slice(0, 160))} · ${ago(t.updated_at)}${t.model ? " · " + esc(t.model) : ""}</div></div>`).join("") || '<div class="muted">Здесь пусто.</div>';
+  $("#taskList").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="g">${esc(t.goal)}</span>${pill(t.status, t)}</div><div class="sub">${t.approval ? "🔐 " + esc(t.approval.question) : t.deferred_reason && ACTIVE.includes(t.status) ? "⏳ " + esc(t.deferred_reason) : esc((t.result || t.error || "").slice(0, 160))} · ${ago(t.updated_at)}${t.model ? " · " + esc(t.model) : ""}</div></div>`).join("") || '<div class="muted">Здесь пусто.</div>';
 }
 
 // ---------- monitor ----------
@@ -698,7 +702,7 @@ $("#schedList").addEventListener("click", async (e) => {
 });
 
 // ---------- live feed (polling) ----------
-const EV_RU = { created: "создана", running: "начала работу", completed: "готово", failed: "ошибка", cancelled: "отменена", waiting: "ждёт вас", pending: "в очереди", handoff: "передача", progress: "ход работы", approval: "решение", deferred: "отложена", paused: "пауза" };
+const EV_RU = { created: "создана", running: "начала работу", completed: "готово", failed: "ошибка", cancelled: "отменена", waiting: "ждёт", pending: "в очереди", handoff: "передача", progress: "ход работы", approval: "решение", deferred: "отложена", paused: "пауза" };
 function startFeed() { stopFeed(); pollFeed(true); S.feedTimer = setInterval(() => { if (!document.hidden) pollFeed(); }, 2500); }
 function stopFeed() { clearInterval(S.feedTimer); S.feedTimer = null; }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.feedTimer) pollFeed(); });
@@ -779,7 +783,7 @@ async function loadLive() {
     }).join("") || '<div class="muted">Сейчас никто не работает — KARA свободна.</div>';
     $$("#liveBusy pre[data-stream]").forEach((p) => (p.scrollTop = p.scrollHeight));
     $("#badgeLive").textContent = busy.length; $("#badgeLive").classList.toggle("hidden", !busy.length);
-    $("#liveTasks").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top">${taskLine(t)} ${pill(t.status)}</div>${t.last_event ? `<div class="sub">${esc(t.last_event.event)}${t.last_event.detail ? ": " + esc(t.last_event.detail.slice(0, 200)) : ""} · ${ago(t.last_event.at)}</div>` : ""}</div>`).join("") || '<div class="muted">Нет задач в работе.</div>';
+    $("#liveTasks").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top">${taskLine(t)} ${pill(t.status, t)}</div>${t.last_event ? `<div class="sub">${esc(t.last_event.event)}${t.last_event.detail ? ": " + esc(t.last_event.detail.slice(0, 200)) : ""} · ${ago(t.last_event.at)}</div>` : ""}</div>`).join("") || '<div class="muted">Нет задач в работе.</div>';
     $("#liveRoster").innerHTML = d.roster.map((m) => `<div class="card model ${m.busy ? "busy" : ""}"><div class="top"><span class="dot ${m.busy ? "on pulse" : m.last_ok ? "" : "bad"}"></span><b>${esc(m.model)}</b><span class="pill">${m.source === "agent" ? "агент" : "модель"}</span></div>
       <div class="small muted">${m.busy ? "работает сейчас" : "последний раз " + ago(m.last_at)} · за сутки ${m.stats.calls} выз., ошибок ${m.stats.failed}, в среднем ${ms(m.stats.avg_ms)}</div>
       ${m.last_task ? `<div class="small">Последняя задача: ${taskLine(m.last_task)}</div>` : ""}

@@ -225,6 +225,7 @@ def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
     v["approval"] = cp.get("approval")
     v["input_request"] = {k: cp["input_request"].get(k) for k in ("question",)} if cp.get("input_request") else None
     v["deferred_reason"] = cp.get("deferred_reason")
+    v["waiting_on"] = (cp.get("waiting_on") or []) if t.get("status") == "waiting" else []
     v["media"] = _media(s, cp)
     v["stage"] = cp.get("stage") or cp.get("step")
     if t.get("status") == "completed":

@@ -6,6 +6,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from app import monitor, web
+from app.tasks import Status
 from app.worker_api import make_app
 
 from .conftest import spec
@@ -374,3 +375,17 @@ async def test_own_look_is_kept_on_the_server_and_stability_shows(client):
     s.tasks.set_status(b, Status.FAILED, error="no")
     feed = await (await c.get("/api/feed")).json()
     assert feed["stability"] == 50
+
+
+def test_waiting_for_a_subtask_is_not_waiting_for_the_owner(make_services):
+    """Task #84 showed «ждёт вас» while it only waited for its coding sub-task (05.12.2026): the view says what
+    the task is waiting for, so the web app says «ждёт вас» only when an answer is really needed."""
+    s, _ = make_services([spec("p", "p")])
+    parent = s.tasks.create("цикл", kind="noop_kind")
+    s.tasks.update_checkpoint(parent, waiting_on=[parent + 1])
+    s.tasks.set_status(parent, Status.WAITING)
+    v = web.task_view(s, s.tasks.get(parent))
+    assert v["waiting_on"] == [parent + 1] and not v["approval"]
+    s.tasks.update_checkpoint(parent, approval={"key": "k", "question": "Выкатить?"})
+    s.tasks.set_status(parent, Status.COMPLETED)
+    assert web.task_view(s, s.tasks.get(parent))["waiting_on"] == []

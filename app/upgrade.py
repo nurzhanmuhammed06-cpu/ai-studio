@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 SRC_PARTS = ("app", "tests", "scripts", "data", "worker", "docs", "AGENTS.md", "requirements.txt",
              "requirements-dev.txt", "pytest.ini", "sandbox")
 SKIP_PARTS = {"__pycache__", ".pytest_cache", ".upgrade", ".venv", "node_modules"}
-DEFAULT_EVERY_H = 12
+DEFAULT_EVERY_H = 6  # with nothing in the plan KARA thinks up an improvement himself this often (owner, 05.12.2026)
 CANARY_S = 3 * 3600
 BUG_CANARY_S = 3600  # a bug fix is small and targeted: watch it for an hour, so the next bug does not wait long
 DEPLOY_WAIT_S = 40 * 60
@@ -138,16 +138,19 @@ PLAN_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА ИЗ ПЛАНА ВЛАД�
 CODE_PROMPT = (
     "Ты улучшаешь собственный код ИИ-студии KARA. В этой папке — копия его исходников: app (код), tests "
     "(pytest), scripts, data. Задача этого цикла:\n{proposal}\n\n"
+    "ПЕРЕД ПРАВКОЙ (обязательно): прочитай .upgrade/CODEMAP.md — карту всего кода KARA (каждый файл: назначение, "
+    "классы и функции, кто кого импортирует), чтобы видеть систему целиком; затем прочитай ЦЕЛИКОМ эти файлы — "
+    "правила и устройство, файлы задачи, их зависимости, тех, кто от них зависит, и их тесты:\n{must_read}\n"
+    "Что уже делали прошлые циклы (и что откатили) — в docs/upgrade-journal.md; не повторяй откаченное.\n\n"
     "Сделай изменение полностью и аккуратно, в стиле существующего кода. Добавь или обнови тесты в tests/, "
-    "которые доказывают улучшение. Сначала прочитай AGENTS.md (устройство KARA, правила, как проверять) и "
-    "docs/HANDOFF.md. Проверяй сам в терминале (инструмент run): `bash .upgrade/exam.sh install` "
+    "которые доказывают улучшение. Проверяй сам в терминале (инструмент run): `bash .upgrade/exam.sh install` "
     "(один раз ставит зависимости), затем `bash .upgrade/exam.sh` или только нужные тесты `bash .upgrade/exam.sh "
     "tests/test_x.py`; исправляй и запускай снова, пока все тесты не пройдут. Не удаляй и не ослабляй существующие тесты, "
     "если изменение их не отменяет по смыслу. Не трогай папку .upgrade.\n" + RULES)
 
 FIX_PROMPT = (
     "Изменение «{title}» в этой папке не прошло экзамен (тесты). Исправь код (не ослабляя тесты), чтобы все "
-    "тесты прошли. Запусти `bash .upgrade/exam.sh` в терминале (инструмент run), исправляй и повторяй, пока всё не пройдёт.\n\nИтог экзамена:\n{exam}")
+    "тесты прошли. Карта всего кода — .upgrade/CODEMAP.md. Запусти `bash .upgrade/exam.sh` в терминале (инструмент run), исправляй и повторяй, пока всё не пройдёт.\n\nИтог экзамена:\n{exam}")
 
 REVIEW_PROMPT = (
     "Ты — строгий ревьюер изменений, которые ИИ-студия KARA сделалаа в своём коде сама. Изменение уже прошло "
@@ -228,6 +231,62 @@ def budget_spent(db, now: float | None = None) -> bool:
 
 def every_h(db) -> float:
     return float(db.get_setting("upgrade_every_h", DEFAULT_EVERY_H) or DEFAULT_EVERY_H)
+
+
+JOURNAL_FILE = "docs/upgrade-journal.md"  # in git: every deployed change writes what it did, the next cycle reads it
+JOURNAL_TAIL = 6000
+JOURNAL_HEAD = ("# Журнал самоулучшений KARA\n\nКаждое выкаченное самоулучшение дописывает сюда, что сделано (KARA "
+                "сам, app/upgrade.py). Следующий цикл читает конец журнала перед выбором и правкой. Откат правки "
+                "убирает и её запись — поэтому неудачи и откаты попадают в запись следующего выкаченного цикла "
+                "(«не вышло с прошлой записи»), а последние циклы всегда есть в журнале в базе.\n")
+
+
+def journal_tail(src_root: str | Path, limit: int = JOURNAL_TAIL) -> str:
+    """The last entries of docs/upgrade-journal.md, cut at an entry boundary."""
+    try:
+        text = (Path(src_root) / JOURNAL_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    entries = re.split(r"(?m)^(?=## )", text)[1:]
+    out = ""
+    for e in reversed(entries):
+        if len(out) + len(e) > limit:
+            break
+        out = e + out
+    return out.strip()
+
+
+def journal_file_entry(db, tid: int, prop: dict[str, Any], cp: dict[str, Any], changed: list[str],
+                       since: float, now: float | None = None) -> str:
+    """The entry a deployed change adds to docs/upgrade-journal.md: what, why, files, tests, who wrote it, plus
+    the cycles that failed or were reverted since the previous entry (their own commits never reached git)."""
+    now = time.time() if now is None else now
+    ex, base = cp.get("exam") or {}, cp.get("baseline") or {}
+    lines = [f"## {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))} UTC · #{tid} · "
+             f"{str(prop.get('title') or '')[:150]} ({prop.get('kind') or '—'})",
+             f"- Зачем: {' '.join(str(prop.get('why') or '').split())[:500]}",
+             f"- Что сделано: {' '.join(str(prop.get('plan') or '').split())[:900]}",
+             f"- Файлы: {', '.join(c for c in changed if c != JOURNAL_FILE)[:500]}",
+             f"- Тесты: прошло {ex.get('passed')} (до правки {base.get('passed')}); доказывает: "
+             f"{' '.join(str(prop.get('test') or '').split())[:300]}",
+             f"- Код писал: {cp.get('agent') or '—'}; ревью: {' '.join(str(cp.get('review') or '').split())[:300]}"]
+    missed = [e for e in journal(db) if float(e.get("at") or 0) > since and e.get("task") != tid
+              and e.get("status") in ("failed", "rejected", "reverted")]
+    if missed:
+        lines.append("- Не вышло с прошлой записи:")
+        lines += [f"  - #{e['task']} {STATUS_RU.get(e['status'], e['status'])}: {e['title'][:120]} — "
+                  f"{' '.join(str(e.get('detail') or '').split())[:200]}" for e in missed[-8:]]
+    return "\n".join(lines) + "\n"
+
+
+def append_journal_file(root: str | Path, entry: str) -> None:
+    f = Path(root) / JOURNAL_FILE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    old = f.read_text(encoding="utf-8") if f.is_file() else JOURNAL_HEAD
+    tag = entry.split("\n", 1)[0].split(" · ", 1)[-1].split(" · ", 1)[0]  # «#84»: a retried stage writes once
+    if re.search(rf"(?m)^## .* · {re.escape(tag)} · ", old):
+        return
+    f.write_text(old.rstrip("\n") + "\n\n" + entry, encoding="utf-8")
 
 
 def journal(db) -> list[dict[str, Any]]:
@@ -436,7 +495,7 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
         lines += [f"{i['n']}. {'❗' if i.get('priority') == 'high' else ''}{i['text'][:80]}"
                   + (" (KARA)" if i.get("source") == "bruce" else "") for i in ii[:8]]
     lines.append("\n/upgrade on|off · /upgrade now [N или текст] · /upgrade idea текст · /upgrade drop N · "
-                 "/upgrade top N · /upgrade every 12 · /upgrade agent auto|claude|agy|copilot|gpt|free")
+                 "/upgrade top N · /upgrade every 6 · /upgrade agent auto|claude|agy|copilot|gpt|free")
     return "\n".join(lines)
 
 
@@ -498,14 +557,19 @@ def observe(db, src_root: Path, days: int = 7, now: float | None = None) -> str:
     if j:
         lines.append("## Прошлые циклы самоулучшения")
         lines += [f"- {e['status']}: {e['title']} — {e.get('detail', '')[:150]}" for e in j[-12:]]
-    lines.append("## Код (файл: строк — о чём)")
-    for f in sorted((Path(src_root) / "app").rglob("*.py")):
-        if "__pycache__" in f.parts:
-            continue
-        text = f.read_text(encoding="utf-8", errors="replace")
-        doc = re.match(r'\s*(?:"""|\'\'\')(.*?)(?:\n|""")', text, re.S)
-        lines.append(f"- {f.relative_to(src_root).as_posix()}: {text.count(chr(10))} — "
-                     f"{(doc.group(1).strip() if doc else '')[:110]}")
+    tail = journal_tail(src_root)
+    if tail:
+        lines.append(f"## Журнал самоулучшений ({JOURNAL_FILE}, последние записи)")
+        lines.append(tail)
+    from . import codemap  # layer 1: the whole system at a glance, so the choice is made knowing all of it
+    lines.append("## Код")
+    try:
+        lines.append(codemap.build_map(src_root))
+    except Exception:  # noqa: BLE001 — a broken map must not stop the cycle
+        log.warning("code map failed", exc_info=True)
+        for f in sorted((Path(src_root) / "app").rglob("*.py")):
+            if "__pycache__" not in f.parts:
+                lines.append(f"- {f.relative_to(src_root).as_posix()}")
     return "\n".join(lines)
 
 
@@ -716,6 +780,21 @@ class UpgradeControl:
         icon = STATUS_RU.get(status, status)
         return f"🧬 Upgrade control: {icon}{(' — ' + title) if title else ''}\n{detail}"
 
+    def _reading(self, tid: int, prop: dict[str, Any]) -> str:
+        """Layer 2: write the code map into the work copy and list what must be read in full before the change."""
+        from . import codemap
+        work = self._work(tid)
+        try:
+            info = codemap.scan(work)
+            (work / ".upgrade").mkdir(exist_ok=True)
+            (work / ".upgrade" / "CODEMAP.md").write_text(codemap.build_map(work, info), encoding="utf-8")
+            files = [str(f) for f in (prop.get("files") or []) if isinstance(f, (str, Path))]
+            must = codemap.related(work, files, info)
+        except Exception:  # noqa: BLE001
+            log.warning("code map for #%s failed", tid, exc_info=True)
+            must = [g for g in codemap.GUIDES if (work / g).is_file()]
+        return "\n".join(f"- {f}" for f in must)
+
     def _touches_tests(self, tid: int) -> bool:
         try:
             _, changed = make_patch(self._base(tid), self._work(tid))
@@ -849,7 +928,8 @@ class UpgradeControl:
             child = cp.get("child")
             if not child:
                 proposal = "\n".join(f"{k}: {v}" for k, v in prop.items() if k != "idea")
-                child = self._child(task, CODE_PROMPT.format(proposal=proposal), title)
+                child = self._child(task, CODE_PROMPT.format(proposal=proposal,
+                                                             must_read=self._reading(tid, prop)), title)
                 self.tasks.update_checkpoint(tid, child=child)
                 raise Suspend([child], f"пишу код: {title}")
             ct = self.tasks.get(int(child)) or {}
@@ -857,7 +937,8 @@ class UpgradeControl:
                 raise Suspend([int(child)], f"пишу код: {title}")
             if ct.get("status") != "completed":
                 return self._end(task, title, "failed", f"агент-программист не справился: {ct.get('error') or ''}"[:500])
-            cp = self.tasks.update_checkpoint(tid, stage="exam", child=None)
+            agent = ct.get("model") or (ct.get("checkpoint") or {}).get("prefer_agent") or ""
+            cp = self.tasks.update_checkpoint(tid, stage="exam", child=None, agent=str(agent)[:60])
             stage = "exam"
 
         if stage == "exam":
@@ -919,11 +1000,16 @@ class UpgradeControl:
                 if not approvals.ask(self.tasks, task, approvals.short_key(f"upgrade-guard|{tid}|{patch}"),
                                      question):
                     return self._end(task, title, "rejected", "владелец не разрешил: " + "; ".join(what)[:400])
+            # the change records itself in docs/upgrade-journal.md: it reaches git with the change, and the
+            # next cycle reads what was done (after the owner's «Да» above, so the asked-about patch is unchanged)
+            since = float(self.db.get_setting("upgrade_journal_file_at", 0) or 0)
+            cp = self.tasks.update_checkpoint(tid, review=str(v.get("notes") or "")[:600])
+            append_journal_file(self._work(tid), journal_file_entry(self.db, tid, prop, cp, changed, since))
+            patch, changed = make_patch(self._base(tid), self._work(tid))
             pdir = self.update_dir / "patches"
             pdir.mkdir(parents=True, exist_ok=True)
             (pdir / f"{tid}.patch").write_text(patch, encoding="utf-8")
-            cp = self.tasks.update_checkpoint(tid, stage="deploy", changed=changed,
-                                              review=str(v.get("notes") or "")[:600])
+            cp = self.tasks.update_checkpoint(tid, stage="deploy", changed=changed, journal_at=time.time())
             stage = "deploy"
 
         if stage == "deploy":
@@ -945,6 +1031,7 @@ class UpgradeControl:
             (self.update_dir / "patches" / f"{tid}.patch").unlink(missing_ok=True)
             if not res.get("ok"):
                 return self._end(task, title, "failed", f"на сервере: {res.get('message')}")
+            self.db.set_setting("upgrade_journal_file_at", float(cp.get("journal_at") or time.time()))
             n, rate = failure_rate(self.db, time.time() - 7 * 86400, time.time())
             planned = item(self.db, cp["item"]) if cp.get("item") else None
             watch = BUG_CANARY_S if planned and planned.get("bug") else CANARY_S

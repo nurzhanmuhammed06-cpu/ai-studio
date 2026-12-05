@@ -115,6 +115,7 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
         if "upgrade control, отдел самоулучшения" in system:
             assert "## Задачи за 7 дн." in messages[1]["content"] and "app/calc.py" in messages[1]["content"]
             assert "ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт 1): умножение" in messages[1]["content"]
+            assert "# Карта кода KARA" in messages[1]["content"]  # layer 1: the planner sees the whole system
             return json.dumps({"title": "Умножение в калькуляторе", "kind": "feature", "why": "просил владелец",
                                "plan": "добавить mul", "files": ["app/calc.py"], "test": "test_mul",
                                "risk": "low", "idea": "1", "next": ["деление в калькуляторе"]})
@@ -142,6 +143,10 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
         cp = s.tasks.get(task["id"])["checkpoint"]
         root = projects / cp["project"]
         codes.append((cp["prefer_agent"], s.claude.is_approved(task["id"])))
+        # layers 1–2: the map is in the work copy, the prompt names what to read in full (the file and its test)
+        assert "app/calc.py" in (root / ".upgrade" / "CODEMAP.md").read_text()
+        if len(codes) == 1:  # the first round; the fix round gets the exam result instead
+            assert "- app/calc.py" in task["request"] and ".upgrade/CODEMAP.md" in task["request"]
         body = "BROKEN\n" if len(codes) == 1 else ""
         (root / "app" / "calc.py").write_text(f'"""Calculator."""\n{body}def add(a, b):\n    return a + b\n\n\n'
                                               "def mul(a, b):\n    return a * b\n")
@@ -170,6 +175,8 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
         assert req["action"] == "self" and req["task"] == tid and req["message"] == "Умножение в калькуляторе"
         patch = (d / req["patch"]).read_text()
         assert "+def mul(a, b):" in patch and "BROKEN" not in patch and "tests/test_mul.py" in patch
+        # the change writes its own journal entry, which reaches git with it
+        assert "+## " in patch and f"#{tid} · Умножение в калькуляторе" in patch and up.JOURNAL_FILE in patch
         (d / "request.json").unlink()
         su._write_json(d / "result.json", {"id": f"{int(time.time())}-1", "state": "done", "ok": True,
                                            "changed": True, "new": "bbbbbbb", "old": "aaaaaaa", "action": "self",
@@ -203,6 +210,29 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
     assert up.journal(s.db)[-1]["status"] == "reverted" and s.db.get_setting("upgrade_canary") is None
     assert up.item(s.db, 1)["status"] == "reverted"
     assert "Upgrade control: включён" in up.status_text(s.db, d)
+
+
+def test_journal_file_tail_entry_and_failures_since_the_last_entry(db, tmp_path):
+    """The journal in git: a deployed change records what it did; cycles that failed or were reverted since the
+    previous entry are listed in the next one (a revert removes its own entry from git)."""
+    up.log_entry(db, 5, "Сломанная идея", "reverted", "провалов 40% — откатываю")
+    up.log_entry(db, 6, "Не прошло", "failed", "не прошло экзамен")
+    prop = {"title": "Кэш моделей", "kind": "quality", "why": "медленно", "plan": "добавить кэш", "test": "test_cache"}
+    cp = {"exam": {"passed": 12}, "baseline": {"passed": 11}, "agent": "copilot", "review": "ок"}
+    e = up.journal_file_entry(db, 7, prop, cp, ["app/router.py", up.JOURNAL_FILE], since=0)
+    assert e.startswith("## ") and "#7 · Кэш моделей (quality)" in e and "copilot" in e and "прошло 12" in e
+    assert "#5" in e and "откачено" in e and "#6" in e and up.JOURNAL_FILE not in e.split("Файлы:")[1].split("\n")[0]
+    assert "#5" not in up.journal_file_entry(db, 7, prop, cp, [], since=time.time() + 1)
+    up.append_journal_file(tmp_path, e)
+    up.append_journal_file(tmp_path, e)  # a retried stage does not write twice
+    text = (tmp_path / up.JOURNAL_FILE).read_text()
+    assert text.startswith("# Журнал самоулучшений") and text.count("#7 · Кэш") == 1
+    up.append_journal_file(tmp_path, up.journal_file_entry(db, 8, {**prop, "title": "Второе"}, cp, [], since=0))
+    tail = up.journal_tail(tmp_path)
+    assert tail.startswith("## ") and "#7 · Кэш" in tail and tail.rstrip().endswith(tail.split("\n")[-1])
+    assert "#8 · Второе" in up.journal_tail(tmp_path, limit=len(tail) - 10) and \
+        "#7 · Кэш" not in up.journal_tail(tmp_path, limit=len(tail) - 10)
+    assert "Журнал самоулучшений" in up.observe(db, tmp_path) and "#8 · Второе" in up.observe(db, tmp_path)
 
 
 @pytest.mark.asyncio
@@ -659,3 +689,17 @@ printf '#!/bin/sh\\necho pip >> {log}\\n' > "$3/bin/pip"; chmod +x "$3/bin/pytho
     (work / "requirements.txt").write_text("aiogram\nnewdep\n")  # requirements changed → rebuilt too
     log.write_text("")
     assert install().returncode == 0 and "pip" in log.read_text()
+
+
+def test_with_an_empty_plan_kara_thinks_up_an_improvement_every_6_hours(make_services):
+    """The owner (05.12.2026): when the plan is empty, every 6 hours KARA comes up with an improvement himself."""
+    s, _ = make_services([spec("p", "p")])
+    s.db.set_setting("upgrade_enabled", True)
+    assert up.every_h(s.db) == 6 and up.ideas(s.db) == []
+    now = time.time()
+    s.db.set_setting("upgrade_last_start", now - 5 * 3600)
+    assert up.tick(s, now=now) is None and not s.db.one("SELECT id FROM tasks WHERE kind='upgrade'")
+    s.db.set_setting("upgrade_last_start", now - 6 * 3600 - 1)
+    up.tick(s, now=now)
+    t = s.db.one("SELECT id, checkpoint FROM tasks WHERE kind='upgrade'")
+    assert t and '"asked": false' in t["checkpoint"]  # KARA's own choice, not the owner's request
