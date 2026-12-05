@@ -412,6 +412,9 @@ def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
             i["status"], i["result"] = status, detail[:500]
             i["finished_at"] = time.time()
             done.append(i)
+    stop = None
+    for b in {i["series"] for i in done if i.get("series")}:
+        stop = _series_guard(items, b) or stop
     failed = [i for i in done if status in STEP_FAILED and i.get("parent")]
     for i in failed:  # a step of a split task did not work out: the later steps build on it, do not run them blind
         k = _step_no(i)
@@ -420,6 +423,8 @@ def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
                 s["status"], s["now"], s["finished_at"] = "failed", False, time.time()
                 s["result"] = f"не начат: предыдущий шаг {k} не вышел — {detail[:300]}"
     _save(db, items)
+    if stop:
+        db.set_setting(SERIES_STOP_KEY, stop)
     if any(i.get("bug") for i in done):
         from . import bugs
         for i in done:
@@ -427,6 +432,49 @@ def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
 
 
 STEP_FAILED = ("failed", "rejected", "reverted", "idle")
+
+# A series (the owner, 06.12.2026): «пусть делает эти задачи подряд и не ждёт, пусть перестанет, если улучшения станут
+# некачественными». Series items start one after another without the 6-hour schedule (each still goes through the
+# exam, the review and a 1-hour watch with rollback); the rest of the series stops after a rollback, or after
+# SERIES_STOP_AFTER items in a row that did not ship (failed exam, rejected by the reviewer, nothing to do).
+SERIES_CANARY_S = 3600
+SERIES_STOP_AFTER = 2
+SERIES_STOP_KEY = "upgrade_series_stop"
+
+
+def add_series(db, texts: list[str], source: str = "владелец") -> list[int]:
+    ns, batch = [], int(time.time() * 1000)  # the series' own id: an earlier series' results do not count
+    for t in texts:
+        n = add_idea(db, t, source=source, priority="high")
+        update_item(db, n, now=True, series=batch)
+        ns.append(n)
+    db.set_setting(SERIES_STOP_KEY, None)
+    return ns
+
+
+def _series_guard(items: list[dict[str, Any]], batch: Any) -> str | None:
+    """Pause the series' queued items when its recent results are bad; the reason, or None."""
+    ended = sorted((i for i in items if i.get("series") == batch and i.get("finished_at")
+                    and i.get("status") not in ("split", "paused", "dismissed", "deployed")),
+                   key=lambda i: float(i["finished_at"]))
+    if not ended:
+        return None
+    last = ended[-SERIES_STOP_AFTER:]
+    why = None
+    if ended[-1]["status"] == "reverted":
+        why = f"правка «{ended[-1]['text'][:80]}» ухудшила работу и откачена"
+    elif len(last) == SERIES_STOP_AFTER and all(i["status"] in STEP_FAILED for i in last):
+        why = (f"{SERIES_STOP_AFTER} улучшения подряд не получились: "
+               + "; ".join(f"«{i['text'][:60]}» — {STATUS_RU.get(i['status'], i['status'])}" for i in last))
+    if not why:
+        return None
+    paused = 0
+    for i in items:
+        if i.get("series") == batch and i.get("status") == "queued":
+            i["status"], i["now"], i["finished_at"] = "paused", False, time.time()
+            i["result"] = f"серия остановлена: {why}"[:500]
+            paused += 1
+    return why if paused else None
 
 
 def _step_no(i: dict[str, Any]) -> int:
@@ -500,7 +548,7 @@ def dedupe_plan(db) -> list[tuple[int, int]]:
 
 STATUS_RU = {"queued": "🕓 в очереди", "working": "⚙️ в работе", "dismissed": "✕ убрано", "deployed": "✅ выкачено", "kept": "🟢 прижилось", "reverted": "↩️ откачено", "rejected": "🚫 отклонено",
              "failed": "⚠️ не вышло", "idle": "💤 нечего улучшать",
-             "split": "🧩 разбито на шаги"}
+             "split": "🧩 разбито на шаги", "paused": "⏸ серия остановлена"}
 
 
 AGENT_CHOICES = ("auto", "claude-code", "antigravity", "copilot", "codex", "free")
@@ -953,7 +1001,8 @@ class UpgradeControl:
                 for k, part in enumerate(parts, 1):
                     n = add_idea(self.db, f"{planned['text'][:200]} — шаг {k}/{len(parts)}: {part}",
                                  source=planned.get("source") or "владелец", priority="high")
-                    update_item(self.db, n, now=True, parent=planned["n"])
+                    update_item(self.db, n, now=True, parent=planned["n"],
+                                **({"series": planned["series"]} if planned.get("series") else {}))
                 update_item(self.db, planned["n"], status="split")
                 steps = "\n".join(f"{k}. {p}" for k, p in enumerate(parts, 1))
                 log_entry(self.db, tid, planned["text"][:150], "idle", f"разбито на {len(parts)} шагов")
@@ -1111,7 +1160,8 @@ class UpgradeControl:
             self.db.set_setting("upgrade_journal_file_at", float(cp.get("journal_at") or time.time()))
             n, rate = failure_rate(self.db, time.time() - 7 * 86400, time.time())
             planned = item(self.db, cp["item"]) if cp.get("item") else None
-            watch = BUG_CANARY_S if planned and planned.get("bug") else CANARY_S
+            watch = (BUG_CANARY_S if planned and planned.get("bug") else
+                     SERIES_CANARY_S if planned and planned.get("series") else CANARY_S)
             self.db.set_setting("upgrade_canary", {"task": tid, "title": title, "rev": res.get("new"),
                                                    "old": res.get("old"), "since": time.time(),
                                                    "base_rate": rate, "base_n": n, "len": watch,
@@ -1168,6 +1218,11 @@ def tick(s, now: float | None = None) -> str | None:
     db = s.db
     d = su.update_dir(s.settings.data_dir)
     reconcile(db)
+    stop = db.get_setting(SERIES_STOP_KEY)
+    if stop:
+        db.set_setting(SERIES_STOP_KEY, None)
+        return (f"⏸ Upgrade control: серию улучшений остановил — {stop}. Остальные задачи серии ждут вашего решения "
+                "(вкладка «Самоулучшение» / /upgrade).")
     can = db.get_setting("upgrade_canary")
     if can and now - float(can["since"]) >= float(can.get("len") or CANARY_S):
         n, rate = failure_rate(db, float(can["since"]), now)

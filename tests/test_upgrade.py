@@ -703,3 +703,30 @@ def test_with_an_empty_plan_kara_thinks_up_an_improvement_every_6_hours(make_ser
     up.tick(s, now=now)
     t = s.db.one("SELECT id, checkpoint FROM tasks WHERE kind='upgrade'")
     assert t and '"asked": false' in t["checkpoint"]  # KARA's own choice, not the owner's request
+
+
+def test_a_series_runs_back_to_back_and_stops_when_the_improvements_go_bad(db):
+    """The owner (06.12.2026): «пусть делает эти задачи подряд и не ждёт, пусть перестанет, если улучшения станут
+    некачественными». A series item starts without the schedule; two misses in a row (or a rollback) pause the rest."""
+    from app import upgrade as up
+    ns = up.add_series(db, ["задача A", "задача B", "задача C", "задача D"])
+    assert up.due_owner_item(db)["n"] == ns[0]  # starts at once, without the 6-hour wait
+
+    def run(n, tid, status):
+        up.update_item(db, n, status="working", task=tid)
+        up.finish_item(db, tid, status, "итог")
+    run(ns[0], 501, "deployed")
+    run(ns[0], 501, "kept")  # the watch passed
+    run(ns[1], 502, "failed")
+    assert up.item(db, ns[2])["status"] == "queued"  # one miss is no verdict
+    run(ns[2], 503, "rejected")
+    assert up.item(db, ns[3])["status"] == "paused" and not up.item(db, ns[3])["now"]
+    assert up.due_owner_item(db) is None
+    stop = db.get_setting(up.SERIES_STOP_KEY)
+    assert "2 улучшения подряд" in stop and "задача B" in stop
+
+    ns = up.add_series(db, ["задача E", "задача F"])
+    assert db.get_setting(up.SERIES_STOP_KEY) is None
+    run(ns[0], 504, "deployed")
+    run(ns[0], 504, "reverted")  # one rollback is enough
+    assert up.item(db, ns[1])["status"] == "paused" and "откачена" in db.get_setting(up.SERIES_STOP_KEY)
