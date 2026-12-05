@@ -53,6 +53,7 @@ services:
     restart: unless-stopped
     environment:
       KARA_DOMAIN: ${KARA_DOMAIN:-}
+      KARA_ALT_DOMAIN: ${KARA_ALT_DOMAIN:-localhost}  # spare address, e.g. 130-61-170-124.sslip.io
     ports:
       - "80:80"
       - "443:443"
