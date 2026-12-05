@@ -81,7 +81,10 @@ class Executor:
         self._wake = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._running: dict[int, asyncio.Task] = {}
+        self._kinds: dict[int, str] = {}
         self._stopping = False
+        # app/parallel.py: how many slots may be busy now (None: every worker takes work, the old behaviour)
+        self.limit: Callable[[], int] | None = None
 
     def wake(self) -> None:
         self._wake.set()
@@ -124,17 +127,34 @@ class Executor:
                 await asyncio.sleep(0.02)
         await asyncio.wait_for(_loop(), timeout)
 
+    def load(self) -> int:
+        """Busy slots: a heavy task takes two, a chat answer none (app/parallel.py)."""
+        from .parallel import cost
+        return sum(cost(k) for k in self._kinds.values())
+
+    def _claim(self) -> dict[str, Any] | None:
+        if self.limit is None:
+            return self.engine.claim_next()
+        from .parallel import HEAVY, INTERACTIVE
+        free = self.limit() - self.load()
+        if free <= 0:
+            return self.engine.claim_next(kinds=INTERACTIVE)  # KARA always answers in chat
+        if free == 1 and self.load() > 0:
+            return self.engine.claim_next(exclude=HEAVY)  # a heavy task needs two free slots
+        return self.engine.claim_next()
+
     async def _worker(self, n: int) -> None:
         while not self._stopping:
             if not self.security.accepts_new_work():
                 await self._sleep()
                 continue
-            task = self.engine.claim_next()
+            task = self._claim()
             if task is None:
                 await self._sleep()
                 continue
             job = asyncio.create_task(self._run_one(task))
             self._running[task["id"]] = job
+            self._kinds[task["id"]] = task.get("kind") or ""
             try:
                 await job
             except asyncio.CancelledError:
@@ -144,6 +164,7 @@ class Executor:
                     self.engine.set_status(task["id"], Status.CANCELLED, detail="cancelled while running")
             finally:
                 self._running.pop(task["id"], None)
+                self._kinds.pop(task["id"], None)
 
     async def _sleep(self) -> None:
         self._wake.clear()

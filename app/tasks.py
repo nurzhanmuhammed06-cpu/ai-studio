@@ -142,11 +142,19 @@ class TaskEngine:
                               (time.time(),))
         return cur.rowcount
 
-    def claim_next(self) -> dict[str, Any] | None:
-        """Atomically take the highest-priority pending task whose dependencies are completed."""
+    def claim_next(self, *, kinds: set[str] | None = None, exclude: set[str] | None = None) -> dict[str, Any] | None:
+        """Atomically take the highest-priority pending task whose dependencies are completed (only of `kinds`,
+        or not of `exclude`, when given: app/parallel.py keeps heavy tasks out when the slots are nearly full)."""
+        where, args = "", [time.time()]
+        if kinds is not None:
+            where += f" AND kind IN ({','.join('?' * len(kinds))})" if kinds else " AND 0"
+            args += sorted(kinds)
+        if exclude:
+            where += f" AND kind NOT IN ({','.join('?' * len(exclude))})"
+            args += sorted(exclude)
         candidates = self.db.all(
-            "SELECT id, depends_on FROM tasks WHERE status='pending' AND not_before<=? ORDER BY priority, id LIMIT 50",
-            (time.time(),),
+            "SELECT id, depends_on FROM tasks WHERE status='pending' AND not_before<=?" + where +
+            " ORDER BY priority, id LIMIT 50", tuple(args),
         )
         for c in candidates:
             deps = json.loads(c["depends_on"])

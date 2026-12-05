@@ -27,7 +27,7 @@ services:
     # firewall closed for this port. Set WORKER_API_BIND to the server's Tailscale IP to listen only there.
     ports:
       - "${WORKER_API_BIND:-0.0.0.0}:8787:8787"
-    mem_limit: ${STUDIO_MEM_LIMIT:-1g}
+    mem_limit: ${STUDIO_MEM_LIMIT:-4g}  # parallel tasks (app/parallel.py) give a slot per 256 MB
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
@@ -40,8 +40,8 @@ services:
       SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
     volumes:
       - ./var/projects:/work
-    mem_limit: 512m
-    pids_limit: 256
+    mem_limit: ${SANDBOX_MEM_LIMIT:-2g}  # exams and several coding tasks at once (06.12.2026: 512m was the old one-task size)
+    pids_limit: ${SANDBOX_PIDS_LIMIT:-512}
     init: true  # reaps orphaned processes: without it zombies filled pids_limit and exams failed with «fork»
     logging:
       driver: json-file

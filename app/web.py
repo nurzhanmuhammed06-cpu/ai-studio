@@ -29,6 +29,7 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
+from . import parallel, persona
 from . import approvals, monitor
 from .dispatch import start_work
 from .intent import quick_intent
@@ -257,6 +258,86 @@ def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
     return v
 
 
+FILE_TYPES = {"video": {".mp4", ".webm", ".mov"}, "image": {".png", ".jpg", ".jpeg", ".gif", ".webp"},
+              "audio": {".mp3", ".wav", ".ogg", ".m4a"}, "archive": {".zip", ".glb", ".blend"},
+              "text": {".pdf", ".txt", ".srt"}}
+
+
+def file_type(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    return next((k for k, v in FILE_TYPES.items() if ext in v), "other")
+
+
+def files_view(s, kind: str = "", q: str = "", limit: int = 300) -> list[dict[str, Any]]:
+    """The «Файлы» tab: every result KARA made (videos, pictures, music, archives…) in one place, newest first
+    (06.12.2026: results were scattered over tasks and chats)."""
+    out, seen = [], set()
+    rows = s.db.all("SELECT id, kind, goal, request, checkpoint, updated_at FROM tasks WHERE status='completed' "
+                    "AND kind NOT IN ('chat','reflect','upgrade') ORDER BY updated_at DESC LIMIT 400")
+    ql = q.strip().lower()
+    for t in rows:
+        try:
+            cp = json.loads(t["checkpoint"] or "{}")
+        except ValueError:
+            continue
+        for f in _media(s, cp):
+            if f in seen:
+                continue
+            seen.add(f)
+            ft = file_type(f)
+            if kind and ft != kind:
+                continue
+            goal = (t["goal"] or t["request"] or "")[:160]
+            if ql and ql not in (goal + " " + Path(f).name).lower():
+                continue
+            try:
+                size = Path(f).stat().st_size
+            except OSError:
+                continue
+            out.append({"path": f, "name": Path(f).name, "type": ft, "size": size, "task_id": t["id"],
+                        "kind": t["kind"], "goal": goal, "at": t["updated_at"]})
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def home_view(s, now: float | None = None) -> dict[str, Any]:
+    """The «Сводка» tab: everything important on one screen — what runs now, what waits for the owner, today's
+    results, the free limits left, the work mode, what KARA improves next."""
+    from . import owner_requests
+    from . import upgrade as up
+    now = now or time.time()
+    db = s.db
+    running = [task_view(s, s.tasks.get(r["id"])) for r in db.all(
+        "SELECT id FROM tasks WHERE status IN ('running','waiting') AND parent_id IS NULL AND kind NOT IN "
+        "('reflect','chat') ORDER BY updated_at DESC LIMIT 8")]
+    queued = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='pending' AND parent_id IS NULL")["n"]
+    day = db.one("SELECT SUM(status='completed') AS ok, SUM(status='failed') AS bad FROM tasks WHERE parent_id IS NULL "
+                 "AND kind NOT IN ('step','reflect','chat') AND updated_at>?", (now - 86400,))
+    recent = [{"id": r["id"], "kind": r["kind"], "goal": (r["goal"] or "")[:140], "at": r["updated_at"],
+               "status": r["status"]} for r in db.all(
+        "SELECT id, kind, goal, status, updated_at FROM tasks WHERE parent_id IS NULL AND status IN "
+        "('completed','failed') AND kind NOT IN ('step','reflect','chat','upgrade') ORDER BY updated_at DESC LIMIT 6")]
+    try:
+        reqs = len(owner_requests.open_requests(db))
+    except Exception:  # noqa: BLE001
+        reqs = 0
+    free_left = 0
+    for m in s.router.models:
+        if m.local or m.cost_per_mtok_usd > 0:
+            continue
+        n = db.one("SELECT COUNT(*) AS n FROM usage WHERE provider=? AND model=? AND at>?",
+                   (m.provider, m.model, now - 86400))["n"]
+        free_left += max(0, m.rpd - n)
+    return {"name": persona.name(db), "running": running, "queued": queued,
+            "today": {"done": int(day["ok"] or 0), "failed": int(day["bad"] or 0)},
+            "approvals": len(approvals.pending(s.tasks)), "requests": reqs, "recent": recent,
+            "free_left": free_left, "models": len(s.router.models), "stability": stability(db, now),
+            "work": s.parallel.status() if getattr(s, "parallel", None) else None,
+            "upgrade": {"enabled": up.enabled(db), "next": [i["text"][:120] for i in up.ideas(db)[:3]]},
+            "files": len(files_view(s, limit=50))}
+
+
 def _agents(s) -> list:
     return [a for a in (s.claude_agent, s.antigravity, s.copilot, s.codex) if a is not None]
 
@@ -425,6 +506,9 @@ def settings_view(s) -> dict[str, Any]:
         "laptops": {n: s.workers.policy(n) for n in laptops} if s.workers else {},
         "mega_daily": int(s.db.get_setting("mega_daily") or 8),
         "mode": s.security.mode.value, "model_mode": s.router.mode.value,
+        "name": persona.name(s.db),
+        "work": s.parallel.status() if getattr(s, "parallel", None) else None,
+        "local_model": {"on": s.router.local_on(), "models": [m.id for m in s.router.models if m.local and not m.hub]},
     }
 
 
@@ -532,8 +616,15 @@ class WebApp:
         return web.FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     # ---- conversations ----
+    async def home(self, _request: web.Request):
+        return web.json_response(home_view(self.s))
+
+    async def files(self, request: web.Request):
+        return web.json_response({"files": files_view(self.s, request.query.get("type", ""),
+                                                      request.query.get("q", "")[:100])})
+
     async def me(self, _request: web.Request):
-        return web.json_response({"ok": True, "name": "KARA", "commands": all_commands()})
+        return web.json_response({"ok": True, "name": persona.name(self.db), "commands": all_commands()})
 
     async def convs(self, request: web.Request):
         q = request.query.get("q", "").strip()[:200].replace("%", "").replace("_", "")
@@ -1151,6 +1242,16 @@ class WebApp:
             from . import schedule as sc
             if not sc.set_tz(s.db, val):
                 raise web.HTTPBadRequest(text="unknown time zone")
+        elif key == "assistant_name" and isinstance(val, str):
+            persona.set_name(s.db, val)
+        elif key == "work_mode" and isinstance(val, str) and val in parallel.MODES:
+            parallel.set_mode(s.db, val)
+            s.executor.wake()
+        elif key in ("parallel_fixed", "parallel_ceiling") and isinstance(val, (int, float)) and not isinstance(val, bool):
+            s.db.set_setting(key, parallel.clamp(int(val), 2 if key == "parallel_ceiling" else 1))
+            s.executor.wake()
+        elif key == "local_model_on" and isinstance(val, bool):
+            s.db.set_setting("local_model_on", val)
         elif key == "mode" and val in ("FULL_AUTONOMY", "MAINTENANCE"):
             s.security.set_mode(SystemMode(val), "web")
             s.executor.wake()
@@ -1360,7 +1461,7 @@ class WebApp:
             web.get("/api/look", self.look_info), web.get("/api/look/{kind}", self.look_get),
             web.post("/api/look", self.look_set),
             web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/limits", self.limits), web.get("/api/rating", self.rating), web.get("/api/calls", self.calls),
-            web.get("/api/live", self.live),
+            web.get("/api/live", self.live), web.get("/api/home", self.home), web.get("/api/files", self.files),
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),
             web.get("/api/desktops", self.desktops), web.post("/api/desktops/{did}/open", self.desktop_open),

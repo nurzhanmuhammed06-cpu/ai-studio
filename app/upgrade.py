@@ -1253,6 +1253,9 @@ def tick(s, now: float | None = None) -> str | None:
         return None
     if stopped(d):
         return None  # the owner's stop: the watchdog refuses self-changes, starting a cycle only wastes the agents
+    from .parallel import background_allowed
+    if not background_allowed(db):
+        return None  # the work mode «только мои задачи» (app/parallel.py): no new cycle; the canary above still runs
     timed = due_owner_item(db, now)
     if not enabled(db) and not (timed and timed.get("now")):  # the owner's own request runs even when off
         return None

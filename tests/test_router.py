@@ -92,22 +92,23 @@ async def test_the_local_model_answers_one_question_at_a_time(db, settings):
 
 def test_new_providers_join_only_with_their_keys(settings):
     """The owner's list (docs/ai_studio_model_options.md): Cohere, Alibaba, DeepSeek,
-    Scaleway (Cloudflare, Hugging Face, Mistral and Z.AI: the owner will not use them). Paid ones are blocked by a zero budget."""
+    Scaleway, and Mistral again (06.12.2026; Cloudflare, Hugging Face and Z.AI: the owner will not use them). Paid ones are blocked by a zero budget."""
     import tempfile
 
     from app.db import Database
     from app.router import ModelRouter, load_registry
-    new = {"cohere", "dashscope", "deepseek", "scaleway"}
+    new = {"cohere", "dashscope", "deepseek", "scaleway", "mistral"}
     assert not {m.provider for m in load_registry("data/models.yaml", settings)} & new
     for k in ("cohere_api_key", "dashscope_api_key", "deepseek_api_key",
-              "scaleway_api_key"):
+              "scaleway_api_key", "mistral_api_key"):
         setattr(settings, k, "x")
     models = load_registry("data/models.yaml", settings)
-    assert new <= {m.provider for m in models} and not {"cloudflare", "huggingface", "mistral", "zai"} & {m.provider for m in models}
+    assert new <= {m.provider for m in models} and not {"cloudflare", "huggingface", "zai"} & {m.provider for m in models}
     assert "x" in settings.secret_values()  # the new keys are masked in logs
     r = ModelRouter(Database(tempfile.mktemp(suffix=".db")), models)
     free = {m.provider for m in r.candidates()}
-    assert {"cohere"} <= free
+    assert {"cohere", "mistral"} <= free
+    assert {"deepseek-flash", "deepseek-pro"} <= {m.id for m in models}  # DeepSeek: there, but paid
     assert not free & {"dashscope", "deepseek", "scaleway"}  # paid: off while the budget is 0
 
 

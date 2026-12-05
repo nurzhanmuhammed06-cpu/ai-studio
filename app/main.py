@@ -12,6 +12,7 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
+from . import parallel
 from .bot import build_dispatcher, notify_owner, set_commands
 from .config import get_settings
 from .azure_vm import remember_power, running_too_long
@@ -153,7 +154,7 @@ async def bugfinder_watch(s, bot: Bot, interval_s: float = 60) -> None:
     while True:
         await asyncio.sleep(interval_s)
         try:
-            if not bug_finder.due(s.db, started_at=s.started_at):
+            if not bug_finder.due(s.db, started_at=s.started_at) or not parallel.background_allowed(s.db):
                 continue
             busy = s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running'")["n"]
             if busy:
@@ -201,7 +202,7 @@ async def bench_watch(s, bot: Bot, interval_s: float = 1800) -> None:
     while True:
         try:
             busy = s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('running','pending')")["n"]
-            if bench.due(s.db) and not busy:
+            if bench.due(s.db) and not busy and parallel.background_allowed(s.db):
                 await bench.run(s.router, s.db)
         except Exception:  # noqa: BLE001
             log.exception("bench failed")
@@ -243,7 +244,7 @@ async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
             await upgrade.canary_probe(s)  # the synthetic canary: before tick() decides keep / revert
         except Exception:  # noqa: BLE001
             log.exception("synthetic canary failed")
-        for tick in (bugs.tick, upgrade.tick):
+        for tick in ((bugs.tick, upgrade.tick) if parallel.background_allowed(s.db) else (upgrade.tick,)):
             try:
                 msg = tick(s)
                 if msg:

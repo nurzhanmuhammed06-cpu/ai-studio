@@ -16,6 +16,9 @@ providers:
   openrouter:
     base_url: https://openrouter.ai/api/v1
     key_setting: openrouter_api_key
+  mistral:  # back 06.12.2026 at the owner's request; the free «Experiment» plan must be chosen in console.mistral.ai
+    base_url: https://api.mistral.ai/v1
+    key_setting: mistral_api_key
   # added 05.12.2026 from the owner's list (docs/ai_studio_model_options.md): each one only once its key is set
   cohere:
     base_url: https://api.cohere.ai/compatibility/v1
@@ -250,16 +253,62 @@ models:
     rpd: 1000
     trains_on_data: false
     cost_per_mtok_usd: 0.8
+  # DeepSeek (the owner asked for it 06.12.2026). Paid, no free tier (api-docs.deepseek.com, 06.12.2026: flash
+  # $0.15–0.3 in / $0.6–1.2 out per 1M, pro $0.66–1.32 / $1.98–3.96; half price off-peak). Like every paid model it
+  # is used only with DEEPSEEK_API_KEY (Telegram /setenv) AND a monthly budget above zero (MONTHLY_BUDGET_USD):
+  # with the default budget 0 the router never calls it and nothing is spent.
+  # Mistral (06.12.2026): the key lists the models, chat answered 402 «billing_no_api_budget_configured» until the
+  # free Experiment plan is activated in console.mistral.ai → Billing. Until then the router rests them on 402.
+  - id: mistral-medium
+    provider: mistral
+    model: mistral-medium-latest
+    quality: 7
+    context: 128000
+    competencies: [writing, reasoning, coding, vision]
+    rpm: 60
+    rpd: 5000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: mistral-small
+    provider: mistral
+    model: mistral-small-latest
+    quality: 6
+    context: 128000
+    competencies: [writing, coding, fast]
+    rpm: 60
+    rpd: 10000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: mistral-codestral
+    provider: mistral
+    model: codestral-latest
+    quality: 7
+    context: 256000
+    competencies: [coding]
+    rpm: 60
+    rpd: 5000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
   - id: deepseek-flash
     provider: deepseek
     model: deepseek-flash
     quality: 8
-    context: 128000
-    competencies: [coding, reasoning, math, writing]
-    rpm: 30
+    context: 1000000
+    competencies: [coding, reasoning, math, writing, long_context]
+    rpm: 60
     rpd: 5000
     trains_on_data: false
-    cost_per_mtok_usd: 0.2
+    cost_per_mtok_usd: 0.6
+  - id: deepseek-pro
+    provider: deepseek
+    model: deepseek-v4-pro
+    quality: 9
+    context: 1000000
+    competencies: [coding, reasoning, math, writing, long_context]
+    rpm: 30
+    rpd: 2000
+    trains_on_data: false
+    cost_per_mtok_usd: 2.0
   - id: scaleway-gpt-oss-120b
     provider: scaleway
     model: gpt-oss-120b

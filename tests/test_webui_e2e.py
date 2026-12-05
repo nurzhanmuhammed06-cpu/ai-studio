@@ -596,3 +596,28 @@ async def test_requests_tab_lets_the_owner_answer_kara(app, monkeypatch):
     await page.set_viewport_size({"width": 390, "height": 900})
     await page.wait_for_timeout(300)
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
+
+
+async def test_home_files_work_mode_and_the_assistants_name(app):
+    """06.12.2026: «Сводка» and «Файлы», the work mode in Настройки, and the owner's own name for KARA."""
+    page, s, _ = app
+    await go(page, "home")
+    await page.wait_for_selector("#homeStats .stat")
+    assert "бесплатных запросов" in await page.inner_text("#homeStats")
+    await go(page, "files")
+    await page.wait_for_selector("#fileList .muted")
+    await go(page, "settings")
+    await page.wait_for_selector("select[data-set=work_mode]")
+    await page.select_option("select[data-set=work_mode]", "fixed")
+    await page.wait_for_selector("select[data-set=parallel_fixed]")
+    from app import parallel
+    assert parallel.mode(s.db) == "fixed"
+    await page.fill("#nameInput", "Ника")
+    await page.click("#nameForm button")
+    await page.wait_for_function("document.querySelector('.brand').textContent.includes('Ника')")
+    assert "KARA" not in await page.text_content("#sidebar")
+    await page.set_viewport_size({"width": 390, "height": 900})
+    await page.click("#menuBtn")
+    await page.click("#nav [data-view=limits]")
+    await page.wait_for_selector("#limitLeft .lcard")
+    assert await page.evaluate("document.documentElement.scrollWidth") <= 392

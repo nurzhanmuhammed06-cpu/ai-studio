@@ -233,6 +233,7 @@ class ModelRouter:
                 self._sems[m.provider] = asyncio.Semaphore(1)
         self._cooldown_until: dict[str, float] = {}
         self.hub_llm = None  # app/kaggle_llm.KaggleLLM, set by app/services.py
+        self.local_default = True  # app/services.py: False — the server's local model waits for the owner's «вкл»
         self._load_health()
 
     # ---- mode -----------------------------------------------------------
@@ -315,6 +316,12 @@ class ModelRouter:
         q = m.quality - self.penalty(m.id) + self.bench_bonus(m.id)
         return int(q) if q == int(q) else round(q, 1)
 
+    def local_on(self) -> bool:
+        """The local model on the server's CPU (colibri): the owner's switch in Настройки, off by default
+        (06.12.2026: it takes the processor and memory that parallel tasks need)."""
+        v = self.db.get_setting("local_model_on")
+        return self.local_default if v is None else bool(v)
+
     # ---- selection ------------------------------------------------------
     def candidates(self, competency: str | None = None, *, sensitive: bool = False,
                    min_quality: int = 0, minute_window: bool = True, prefer: str | None = None) -> list[ModelSpec]:
@@ -332,6 +339,8 @@ class ModelRouter:
                 continue
             if self._cooldown_until.get(m.id, 0) > now:
                 continue
+            if m.local and not m.hub and not self.local_on():
+                continue  # switched off by the owner
             if m.hub and not (self.hub_llm is not None and self.hub_llm.ready()):
                 continue  # the Kaggle GPU is off or the model is still loading
             if not self._within_limits(m, now, minute_window=minute_window):

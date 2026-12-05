@@ -1,0 +1,209 @@
+"""Parallel work: how many tasks KARA runs at once, and the work modes (the owner, 06.12.2026: «создай модуль,
+который, смотря на количество и сложность задач, может одновременно делать несколько задач (сам делает
+оптимальный выбор) и раздавать части сложной задачи разным моделям по сложности… режимы работы в настройках»).
+
+Slots. Every running task takes slots by its weight: a chat answer or a plan step is light (1), a video, a
+browser, a GPU job, a coding agent or self-improvement is heavy (2: ffmpeg, Chromium and the agents eat the
+processor and memory). A chat message is interactive and never waits behind the limit, so KARA always answers.
+
+The executor (app/executor.py) asks `limit()` before taking the next task. In the «auto» mode the limit is
+chosen from the situation every time:
+  demand    — how many tasks are ready plus running (no point in more slots than work);
+  processor — light tasks mostly wait for the network: 1.5 slots per core;
+  memory    — the container's memory limit: a slot per 256 MB (a heavy task takes two);
+  models    — the cloud models that are not resting: one slot per model (two tasks on one model only queue);
+  errors    — many «too many requests» in the last 10 minutes halve the limit until they calm down;
+and clipped by the owner's ceiling (settings, 2–16).
+
+Modes (Настройки → «Режим работы», also /mode in Telegram):
+  auto     — KARA decides (default);
+  fixed    — exactly N tasks at once;
+  max      — all slots, and every step of a split task goes to a strong model (the fastest and best result,
+             spends the free limits quicker);
+  economy  — at most 2 tasks, only the hard steps go to strong models, background work is rarer;
+  quiet    — only the owner's tasks: self-improvement, bug finder and the weekly model exam pause.
+
+Splitting by difficulty. The planner (app/manager.py) marks every step easy | medium | hard; `step_call()`
+turns that into the model choice: hard → a strong «thinking» model, easy → the fastest suitable one.
+"""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+MODES = {
+    "auto": ("Авто", "KARA сам решает, сколько задач вести одновременно, по очереди задач, процессору, "
+                     "памяти и свободным моделям"),
+    "fixed": ("Вручную", "ровно столько задач одновременно, сколько вы зададите"),
+    "max": ("Максимум", "все слоты и сильные модели на каждом шаге: быстрее и лучше, но лимиты тратятся быстрее"),
+    "economy": ("Экономия", "не больше 2 задач, сильные модели только для сложных шагов, фоновая работа реже"),
+    "quiet": ("Только мои задачи", "самоулучшение, поиск ошибок и экзамен моделей на паузе — все силы на ваши задачи"),
+}
+DEFAULT_MODE = "auto"
+MAX_SLOTS = 16          # the executor's pool: the most any mode may run
+DEFAULT_CEILING = 8     # the owner's ceiling for «auto» / «max»
+DEFAULT_FIXED = 3
+SLOT_MB = 256
+ECONOMY_SLOTS = 2
+HEAVY = {"video", "edit", "upgrade", "project", "project_edit", "code", "deep", "mega", "desktop", "unity",
+         "blender", "web", "remote", "image", "trailer", "agent_gpu", "agent_host",
+         "gen", "upscale", "subs", "music", "gpu_video"}
+INTERACTIVE = {"chat"}  # answered at once, whatever the limit
+RATE_WINDOW_S = 600
+RATE_STORM = 6          # this many «too many requests» in 10 minutes halve the auto limit
+
+
+def mode(db) -> str:
+    m = db.get_setting("work_mode") or DEFAULT_MODE
+    return m if m in MODES else DEFAULT_MODE
+
+
+def set_mode(db, m: str, n: int | None = None) -> str:
+    if m not in MODES:
+        raise ValueError(f"нет режима {m}: {', '.join(MODES)}")
+    db.set_setting("work_mode", m)
+    if n is not None:
+        db.set_setting("parallel_fixed" if m == "fixed" else "parallel_ceiling", clamp(int(n)))
+    return m
+
+
+def clamp(n: int, lo: int = 1, hi: int = MAX_SLOTS) -> int:
+    return max(lo, min(hi, int(n)))
+
+
+def ceiling(db) -> int:
+    return clamp(db.get_setting("parallel_ceiling") or DEFAULT_CEILING, 2)
+
+
+def fixed(db) -> int:
+    return clamp(db.get_setting("parallel_fixed") or DEFAULT_FIXED)
+
+
+def cost(kind: str | None) -> int:
+    if kind in INTERACTIVE:
+        return 0
+    return 2 if kind in HEAVY else 1
+
+
+def background_allowed(db) -> bool:
+    """Self-improvement, bug finder, the model exam: off in «quiet»."""
+    return mode(db) != "quiet"
+
+
+def background_every(db, base_s: float) -> float:
+    """How often background work may run: twice as rarely in «economy»."""
+    return base_s * (2 if mode(db) == "economy" else 1)
+
+
+# ---- the machine ---------------------------------------------------------------------------------------------
+def memory_mb(cgroup: Path = Path("/sys/fs/cgroup")) -> int:
+    """The container's memory limit (cgroup v2 / v1), else the machine's memory."""
+    for f in (cgroup / "memory.max", cgroup / "memory" / "memory.limit_in_bytes"):
+        try:
+            v = f.read_text().strip()
+            if v and v != "max" and int(v) < 1 << 50:
+                return int(v) // (1 << 20)
+        except (OSError, ValueError):
+            continue
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1 << 20)
+    except (ValueError, OSError, AttributeError):
+        return 2048
+
+
+def rate_errors(db, now: float | None = None) -> int:
+    now = now or time.time()
+    try:
+        r = db.one("SELECT COUNT(*) AS n FROM model_calls WHERE at>? AND ok=0 AND "
+                   "(error LIKE '%429%' OR error LIKE '%rate%' OR error LIKE '%Too Many%')", (now - RATE_WINDOW_S,))
+        return int(r["n"]) if r else 0
+    except Exception:  # noqa: BLE001 — no calls table yet
+        return 0
+
+
+def free_models(router) -> int:
+    if router is None:
+        return MAX_SLOTS
+    try:
+        return len([m for m in router.candidates(minute_window=False) if not m.local])
+    except Exception:  # noqa: BLE001
+        return MAX_SLOTS
+
+
+def auto_limit(*, demand: int, cpus: int, mem_mb: int, models: int, storm: bool, top: int) -> tuple[int, str]:
+    """The «auto» choice and why (shown in the web app)."""
+    parts = {"очередь": max(1, demand), "процессор": max(2, int(cpus * 1.5)), "память": max(1, mem_mb // SLOT_MB),
+             "модели": max(1, models), "потолок": top}
+    n = min(parts.values())
+    why = min(parts, key=parts.get)
+    if storm:
+        n, why = max(1, n // 2), "много отказов «слишком часто» — сбавляю"
+    return clamp(n), why
+
+
+class Parallel:
+    """What the executor asks: the slot limit now, and why."""
+
+    def __init__(self, db, router=None, engine=None, *, cpus: int | None = None, mem_mb: int | None = None):
+        self.db, self.router, self.engine = db, router, engine
+        self.cpus = cpus or os.cpu_count() or 2
+        self.mem_mb = mem_mb or memory_mb()
+        self._cache: tuple[float, int, str] = (0.0, 0, "")
+        self.running_load = lambda: 0  # set by the executor
+
+    def demand(self) -> int:
+        if self.engine is None:
+            return MAX_SLOTS
+        c = self.engine.counts()
+        return int(self.engine.count_ready()) + int(c.get("running") or 0)
+
+    def decide(self) -> tuple[int, str]:
+        m = mode(self.db)
+        if m == "fixed":
+            return fixed(self.db), "задано вручную"
+        if m == "economy":
+            return ECONOMY_SLOTS, "режим экономии"
+        top = ceiling(self.db)
+        if m == "max":
+            return top, "режим «максимум»"
+        return auto_limit(demand=self.demand(), cpus=self.cpus, mem_mb=self.mem_mb, models=free_models(self.router),
+                          storm=rate_errors(self.db) >= RATE_STORM, top=top)
+
+    def limit(self) -> int:
+        at, n, _ = self._cache
+        if time.monotonic() - at > 5:  # the executor asks every poll: decide at most every 5 s
+            n, why = self.decide()
+            self._cache = (time.monotonic(), n, why)
+        return self._cache[1]
+
+    def status(self) -> dict[str, Any]:
+        n, why = self.decide()
+        m = mode(self.db)
+        return {"mode": m, "mode_name": MODES[m][0], "limit": n, "why": why, "load": self.running_load(),
+                "ceiling": ceiling(self.db), "fixed": fixed(self.db), "cpus": self.cpus, "mem_mb": self.mem_mb,
+                "modes": [{"id": k, "name": v[0], "about": v[1]} for k, v in MODES.items()]}
+
+
+# ---- parts of a complex task by difficulty -------------------------------------------------------------------
+LEVELS = ("easy", "medium", "hard")
+STRONG_QUALITY = 8
+
+
+def level_of(raw: Any) -> str:
+    s = str(raw or "").lower()
+    if s in LEVELS:
+        return s
+    return {"легко": "easy", "лёгкий": "easy", "простой": "easy", "сложно": "hard", "сложный": "hard"}.get(s, "medium")
+
+
+def step_call(db, level: str) -> dict[str, Any]:
+    """The model choice for a plan step of this difficulty in the current mode (kwargs for Manager._ask)."""
+    m = mode(db)
+    level = level_of(level)
+    if m == "max" or level == "hard":
+        return {"strong": True, "min_quality": STRONG_QUALITY}
+    if level == "easy" or m == "economy":
+        return {"strong": False, "min_quality": 0, "max_tokens": 1500}
+    return {"strong": False, "min_quality": 0}

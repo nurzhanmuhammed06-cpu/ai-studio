@@ -14,6 +14,25 @@ window.addEventListener("unhandledrejection", (e) => { const r = e.reason; if (r
 // no emoji in the web app (the owner, 06.12.2026): texts from the server (task results, statuses) lose them too
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{2712}\u{2714}\u{2716}\u{2718}-\u{27A3}\u{27A5}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]\s?/gu;
 const noEmoji = (s) => String(s ?? "").replace(EMOJI, "");
+// the assistant's name chosen by the owner (Настройки → «Имя»): every «KARA» the page shows becomes it
+let NAME = "KARA";
+const named = (s) => (NAME === "KARA" ? s : s.replace(/KARA/g, NAME));
+function renameNode(n) {
+  if (NAME === "KARA") return;
+  if (n.nodeType === 3) { if (n.nodeValue.includes("KARA") && !n.parentElement?.closest("textarea,script,style,.msg.user")) n.nodeValue = named(n.nodeValue); return; }
+  if (n.nodeType !== 1) return;
+  for (const a of ["placeholder", "title", "alt"]) { const v = n.getAttribute?.(a); if (v && v.includes("KARA")) n.setAttribute(a, named(v)); }
+  const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let x = w.nextNode(); x; x = w.nextNode()) if (x !== n) renameNode(x);
+}
+const nameObserver = new MutationObserver((ms) => { for (const m of ms) { if (m.type === "characterData") renameNode(m.target); else m.addedNodes.forEach(renameNode); } });
+function applyName(n) {
+  n = String(n || "KARA").trim() || "KARA";
+  if (n === NAME) return;
+  if (NAME !== "KARA") { location.reload(); return; }  // a second rename: start from the original page
+  NAME = n; document.title = named(document.title); renameNode(document.body);
+  nameObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+}
 const esc = (s) => noEmoji(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const S = { view: "chat", conv: null, convs: [], commands: [], lastEvent: 0, lastCall: 0, tasks: {}, attached: [],
   taskFilter: "active", callsModel: null, palIdx: 0, busy: false, feedTimer: null, online: false, settings: null };
@@ -94,7 +113,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
 });
 
 async function boot() {
-  try { const me = await api("/api/me"); S.commands = me.commands; } catch { return; }
+  try { const me = await api("/api/me"); S.commands = me.commands; applyName(me.name); } catch { return; }
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
   buildChips();
   await loadLook();
@@ -140,7 +159,7 @@ function setLed(state, title) {
 }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", mega: "Мега-проекты", requests: "Просьбы KARA", desktops: "Экраны машин", settings: "Настройки" };
+const TITLES = { home: "Сводка", files: "Файлы", chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", mega: "Мега-проекты", requests: "Просьбы KARA", desktops: "Экраны машин", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -153,8 +172,44 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, rating: loadRating, mega: loadMega, requests: loadRequests, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
+  ({ home: loadHome, files: loadFiles, chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, rating: loadRating, mega: loadMega, requests: loadRequests, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
 }
+
+// ---------- «Сводка»: everything important on one screen ----------
+async function loadHome() {
+  const d = await api("/api/home");
+  const stat = (v, l, cls) => `<div class="stat ${cls || ""}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+  const w = d.work;
+  $("#homeStats").innerHTML = stat(d.running.length + (d.queued ? ` <small>+${d.queued}</small>` : ""), "в работе (+ в очереди)")
+    + stat(d.today.done + (d.today.failed ? ` <small class="bad">/ ${d.today.failed}</small>` : ""), "готово за сутки (/ ошибок)")
+    + stat(d.free_left, "бесплатных запросов осталось")
+    + stat(w ? `${w.limit}` : "—", w ? `задач одновременно · ${esc(w.mode_name)}` : "")
+    + (d.approvals || d.requests ? stat(d.approvals + d.requests, "ждут вашего ответа", "warn") : "")
+    + (d.stability != null ? stat(d.stability + "%", "стабильность за сутки") : "");
+  $("#homeActions").innerHTML = [["chat", "Новый чат"], ["files", `Файлы (${d.files})`], ["mega", "Мега-проект"], ["plan", "План улучшений"], ["limits", "Лимиты"], ["settings", "Режим работы"]]
+    .map(([v, l]) => `<button class="btn small" data-go="${v}">${l}</button>`).join("") + (d.approvals || d.requests ? `<button class="btn small primary" data-go="${d.requests ? "requests" : "monitor"}">Ответить</button>` : "");
+  $("#homeRunning").innerHTML = d.running.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || esc(t.kind)}</span><b>${esc(t.goal || "")}</b></div>${t.last_step ? `<div class="small muted">${esc(t.last_step.text)} · ${ago(t.last_step.at)}</div>` : ""}</div>`).join("") || '<div class="muted small">Сейчас ничего не выполняется.</div>';
+  $("#homeRecent").innerHTML = d.recent.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="dot ${t.status === "completed" ? "on" : "bad"}"></span><span class="pill">${KIND[t.kind] || esc(t.kind)}</span><span>${esc(t.goal)}</span><span class="muted small" style="margin-left:auto">${ago(t.at)}</span></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
+  $("#homeNext").innerHTML = (d.upgrade.enabled ? "" : '<div class="muted">Самоулучшение выключено.</div>') + (d.upgrade.next.map((x, i) => `<div>${i + 1}. ${esc(x)}</div>`).join("") || '<div class="muted">План пуст.</div>');
+}
+$("#homeActions").addEventListener("click", (e) => { const v = e.target.dataset.go; if (!v) return; if (v === "chat") $("#newChat").click(); else go(v); });
+
+// ---------- «Файлы»: every result in one place ----------
+async function loadFiles() {
+  const ft = $("#fileFilter .on")?.dataset.ft || "", q = $("#fileSearch").value.trim();
+  const d = await api("/api/files?type=" + ft + (q ? "&q=" + encodeURIComponent(q) : ""));
+  const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " МБ" : Math.max(1, Math.round(n / 1024)) + " КБ";
+  const prev = (f) => f.type === "image" ? `<img loading="lazy" src="${fileUrl(f.path)}" alt="">`
+    : f.type === "video" ? `<video preload="none" controls src="${fileUrl(f.path)}"></video>`
+    : f.type === "audio" ? `<audio preload="none" controls src="${fileUrl(f.path)}"></audio>`
+    : `<div class="fext">${esc((f.name.split(".").pop() || "").toUpperCase())}</div>`;
+  $("#fileList").innerHTML = d.files.map((f) => `<div class="fcard">${prev(f)}<div class="fb"><b title="${esc(f.name)}">${esc(f.name)}</b>
+    <div class="muted small">${esc(f.goal)}</div><div class="row small" style="gap:8px;margin-top:4px"><a href="${fileUrl(f.path, 1)}">Скачать</a><a data-open-task="${f.task_id}">задача #${f.task_id}</a><span class="muted">${size(f.size)} · ${ago(f.at)}</span></div></div></div>`).join("")
+    || '<div class="muted">Пока нет файлов: здесь появятся видео, картинки, музыка и архивы, которые сделает KARA.</div>';
+}
+$("#fileFilter").addEventListener("click", (e) => { const b = e.target.closest("[data-ft]"); if (!b) return; $$("#fileFilter button").forEach((x) => x.classList.toggle("on", x === b)); loadFiles(); });
+let fileSearchT = 0;
+$("#fileSearch").addEventListener("input", () => { clearTimeout(fileSearchT); fileSearchT = setTimeout(loadFiles, 300); });
 
 // ---------- conversations ----------
 async function loadConvs() {
@@ -463,6 +518,23 @@ async function loadLimits() {
   $("#limitProviders").innerHTML = "<tr><th>Провайдер</th><th>Моделей</th><th>Запросов за сутки</th><th>Токенов</th><th>Ошибок</th><th>На паузе</th></tr>" + d.providers.map((p) =>
     `<tr><td>${esc(p.provider)}</td><td>${p.models}</td><td>${p.day} / ${p.rpd}${bar(p.day, p.rpd)}</td><td>${num(p.tokens)}</td><td>${p.failed ? `<span style="color:var(--bad)">${p.failed}</span>` : 0}</td><td>${p.paused || "—"}</td></tr>`).join("");
   renderLimitModels();
+  renderLimitLeft();
+}
+// every model's remaining allowance as a card: visible on a phone without scrolling the wide table (06.12.2026)
+function renderLimitLeft() {
+  const d = S.limits; if (!d) return;
+  const order = (m) => (m.local ? 2 : 0) + (m.state === "paused" || m.left === 0 ? 1 : 0);
+  const ms_ = [...d.models].sort((a, b) => order(a) - order(b) || (b.left / (b.rpd || 1)) - (a.left / (a.rpd || 1)) || a.id.localeCompare(b.id));
+  $("#limitLeft").innerHTML = ms_.map((m) => {
+    const pct = m.rpd ? Math.round(100 * m.left / m.rpd) : 100;
+    const lvl = m.local ? "" : pct <= 10 ? "bad" : pct <= 35 ? "warn" : "ok";
+    const st = m.state === "paused" ? `пауза, вернётся через ${left(Date.now() / 1000 + m.resume_in_s)}`
+      : m.left === 0 && !m.local ? (m.free_at ? `исчерпан, место освободится ${back(m.free_at)}` : "исчерпан на сутки")
+      : `в минуту: ${m.minute} из ${m.rpm}`;
+    return `<div class="lcard ${lvl}"><div class="lh"><b>${esc(m.id)}</b><span class="muted small">${esc(m.provider)}</span></div>
+      <div class="lnum">${m.local ? "без лимита" : `<b>${m.left}</b> из ${m.rpd}`}</div>
+      <div class="lbar"><i style="width:${m.local ? 100 : pct}%"></i></div><div class="muted small">${st}</div></div>`;
+  }).join("") || '<div class="muted">Нет подключённых моделей.</div>';
 }
 const num = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + " млн" : n >= 1e3 ? (n / 1e3).toFixed(1) + " тыс" : String(n || 0);
 const KIND_RU = { rate_limit: "лимит в минуту", quota: "дневная квота", auth: "ключ не подходит", unsupported: "модели нет у провайдера", outage: "сбой у провайдера", timeout: "не успела ответить", network: "сеть", bad_answer: "плохой ответ", bad_request: "запрос отклонён", unknown: "ошибка" };
@@ -699,7 +771,15 @@ function renderSettings() {
   const s = S.settings, c = s.claude, up = s.upgrade;
   const row = (l, sub, ctl) => `<div class="set"><div class="lbl">${l}<small>${sub}</small></div>${ctl}</div>`;
   const theme = localStorageGet("bruce.theme") || "kara";
-  $("#settingsBox").innerHTML = `
+  const w = s.work, lm = s.local_model || {};
+  const workGroup = w ? `<div class="set-group"><h3>Режим работы</h3>
+    ${row("Режим", esc(w.modes.find((x) => x.id === w.mode)?.about || ""), sel("work_mode", w.mode, w.modes.map((x) => [x.id, x.name])))}
+    ${w.mode === "fixed" ? row("Задач одновременно", "сколько задач KARA ведёт сразу (тяжёлые — видео, браузер, агенты — занимают два места)", sel("parallel_fixed", String(w.fixed), Array.from({ length: 16 }, (_, i) => [String(i + 1), String(i + 1)]))) : ""}
+    ${["auto", "max"].includes(w.mode) ? row("Не больше", "потолок для режимов «Авто» и «Максимум»", sel("parallel_ceiling", String(w.ceiling), [2, 3, 4, 6, 8, 10, 12, 16].map((n) => [String(n), String(n)]))) : ""}
+    ${row("Сейчас", `одновременно до <b>${w.limit}</b> (${esc(w.why)}), занято мест: ${w.load} · ядер ${w.cpus}, памяти ${Math.round(w.mem_mb / 102.4) / 10} ГБ`, "")}
+    ${row("Локальная модель", "colibri (Qwen 3.6 35B) на сервере Oracle: работает без интернета и лимитов, но медленная и забирает процессор и память у параллельных задач. По умолчанию выключена. В Azure локальной модели нет: там только Windows-машина для Unity/Blender (вкладка «Экраны»)" + (lm.models?.length ? "" : " · на сервере не подключена (COLIBRI_BASE_URL)"), sw("local_model_on", lm.on, !lm.models?.length))}
+  </div>` : "";
+  $("#settingsBox").innerHTML = workGroup + `
   <div class="set-group"><h3>Сильные ИИ (ваши подписки)</h3>
     ${row("Claude Code", esc(c.status) + (c.available ? "" : " · установите на сервере (INSTALL_CLAUDE=1)"), sel("claude_mode", c.mode, [["OFF", "Выключен — лимиты не тратятся"], ["RESERVE", "Резерв: срочное и одобренное"], ["BALANCED", "Сбалансированно"], ["UNRESTRICTED", "Для любых задач"]]))}
     ${row("Antigravity (Google)", "сильнейший после Claude: берёт его задачи, когда Claude выключен", sw("agy_on", s.antigravity?.on, !s.antigravity?.available))}
@@ -729,13 +809,23 @@ function renderSettings() {
     ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
   </div>
   <div class="set-group"><h3>Система</h3>
+    ${row("Имя помощника", "как называть KARA в приложении и в ответах (пусто — KARA)", `<form id="nameForm" class="row" style="gap:6px"><input id="nameInput" maxlength="30" value="${esc(s.name || "KARA")}" style="width:150px"><button class="btn small">Сохранить</button></form>`)}
     ${row("Брать новые задачи", s.mode === "FULL_AUTONOMY" ? "работает" : "пауза: " + esc(s.mode), sw("mode", s.mode === "FULL_AUTONOMY"))}
     ${row("Обновить KARA с GitHub", "соберёт новую версию и перезапустится (2–5 мин)", '<button class="btn small" id="doUpdate">Обновить</button>')}
     ${row("Тема", "KARA — в духе Detroit: Become Human; или светлая, тёмная, как в системе", `<select id="themeSel">${[["kara", "KARA (Detroit)"], ["auto", "Как в системе"], ["dark", "Тёмная"], ["light", "Светлая"]].map(([v, l]) => `<option value="${v}" ${v === theme ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
     ${row("Выйти", "на этом устройстве", '<button class="btn small danger" id="logout">Выйти</button>')}
   </div>`;
 }
+$("#settingsBox").addEventListener("submit", async (e) => {
+  if (e.target.id !== "nameForm") return;
+  e.preventDefault();
+  try {
+    S.settings = await api("/api/settings", { method: "POST", body: { key: "assistant_name", value: $("#nameInput").value } });
+    toast("Имя сохранено"); applyName(S.settings.name); renderSettings();
+  } catch (err) { toast(err.message); }
+});
 $("#settingsBox").addEventListener("change", async (e) => {
+  if (e.target.id === "nameInput") return;  // saved by the form's button
   const el = e.target;
   if (el.id === "themeSel") { setTheme(el.value); return; }
   if (el.id === "bgShow" || el.id === "glassSel") { localStorageSet(el.id === "bgShow" ? "kara.bgShow" : "kara.glass", el.value); applyLook(); return; }
@@ -752,7 +842,7 @@ $("#settingsBox").addEventListener("change", async (e) => {
   const key = el.dataset.set; if (!key) return;
   let value = el.type === "checkbox" ? el.checked : el.value;
   if (key === "mode") value = el.checked ? "FULL_AUTONOMY" : "MAINTENANCE";
-  if (key === "upgrade_every_h" || key === "upgrade_agent_daily" || key === "mega_daily") value = +value;
+  if (["upgrade_every_h", "upgrade_agent_daily", "mega_daily", "parallel_fixed", "parallel_ceiling"].includes(key)) value = +value;
   try { S.settings = await api("/api/settings", { method: "POST", body: { key, value } }); renderSettings(); toast("Сохранено"); }
   catch (err) { toast(err.message); loadSettings(); }
 });

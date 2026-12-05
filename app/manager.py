@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from . import monitor
+from .parallel import level_of, step_call
 from .awareness import STATE_RULES
 from .claude_reserve import ClaudeCodeReserve
 from .executor import Deferred, PermanentError
@@ -47,7 +48,7 @@ TERMINAL_RULES = (
     "самой или нужно понять, как ты устроена.")
 
 SYSTEM_PROMPT = (
-    "Ты — KARA (раньше тебя звали KARA и KARA), личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
+    "Ты — KARA, личный AI-помощник (система Autonomous AI Studio) студента IT из Астаны. "
     "Отвечай по-русски, кратко и по делу, удобно для чтения на смартфоне. "
     "Будь честным: не выдумывай факты, источники и результаты, разделяй факты и предположения. "
     "Не утверждай, что выполнил действие, если оно не подтверждено. "
@@ -72,10 +73,13 @@ LEARN_PROMPT = (
 
 PLANNER_PROMPT = (
     "Разбей задачу пользователя на 2–6 конкретных шагов, которые выполнит языковая модель. "
-    "Независимые шаги не должны зависеть друг от друга, чтобы выполняться параллельно. "
+    "Независимые шаги не должны зависеть друг от друга, чтобы выполняться параллельно (KARA раздаст их разным "
+    "моделям одновременно). Оцени сложность каждого шага: easy — справится быстрая простая модель (поиск фактов, "
+    "черновик, перечисление), medium — обычная, hard — нужна сильная думающая модель (архитектура, сложный код, "
+    "рассуждение, проверка). "
     "Ответь ТОЛЬКО JSON без пояснений в формате: "
     '{"steps":[{"title":"...","instruction":"...","competency":"coding|math|writing|research|reasoning",'
-    '"depends_on":[номера предыдущих шагов, начиная с 1]}]}'
+    '"level":"easy|medium|hard","depends_on":[номера предыдущих шагов, начиная с 1]}]}'
 )
 
 SENSITIVE_HINTS = ("деньг", "финанс", "долг", "зарплат", "пароль", "здоров", "депресс", "тревог",
@@ -150,6 +154,7 @@ def parse_plan(raw: str) -> list[dict[str, Any]]:
         out.append({"title": str(s.get("title") or f"Шаг {i}")[:120],
                     "instruction": str(s.get("instruction") or s.get("title") or "")[:2000],
                     "competency": s.get("competency") if isinstance(s.get("competency"), str) else None,
+                    "level": level_of(s.get("level")),
                     "depends_on": deps})
     return out
 
@@ -203,6 +208,9 @@ class AIManager:
     def _system(self, query: str, sensitive: bool, task: dict[str, Any] | None = None) -> str:
         base = SYSTEM_PROMPT
         db = getattr(self.tasks, "db", None)
+        if db is not None:
+            from . import persona
+            base += persona.prompt_line(db)
         if task is not None and db is not None:  # lessons from earlier tasks of this kind (app/reflect.py)
             from . import reflect
             base += reflect.prompt_block(db, task.get("kind") or "chat", task.get("id"))
@@ -450,14 +458,18 @@ class AIManager:
                 f"{s['title']}\n\n{s['instruction']}", kind="step", goal=s["title"], priority=task["priority"],
                 parent_id=task["id"], depends_on=[ids[d - 1] for d in s["depends_on"]],
             ))
+            cp = {"level": s["level"]}  # app/parallel.py: easy → a fast model, hard → a strong one
             if s["competency"]:
-                self.tasks.checkpoint(ids[-1], {"competency": s["competency"], "sensitive": sensitive})
-            elif sensitive:
-                self.tasks.checkpoint(ids[-1], {"sensitive": True})
+                cp["competency"] = s["competency"]
+            if sensitive:
+                cp["sensitive"] = True
+            self.tasks.checkpoint(ids[-1], cp)
         synth = self.tasks.create(text, kind="synthesize", goal="Итог: " + text[:150], priority=task["priority"],
                                   parent_id=task["id"], depends_on=ids, chat_id=task["chat_id"])
+        lvl = {"easy": "простой", "medium": "средний", "hard": "сложный"}
         lines = "\n".join(
-            f"{i}. {s['title']}" + (f" (после {', '.join(map(str, s['depends_on']))})" if s["depends_on"] else "")
+            f"{i}. {s['title']} [{lvl[s['level']]}]" +
+            (f" (после {', '.join(map(str, s['depends_on']))})" if s["depends_on"] else "")
             for i, s in enumerate(steps, 1))
         return f"План из {len(steps)} шагов, итог придёт задачей #{synth}:\n{lines}"
 
@@ -469,9 +481,11 @@ class AIManager:
         user = (f"Общая цель: {root['request']}\n\n" if root else "") + \
                (f"Результаты предыдущих шагов:\n{context}\n\n" if context else "") + \
                f"Твой шаг:\n{task['request']}"
+        db = getattr(self.router, "db", None)
+        how = step_call(db, cp.get("level") or "medium") if db is not None else {}
         answer, model = await self._ask(task, [{"role": "system", "content": self._system(task["request"], sensitive, task)},
                                                {"role": "user", "content": user}],
-                                        competency=cp.get("competency"), sensitive=sensitive)
+                                        competency=cp.get("competency"), sensitive=sensitive, **how)
         return answer
 
     async def handle_synthesize(self, task: dict[str, Any]) -> str:

@@ -56,6 +56,7 @@ class Services:
     terminal: Any = None  # the agents' terminal (app/cli_agents.Terminal)
     agent_tools: Any = None  # KARA's tools for the agents (app/agent_tools.py; its server starts in main)
     kaggle_llm: Any = None  # the big local model on the Kaggle GPU (app/kaggle_llm.py)
+    parallel: Any = None  # how many tasks run at once and the work mode (app/parallel.py)
 
 
 def merge_handlers(*groups: dict[str, Any]) -> dict[str, Any]:
@@ -77,6 +78,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     monitor.SECRETS[:] = settings.secret_values()  # masked in the model call log the web app shows
     tasks = TaskEngine(db)
     security = SecurityManager(db, settings.owner_telegram_ids)
+    own_router = router is None
     router = router or ModelRouter(db, load_registry(models_file, settings),
                                    monthly_budget_usd=settings.monthly_budget_usd)
     claude = ClaudeCodeReserve(db, settings.claude_cli_path, settings.claude_enabled)
@@ -132,15 +134,22 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     from .editor import VideoEditor
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl
+    from .parallel import MAX_SLOTS, Parallel
     upgrade = UpgradeControl(manager, tasks, settings, coder.sandbox, settings.data_dir / "projects", claude=claude)
     upgrade.agents = [a for a in (claude_agent, codex, antigravity, copilot) if a is not None]
     executor = Executor(
         tasks, security, merge_handlers(manager.handlers, upgrade.handlers(), projects.handlers, videos.handlers,
                                         web.handlers, coder.handlers, deep.handlers, mega.handlers, remote.handlers, gpu.handlers(),
                                         editor.handlers()),
-        workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
+        workers=max(settings.max_parallel_tasks, MAX_SLOTS), max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
     )
+    # how many tasks run at once: app/parallel.py decides by the work mode and the situation
+    parallel = Parallel(db, router, tasks)
+    executor.limit = parallel.limit
+    parallel.running_load = executor.load
+    if own_router:  # the local model is off until the owner switches it on (06.12.2026); tests bring their own
+        router.local_default = False
     async def _web_notify(task):
         if executor.notify:
             await executor.notify(task)
@@ -152,7 +161,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,
                     codex=codex, claude_agent=claude_agent, antigravity=antigravity, copilot=copilot, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade,
-                    terminal=terminal, kaggle_llm=kaggle_llm)
+                    terminal=terminal, kaggle_llm=kaggle_llm, parallel=parallel)
     from . import upgrade as _upgrade_mod
 
     async def _probe():

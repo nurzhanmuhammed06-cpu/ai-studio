@@ -40,6 +40,8 @@ The owner speaks Russian: every text the owner sees (bot replies, web UI, notifi
 - The owner writes in the web chat or Telegram («добавь себе …», «исправь …», `/upgrade now текст`); each request
   becomes a plan item and a cycle where you are the developer. Read the request literally; if it is unclear, do the
   smallest useful part and say in the report what you need from the owner.
+- Web app look (the owner, 06.12.2026): **no emoji** anywhere in `app/webui/` (use words, ✓ ✕ ↑ ↓ or inline SVG; `tests/test_webui_style.py` checks), **no bottom tab bar** on phones (the menu ☰ opens the sidebar), new screens go into the sidebar menu (`#nav`) under its sections. The assistant's name is the owner's choice (`app/persona.py`): write «KARA» in UI texts, the page replaces it.
+- How many tasks run at once is `app/parallel.py` (work modes); never start background work that ignores `parallel.background_allowed()`.
 - Web app changes: `tests/test_webui_e2e.py` clicks every screen in Chromium. Add a browser test for any new
   button, screen or flow, and run it (`bash .upgrade/exam.sh tests/test_webui_e2e.py`; skipped where the
   sandbox has no Chromium — then say so in the report).

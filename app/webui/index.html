@@ -32,16 +32,20 @@
     <div class="brand"><img src="/static/icon.svg" alt="" class="brand-icon"><span class="led" id="karaLed" title="KARA свободна" aria-hidden="true"></span><span>KARA</span><span class="live" id="liveDot" title="связь"></span></div>
     <button class="btn primary wide" id="newChat">＋ Новый чат</button>
     <nav class="nav" id="nav">
+      <a data-view="home"><span>Сводка</span></a>
       <a data-view="chat" class="active"><span>Чат</span></a>
       <a data-view="tasks"><span>Задачи</span><b class="badge hidden" id="badgeTasks"></b></a>
+      <a data-view="files"><span>Файлы</span></a>
       <a data-view="requests"><span>Просьбы</span><b class="badge warn hidden" id="badgeRequests"></b></a>
+      <div class="nav-sec">Работа</div>
+      <a data-view="mega"><span>Проекты</span><b class="badge hidden" id="badgeMega"></b></a>
       <a data-view="plan"><span>План</span></a>
-      <a data-view="monitor"><span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
       <a data-view="live"><span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
+      <a data-view="monitor"><span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
+      <div class="nav-sec">Модели</div>
       <a data-view="models"><span>Модели</span></a>
       <a data-view="limits"><span>Лимиты</span></a>
       <a data-view="rating"><span>Рейтинг</span></a>
-      <a data-view="mega"><span>Проекты</span><b class="badge hidden" id="badgeMega"></b></a>
       <a data-view="desktops"><span>Экраны</span></a>
       <a data-view="settings"><span>Настройки</span></a>
     </nav>
@@ -71,6 +75,26 @@
           <button class="send" id="sendBtn" type="submit" aria-label="Отправить">➤</button>
         </form>
       </div>
+    </section>
+
+    <section class="view hidden" id="view-home">
+      <div class="grid stats" id="homeStats"></div>
+      <div class="row" id="homeActions" style="gap:8px;flex-wrap:wrap;margin:10px 0"></div>
+      <div class="two">
+        <div><h2>Сейчас в работе</h2><div class="list" id="homeRunning"></div></div>
+        <div><h2>Недавние результаты</h2><div class="list" id="homeRecent"></div>
+          <h2>Что KARA улучшит дальше</h2><div class="card small" id="homeNext"></div></div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-files">
+      <div class="toolbar">
+        <input id="fileSearch" type="search" placeholder="Поиск по названию или задаче" autocomplete="off" style="flex:1;min-width:140px">
+        <div class="seg" id="fileFilter">
+          <button data-ft="" class="on">Все</button><button data-ft="video">Видео</button><button data-ft="image">Картинки</button><button data-ft="audio">Звук</button><button data-ft="archive">Архивы</button>
+        </div>
+      </div>
+      <div class="grid file-grid" id="fileList"></div>
     </section>
 
     <section class="view hidden" id="view-tasks">
@@ -176,13 +200,15 @@
     <section class="view hidden" id="view-limits">
       <div class="muted small">Сколько каждый ИИ уже потратил из своих лимитов, сколько осталось, кто отдыхает после лимита и когда вернётся. Сутки считаются скользящими: место освобождается через 24 часа после запроса.</div>
       <div class="grid models" id="limitSummary"></div>
+      <h2>Остаток у каждой модели <span class="muted small">сегодня, по скользящим суткам</span></h2>
+      <div class="grid left-grid" id="limitLeft"></div>
       <h2>Агенты на ваших подписках</h2>
       <div class="grid models" id="limitAgents"></div>
       <h2>Расход</h2>
       <div class="grid models" id="limitBudget"></div>
       <h2>Провайдеры <span class="muted small">за сутки</span></h2>
       <div class="card table-wrap"><table class="table" id="limitProviders"></table></div>
-      <h2>Модели по API <span class="muted small">подробно: запросы, остаток, токены, ошибки, скорость</span></h2>
+      <h2>Подробно по моделям <span class="muted small">запросы, токены, ошибки, скорость</span></h2>
       <div class="row" style="gap:6px;margin-bottom:8px"><input id="limitFilter" type="search" placeholder="модель или провайдер" style="max-width:260px">
         <select id="limitSort"><option value="used">сначала почти исчерпанные</option><option value="left">больше всего осталось</option><option value="day">больше всего запросов</option><option value="provider">по провайдеру</option></select></div>
       <div class="card table-wrap"><table class="table" id="limitModels"></table></div>
