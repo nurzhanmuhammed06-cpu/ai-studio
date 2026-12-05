@@ -14,7 +14,7 @@
 | Cerebras | API, free tier | API key | нет | Создать ключ на cloud.cerebras.ai |
 | OpenRouter | API, free models | API key | нет | Создать ключ; пополнение $10 — только по решению пользователя |
 | Mistral | API, Experiment | API key | нет | Опционально (требует согласия на обучение на данных) |
-| GitHub Models | API, free | GitHub PAT (`models:read`) | нет | Создать fine-grained PAT |
+| ~~GitHub Models~~ | закрыт GitHub 30.07.2026 | — | — | не нужен |
 | Telegram | Bot API | bot token от @BotFather | нет | Создать бота, прислать токен **в `.env` на сервере**, не в чат |
 | Oracle Cloud | cloud, Always Free | аккаунт | нет | Зарегистрироваться, создать A1 VM (инструкция в [deploy/ORACLE.md](../deploy/ORACLE.md)) |
 | Azure for Students | cloud credit | аккаунт ЕНУ | нет | Проверить активацию по университетской почте |
@@ -37,7 +37,7 @@
 | Groq | LLM API | 30 RPM, ~1000 RPD | бессрочно | нет | нет | 2027-01-01 |
 | Cerebras | LLM API | 30 RPM, ~1M ток/день | бессрочно | нет | нет | 2027-01-01 |
 | OpenRouter free | LLM API | 20 RPM, 50 RPD | бессрочно | нет | нет | 2027-01-01 |
-| GitHub Models | LLM API | 15 RPM, 150–1000 RPD | бессрочно | нет | нет | 2027-01-01 |
+| ~~GitHub Models~~ | LLM API | закрыт 30.07.2026 | — | — | — | — |
 | Cloudflare (Tunnel, DNS, Workers) | сеть | щедрые бесплатные | бессрочно | нет | нет | 2027-01-01 |
 | Tailscale Personal | сеть | до 100 устройств | бессрочно | нет | нет | 2027-01-01 |
 | UptimeRobot / Healthchecks.io | мониторинг | 50 / 20 проверок | бессрочно | нет | нет | 2027-01-01 |

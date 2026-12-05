@@ -16,9 +16,6 @@ providers:
   openrouter:
     base_url: https://openrouter.ai/api/v1
     key_setting: openrouter_api_key
-  github:
-    base_url: https://models.github.ai/inference
-    key_setting: github_models_token
   mistral:
     base_url: https://api.mistral.ai/v1
     key_setting: mistral_api_key
@@ -48,9 +45,10 @@ models:
     rpd: 1000
     trains_on_data: true
     cost_per_mtok_usd: 0
-  - id: groq-llama-70b
+  # Llama 3.3 70B was removed by Groq and Cerebras (HTTP 404, checked 05.12.2026); Qwen 3.8 27B took its place.
+  - id: groq-qwen-27b
     provider: groq
-    model: llama-3.3-70b-versatile
+    model: qwen/qwen3.8-27b
     quality: 7
     context: 128000
     competencies: [writing, reasoning, coding, fast]
@@ -58,11 +56,11 @@ models:
     rpd: 1000
     trains_on_data: false
     cost_per_mtok_usd: 0
-  - id: cerebras-llama-70b
+  - id: cerebras-qwen-27b
     provider: cerebras
-    model: llama-3.3-70b
+    model: qwen-3.8-27b
     quality: 7
-    context: 65000
+    context: 64000
     competencies: [writing, reasoning, coding, fast, batch]
     rpm: 30
     rpd: 14400
@@ -88,18 +86,8 @@ models:
     rpd: 50
     trains_on_data: false
     cost_per_mtok_usd: 0
-  # "ChatGPT-class" for free: GPT-4.1 on GitHub Models (any GitHub account; low daily limit) and OpenAI's
-  # open gpt-oss-120b on Groq and Cerebras. Limits are estimates; the router learns real ones from 429s.
-  - id: github-gpt-4.1
-    provider: github
-    model: openai/gpt-4.1
-    quality: 8
-    context: 128000
-    competencies: [writing, reasoning, coding, review, research, vision]
-    rpm: 10
-    rpd: 50
-    trains_on_data: false
-    cost_per_mtok_usd: 0
+  # "ChatGPT-class" for free: OpenAI's open gpt-oss-120b on Groq and Cerebras (GitHub Models, which gave GPT-4.1,
+  # was retired by GitHub on 30.07.2026). Limits are estimates; the router learns real ones from 429s.
   - id: groq-gpt-oss-120b
     provider: groq
     model: openai/gpt-oss-120b
@@ -118,16 +106,6 @@ models:
     competencies: [reasoning, coding, math, writing, fast]
     rpm: 30
     rpd: 14400
-    trains_on_data: false
-    cost_per_mtok_usd: 0
-  - id: github-gpt-mini
-    provider: github
-    model: openai/gpt-4.1-mini
-    quality: 7
-    context: 128000
-    competencies: [writing, coding, review]
-    rpm: 15
-    rpd: 150
     trains_on_data: false
     cost_per_mtok_usd: 0
   - id: mistral-small

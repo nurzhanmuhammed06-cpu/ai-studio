@@ -127,13 +127,13 @@ resources:
   - name: GitHub Models
     provider: GitHub
     category: ai_api
-    url: https://github.com/marketplace/models
+    url: https://docs.github.com/en/github-models
     offer: free_tier
-    limits: "15 RPM, 150-1000 RPD"
+    limits: "retired by GitHub on 2026-07-30 — no longer available"
     card_required: false
     auto_renew_to_paid: false
     paid_consequences: none
-    status: unverified
+    status: expired
     expires: null
     next_check: 2027-01-01
   - name: GitHub Actions

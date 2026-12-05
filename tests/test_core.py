@@ -247,4 +247,16 @@ async def test_shipped_registries_parse(settings):
     models = load_registry("data/models.yaml", settings)
     assert {m.provider for m in models} == {"gemini"} and len(models) == 2
     res = ResourceManager(None, "data/resources.yaml").load()
-    assert all(r["status"] == "unverified" for r in res)  # nothing is assumed active
+    assert all(r["status"] != "active" for r in res)  # nothing is assumed active
+    assert {r["status"] for r in res if r["name"] == "GitHub Models"} == {"expired"}  # retired by GitHub 30.07.2026
+
+
+def test_no_retired_models_in_the_registry(settings):
+    """Checked against the providers' own /models lists on 05.12.2026: Llama 3.3 70B is gone from Groq and
+    Cerebras (HTTP 404), GitHub Models was retired (answers a bare «OK»). Retired models only produce errors."""
+    from app.router import load_registry
+    settings.groq_api_key = settings.cerebras_api_key = settings.github_models_token = "x"
+    ids = {m.id: m.model for m in load_registry("data/models.yaml", settings)}
+    assert not any(m.provider == "github" for m in load_registry("data/models.yaml", settings))
+    assert "llama-3.3-70b-versatile" not in ids.values() and "llama-3.3-70b" not in ids.values()
+    assert ids["groq-qwen-27b"] == "qwen/qwen3.8-27b" and ids["cerebras-qwen-27b"] == "qwen-3.8-27b"

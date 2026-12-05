@@ -24,7 +24,7 @@
 - `app/bot.py` — Telegram (aiogram 3): команды, кнопки «Да/Нет», уведомления (`notify_owner`).
 - `app/tasks.py` (TaskEngine, SQLite WAL) + `app/executor.py` — персистентная очередь, пул исполнителей,
   исключения `Deferred` (перепроверить позже), `Suspend` (ждать подзадачи), `NeedsApproval`, `PermanentError`.
-- `app/router/` — Model Router по бесплатным OpenAI-совместимым API (Gemini, Groq, Cerebras, GitHub Models,
+- `app/router/` — Model Router по бесплатным OpenAI-совместимым API (Gemini, Groq, Cerebras (GitHub Models закрыт 30.07.2026),
   OpenRouter, Mistral) с переключением при сбое, лимитами RPM/RPD; список моделей `data/models.yaml`.
 - `app/manager.py` — чат, планы, синтез; `_ask(strong=True)` идёт к сильнейшим моделям (качество ≥8) или к
   «мозгу» GPTBrain (Codex CLI, если есть подписка). `app/critic.py` — самопроверка ответов.
