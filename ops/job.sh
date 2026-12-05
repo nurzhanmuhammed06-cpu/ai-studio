@@ -1,27 +1,25 @@
 # hosts: a1
-# 2026-12-05T04:40:14Z
+# 2026-12-05T04:45:43Z
 cd ~/ai-studio
-sudo docker compose exec -T studio python -c "
-import httpx, json
+echo "## update"; sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
+for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
+sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
+git log -1 --oneline; sudo docker compose ps --format '{{.Name}} {{.Status}}' </dev/null
+curl -s -o /dev/null -w "web %{http_code}\n" http://100.118.221.5:8787/
+sleep 30
+echo "## live"; sudo docker compose exec -T studio python -c "
+import asyncio
 from app.config import get_settings
-s=get_settings()
-def get(url,key):
-    try:
-        r=httpx.get(url,headers={'Authorization':'Bearer '+key},timeout=30); return r.status_code, r.text
-    except Exception as e: return -1, repr(e)[:200]
-for name,url,k in (('groq','https://api.groq.com/openai/v1/models',s.groq_api_key),('cerebras','https://api.cerebras.ai/v1/models',s.cerebras_api_key)):
-    c,t=get(url,k or '')
-    try: print(name,c,sorted(m['id'] for m in json.loads(t)['data']))
-    except Exception: print(name,c,t[:300])
-k=s.github_models_token or ''
-print('github token set:', bool(k))
-c,t=get('https://models.github.ai/catalog/models',k); 
-try: print('catalog',c,[m['id'] for m in json.loads(t)][:80])
-except Exception: print('catalog',c,t[:300])
-for model in ('openai/gpt-4.1','openai/gpt-4.1-mini'):
-    try:
-        r=httpx.post('https://models.github.ai/inference/chat/completions',headers={'Authorization':'Bearer '+k,'Content-Type':'application/json'},
-            json={'model':model,'messages':[{'role':'user','content':'say ok'}],'max_tokens':5},timeout=60)
-        print(model, r.status_code, r.headers.get('content-type'), repr(r.text[:300]))
-    except Exception as e: print(model,'EXC',repr(e)[:200])
-" </dev/null 2>&1 | sed -E 's/(sk-|gsk_|AIza|ghp_|github_pat_|csk-)[A-Za-z0-9_-]+/\1***/g'
+from app.services import build_services
+async def main():
+    s=build_services(get_settings())
+    r=s.router
+    print('models:', [m.id for m in r.models])
+    for mid in ('groq-qwen-27b','cerebras-qwen-27b'):
+        m=next(x for x in r.models if x.id==mid)
+        try:
+            res=await r._call(m,[{'role':'user','content':'Ответь одним словом: столица Франции?'}],50,None,60)
+            print(mid,'OK:',res.text[:80].replace(chr(10),' '))
+        except Exception as e: print(mid,'FAIL',type(e).__name__,str(e)[:200])
+asyncio.run(main())
+" </dev/null 2>&1 | sed -E 's/(sk-|gsk_|AIza|ghp_|github_pat_|csk-)[A-Za-z0-9_-]+/\1***/g' | tail -8
