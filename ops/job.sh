@@ -1,24 +1,32 @@
 # hosts: a1
-# 2026-12-05T19:34:54Z
+# 2026-12-05T19:35:36Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 cat > /tmp/q.py <<'PY'
-import asyncio, time
+import asyncio, time, shutil
 from pathlib import Path
 from app.config import Settings
 from app.services import build_services
-from app.native_media import NativeMedia
+from app import upgrade
 async def main():
     s = Settings()
     sv = await build_services(s) if asyncio.iscoroutinefunction(build_services) else build_services(s)
-    n = NativeMedia(sv.db, s.gemini_api_key)
+    work = s.data_dir / "projects" / "upgrade-check"
+    shutil.rmtree(work, ignore_errors=True)
+    upgrade.snapshot(Path("/srv"), work)
+    (work / ".upgrade").mkdir(parents=True, exist_ok=True)
+    (work / ".upgrade" / "exam.sh").write_text(upgrade.EXAM_SH)
+    sb = sv.manager.sandbox
     t = time.time()
-    try: print("tts:", await n.speech("Привет! Это голос KARA через Gemini.", Path("/tmp/v.wav")), f"{time.time()-t:.1f}s", Path("/tmp/v.wav").stat().st_size)
-    except Exception as e: print("tts ERR", e)
+    r = await sb.run("upgrade-check", "bash .upgrade/exam.sh install", 600)
+    print("install", r["code"], f"{time.time()-t:.0f}s", (r["stdout"] + r["stderr"])[-200:].replace(chr(10), " "))
     t = time.time()
-    try: print("music:", await n.music("calm ambient piano", 8, Path("/tmp/m.wav")), f"{time.time()-t:.1f}s", Path("/tmp/m.wav").stat().st_size)
-    except Exception as e: print("music ERR", e)
-    r = await sv.manager.sandbox.run("scratch/check", "wc -l /work/_kara/docs/HANDOFF.md; grep -c . /work/_kara/app/kara_docs.py", 60)
-    print("model terminal sees:", r.get("stdout", "").strip().replace(chr(10), " | "), r.get("stderr", "")[:200])
+    try:
+        r = await sb.run("upgrade-check", "bash .upgrade/exam.sh", 1500)
+        out = r["stdout"] + r["stderr"]
+        print("exam code", r["code"], f"{time.time()-t:.0f}s")
+        print(out[-1500:])
+    except Exception as e:
+        print("exam ERR", type(e).__name__, e, f"{time.time()-t:.0f}s")
 asyncio.run(main())
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -6
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -40
