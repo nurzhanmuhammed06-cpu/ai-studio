@@ -1,14 +1,16 @@
 # hosts: a1
-# 2026-12-05T16:52:25Z
+# 2026-12-05T16:53:08Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 cat > /tmp/q.py <<'PY'
-import httpx
+import httpx, time
 from app.config import Settings
 k = Settings().gemini_api_key
-r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": k, "pageSize": 200}, timeout=30)
-print(r.status_code)
-for m in r.json().get("models", []):
-    if "generateContent" in m.get("supportedGenerationMethods", []):
-        print(m["name"].removeprefix("models/"), m.get("inputTokenLimit"), "|", m.get("displayName"))
+for m in ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-pro-latest", "gemini-3.1-pro-preview", "gemini-flash-latest", "gemini-flash-lite-latest"]:
+    t = time.time()
+    r = httpx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", headers={"Authorization": "Bearer " + k},
+                   json={"model": m, "max_tokens": 20, "messages": [{"role": "user", "content": "Ответь одним словом: столица Франции?"}]}, timeout=60)
+    try: txt = r.json()["choices"][0]["message"]["content"]
+    except Exception: txt = r.text[:150].replace("\n", " ")
+    print(m, r.status_code, "%.1fs" % (time.time() - t), "|", str(txt)[:150])
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -60
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -15
