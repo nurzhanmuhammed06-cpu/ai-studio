@@ -269,20 +269,49 @@ def limits_view(s, now: float | None = None) -> dict[str, Any]:
     until when, the agents' daily share for self-improvement and the month's spend."""
     from . import upgrade as up
     from .cli_agents import AGENT_LABELS
+    monitor._init(s.db)  # the calls table may not exist yet on a fresh database
     now = now or time.time()
     db, r = s.db, s.router
     health = {h["id"]: h for h in r.health()}
-    day = {(x["provider"], x["model"]): x["n"] for x in db.all(
-        "SELECT provider, model, COUNT(*) AS n FROM usage WHERE at>? GROUP BY provider, model", (now - 86400,))}
-    models = []
+    rows = {(x["provider"], x["model"]): x for x in db.all(
+        "SELECT provider, model, COUNT(*) AS n, SUM(ok=0) AS bad, SUM(prompt_tokens) AS pin, "
+        "SUM(completion_tokens) AS pout, SUM(cost_usd) AS cost, AVG(CASE WHEN ok=1 THEN latency_ms END) AS lat, "
+        "MIN(at) AS first, MAX(at) AS last, SUM(ok=0 AND (error LIKE '%429%' OR lower(error) LIKE '%quota%' OR "
+        "lower(error) LIKE '%rate%')) AS limited FROM usage WHERE at>? GROUP BY provider, model", (now - 86400,))}
+    hour = {(x["provider"], x["model"]): x["n"] for x in db.all(
+        "SELECT provider, model, COUNT(*) AS n FROM usage WHERE at>? GROUP BY provider, model", (now - 3600,))}
+    models, providers = [], {}
     for m in r.models:
         q = r._minute.get(m.id) or ()
         h = health.get(m.id) or {}
-        models.append({"id": m.id, "provider": m.provider, "local": m.local,
+        u = rows.get((m.provider, m.model)) or {}
+        n = int(u.get("n") or 0)
+        free_at = None
+        if n >= m.rpd and u.get("first"):  # the daily window is rolling: a slot frees 24 h after the oldest call
+            oldest = db.one("SELECT at FROM usage WHERE provider=? AND model=? AND at>? ORDER BY at LIMIT 1 OFFSET ?",
+                            (m.provider, m.model, now - 86400, max(0, n - m.rpd)))
+            free_at = (oldest["at"] if oldest else u["first"]) + 86400
+        models.append({"id": m.id, "provider": m.provider, "model": m.model, "local": m.local,
+                       "quality": m.quality, "context": m.context, "trains_on_data": m.trains_on_data,
+                       "paid": m.cost_per_mtok_usd > 0, "price": m.cost_per_mtok_usd,
                        "minute": sum(1 for t in q if now - t <= 60), "rpm": m.rpm,
-                       "day": int(day.get((m.provider, m.model), 0)), "rpd": m.rpd,
+                       "hour": int(hour.get((m.provider, m.model), 0)),
+                       "day": n, "rpd": m.rpd, "left": max(0, m.rpd - n), "free_at": free_at,
+                       "failed": int(u.get("bad") or 0), "limited": int(u.get("limited") or 0),
+                       "tokens_in": int(u.get("pin") or 0), "tokens_out": int(u.get("pout") or 0),
+                       "cost": round(float(u.get("cost") or 0), 4), "avg_ms": int(u.get("lat") or 0),
+                       "last_at": u.get("last"),
                        "state": h.get("state"), "kind": h.get("kind"), "resume_in_s": h.get("resume_in_s") or 0,
-                       "last_error": h.get("last_error")})
+                       "last_error": h.get("last_error") or h.get("was_error")})
+        p = providers.setdefault(m.provider, {"provider": m.provider, "models": 0, "day": 0, "rpd": 0, "failed": 0,
+                                              "tokens": 0, "paused": 0})
+        p["models"] += 1
+        p["day"] += n
+        p["rpd"] += m.rpd
+        p["failed"] += int(u.get("bad") or 0)
+        p["tokens"] += int(u.get("pin") or 0) + int(u.get("pout") or 0)
+        p["paused"] += 1 if h.get("state") == "paused" else 0
+    total_left = sum(x["left"] for x in models if not x["paid"] and not x["local"] and x["state"] != "paused")
 
     def last_limit(name: str) -> str | None:
         row = db.one("SELECT COALESCE(error, '') || ' ' || COALESCE(output, '') AS t FROM model_calls "
@@ -314,9 +343,53 @@ def limits_view(s, now: float | None = None) -> dict[str, Any]:
                        "calls_24h": int(calls.get(key, 0) or db.one(
                            "SELECT COUNT(*) AS n FROM model_calls WHERE model=? AND at>?", (key, now - 86400))["n"])})
     used, other = up.agent_runs(db, now)
-    return {"now": now, "models": models, "agents": agents, "brains": brains,
+    return {"now": now, "models": models, "providers": sorted(providers.values(), key=lambda p: -p["day"]),
+            "free_left": total_left, "agents": agents, "brains": brains,
             "upgrade": {"used": used, "budget": up.agent_budget(db), "other": other},
             "month": {"cost": round(float(r.month_cost() or 0), 4), "budget": float(r.monthly_budget_usd or 0)}}
+
+
+def rating_view(s, now: float | None = None) -> list[dict[str, Any]]:
+    """The «Рейтинг» tab: the models ranked by facts — KARA Bench (the weekly exam), how often each answered
+    without an error over 24 h and 7 days, speed, the owner's 👍/👎 on tasks it did — and the place in the queue
+    those facts give it (effective quality)."""
+    from . import bench
+    monitor._init(s.db)
+    now = now or time.time()
+    db, r = s.db, s.router
+    scores = bench.scores(db)
+
+    def stats(since: float) -> dict[str, dict[str, Any]]:
+        return {x["model"]: x for x in db.all(
+            "SELECT model, COUNT(*) AS n, SUM(ok=0) AS bad, AVG(CASE WHEN ok=1 THEN latency_ms END) AS lat "
+            "FROM model_calls WHERE source='model' AND at>? GROUP BY model", (since,))}
+    d1, d7 = stats(now - 86400), stats(now - 7 * 86400)
+    try:
+        votes = {x["model"]: x for x in db.all(
+            "SELECT t.model AS model, SUM(f.good=1) AS up, SUM(f.good=0) AS down FROM feedback f JOIN tasks t "
+            "ON t.id=f.task_id WHERE t.model IS NOT NULL GROUP BY t.model")}
+    except Exception:  # noqa: BLE001 — no feedback table yet
+        votes = {}
+    out = []
+    for m in r.models:
+        b, a, w, v = scores.get(m.id) or {}, d1.get(m.id) or {}, d7.get(m.id) or {}, votes.get(m.id) or {}
+        n7 = int(w.get("n") or 0)
+        ok7 = (n7 - int(w.get("bad") or 0)) / n7 if n7 else None
+        eff = r.effective_quality(m)
+        # one number to sort by: the queue's quality, then the week's record, then speed
+        score = eff * 10 + (round(ok7 * 10) if ok7 is not None else 5) + (1 if (w.get("lat") or 9e9) < 5000 else 0)
+        out.append({"id": m.id, "provider": m.provider, "model": m.model, "local": m.local,
+                    "quality": m.quality, "effective": eff, "penalty": r.penalty(m.id),
+                    "bench": {"passed": b.get("passed"), "total": b.get("total"), "share": b.get("share")}
+                    if b else None, "bench_bonus": bench.bonus(db, m.id),
+                    "calls_24h": int(a.get("n") or 0), "fail_24h": int(a.get("bad") or 0),
+                    "calls_7d": n7, "ok_7d": None if ok7 is None else round(ok7, 3),
+                    "avg_ms_7d": int(w.get("lat") or 0), "up": int(v.get("up") or 0), "down": int(v.get("down") or 0),
+                    "competencies": m.competencies, "score": score})
+    out.sort(key=lambda x: (-x["score"], -x["calls_7d"]))
+    for i, x in enumerate(out, 1):
+        x["place"] = i
+    return out
 
 
 def settings_view(s) -> dict[str, Any]:
@@ -788,6 +861,9 @@ class WebApp:
     # ---- monitoring ----
     async def limits(self, _request: web.Request):
         return web.json_response(limits_view(self.s))
+
+    async def rating(self, _request: web.Request):
+        return web.json_response({"models": rating_view(self.s), "bench_at": self.db.get_setting("bench_last")})
 
     async def models(self, _request: web.Request):
         r = self.s.router
@@ -1272,7 +1348,7 @@ class WebApp:
             web.get("/api/requests", self.requests_list), web.post("/api/requests/{rid}", self.request_answer),
             web.get("/api/look", self.look_info), web.get("/api/look/{kind}", self.look_get),
             web.post("/api/look", self.look_set),
-            web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/limits", self.limits), web.get("/api/calls", self.calls),
+            web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/limits", self.limits), web.get("/api/rating", self.rating), web.get("/api/calls", self.calls),
             web.get("/api/live", self.live),
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),

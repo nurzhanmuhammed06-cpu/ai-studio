@@ -91,28 +91,23 @@ async def test_the_local_model_answers_one_question_at_a_time(db, settings):
 
 
 def test_new_providers_join_only_with_their_keys(settings):
-    """The owner's list (docs/ai_studio_model_options.md): Z.AI, Cloudflare, Hugging Face, Cohere, Alibaba,
-    DeepSeek, Scaleway. Cloudflare needs the account id in its address; paid ones are blocked by a zero budget."""
-    from app.router import ModelRouter, load_registry
-    before = {m.provider for m in load_registry("data/models.yaml", settings)}
-    assert not before & {"zai", "cloudflare", "huggingface", "cohere", "dashscope", "deepseek", "scaleway"}
-    for k in ("zai_api_key", "cloudflare_api_token", "huggingface_api_key", "cohere_api_key", "dashscope_api_key",
-              "deepseek_api_key", "scaleway_api_key"):
-        setattr(settings, k, "x")
-    got = {m.provider: m for m in load_registry("data/models.yaml", settings)}
-    assert "cloudflare" not in got  # no account id yet: no address
-    settings.cloudflare_account_id = "acc123"
-    models = load_registry("data/models.yaml", settings)
-    got = {m.provider: m for m in models}
-    assert got["cloudflare"].base_url == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1"
-    assert {"zai", "huggingface", "cohere", "dashscope", "deepseek", "scaleway"} <= set(got)
-    assert "x" in settings.secret_values()  # the new keys are masked in logs
+    """The owner's list (docs/ai_studio_model_options.md): Z.AI, Hugging Face, Cohere, Alibaba, DeepSeek,
+    Scaleway (Cloudflare: the owner will not use it). Paid ones are blocked by a zero budget."""
     import tempfile
 
     from app.db import Database
+    from app.router import ModelRouter, load_registry
+    new = {"zai", "huggingface", "cohere", "dashscope", "deepseek", "scaleway"}
+    assert not {m.provider for m in load_registry("data/models.yaml", settings)} & new
+    for k in ("zai_api_key", "huggingface_api_key", "cohere_api_key", "dashscope_api_key", "deepseek_api_key",
+              "scaleway_api_key"):
+        setattr(settings, k, "x")
+    models = load_registry("data/models.yaml", settings)
+    assert new <= {m.provider for m in models} and "cloudflare" not in {m.provider for m in models}
+    assert "x" in settings.secret_values()  # the new keys are masked in logs
     r = ModelRouter(Database(tempfile.mktemp(suffix=".db")), models)
     free = {m.provider for m in r.candidates()}
-    assert {"zai", "cloudflare", "huggingface", "cohere"} <= free
+    assert {"zai", "huggingface", "cohere"} <= free
     assert not free & {"dashscope", "deepseek", "scaleway"}  # paid: off while the budget is 0
 
 
@@ -186,3 +181,39 @@ async def test_a_thinking_model_gets_its_own_time_and_short_thinking(db, setting
     assert res.text == "Париж"
     assert seen[0][0]["reasoning_effort"] == "low" and seen[0][1]["read"] == 150
     assert split_thinking("<think>a</think>b") == ("b", "a") and split_thinking("просто ответ") == ("просто ответ", "")
+
+
+async def test_a_model_that_does_not_cope_hands_the_question_to_the_next(db, settings):
+    """The owner (05.12.2026): «если одна модель не справляется — пусть находит это и переключается».
+    An empty answer or a looping one is a failure: the next model answers; a JSON task skips plain text."""
+    import httpx
+
+    from app.router import ModelRouter
+    from app.router.router import answer_problem, json_problem
+    from .conftest import spec
+    answers = {"empty": "", "loop": "Да.\n" * 20, "prose": "Конечно! Вот ответ без JSON.", "good": '{"ok": true}'}
+
+    def handler(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": answers[request.url.host.split(".")[0]]}}]})
+    r = ModelRouter(db, [spec("a", "empty", quality=9), spec("b", "loop", quality=8), spec("c", "prose", quality=7),
+                         spec("d", "good", quality=6)], client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    res = await r.chat([{"role": "user", "content": "x"}])
+    assert res.model_id == "c" and res.attempts == ["a", "b", "c"]  # prose is a fine answer without a check
+    st = {h["id"]: h for h in r.health()}
+    assert st["a"]["state"] == "paused" and st["a"]["kind"] == "bad_answer"  # rests 2 min, then may try again
+    r._cooldown_until.clear()
+    res = await r.chat([{"role": "user", "content": "x"}], check=json_problem)
+    assert res.model_id == "d" and res.text == '{"ok": true}'
+    # when nobody passes the caller's check, the last plain answer is still returned (the caller decides)
+    r._cooldown_until.clear()
+    answers["good"] = "тоже без JSON"
+    assert (await r.chat([{"role": "user", "content": "x"}], check=json_problem)).model_id == "d"
+    assert answer_problem("ок") is None and answer_problem("  ") and answer_problem("бла " * 200)
+    assert json_problem('Вот:\n```json\n{"a": [1]}\n```') is None and json_problem("[1, 2]") is None
+
+
+def test_json_prompts_are_recognised():
+    from app.manager import wants_json
+    assert wants_json([{"role": "system", "content": 'Ответь ТОЛЬКО JSON: {"a":1}'}])
+    assert wants_json([{"role": "user", "content": "верни в формате JSON список"}])
+    assert not wants_json([{"role": "user", "content": "что такое JSON?"}])

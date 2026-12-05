@@ -9,7 +9,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 import yaml
@@ -44,6 +44,7 @@ class FailureKind(StrEnum):
     TIMEOUT = "timeout"
     NETWORK = "network"
     BAD_REQUEST = "bad_request"   # our request was rejected (too long, bad params): try another model
+    BAD_ANSWER = "bad_answer"     # it answered, but nothing usable (empty, looping): another model takes over
     UNKNOWN = "unknown"
 
 
@@ -51,7 +52,7 @@ class FailureKind(StrEnum):
 COOLDOWN_S = {
     FailureKind.RATE_LIMIT: 60, FailureKind.QUOTA: 3600, FailureKind.AUTH: 6 * 3600,
     FailureKind.UNSUPPORTED: 6 * 3600, FailureKind.OUTAGE: 30, FailureKind.TIMEOUT: 30,
-    FailureKind.NETWORK: 30, FailureKind.BAD_REQUEST: 0, FailureKind.UNKNOWN: 30,
+    FailureKind.NETWORK: 30, FailureKind.BAD_REQUEST: 0, FailureKind.UNKNOWN: 30, FailureKind.BAD_ANSWER: 120,
 }
 OUTAGE_MAX_S = 900
 PROVIDER_WIDE = {FailureKind.AUTH, FailureKind.NETWORK}
@@ -162,6 +163,41 @@ def load_registry(path: Path, settings: Settings) -> list[ModelSpec]:
             timeout_s=float(m.get("timeout_s") or 0), extra=dict(m.get("extra") or {}),
         ))
     return specs
+
+
+def answer_problem(text: str) -> str | None:
+    """Why an answer that came back «200 OK» is still useless, or None. A model that does not cope — gives back
+    nothing (a thinking model spent the whole budget thinking) or loops on one phrase — is not the last word:
+    the router asks the next model."""
+    t = (text or "").strip()
+    if not t:
+        return "пустой ответ"
+    lines = [x.strip() for x in t.splitlines() if x.strip()]
+    if len(lines) >= 8:
+        top = max(lines.count(x) for x in set(lines))
+        if top >= 8 and top * 2 > len(lines):
+            return "ответ зациклился (одна строка повторяется)"
+    if len(t) > 300 and re.search(r"(.{6,80}?)\1{12,}", t, re.S):
+        return "ответ зациклился (повторяет одно и то же)"
+    return None
+
+
+def json_problem(text: str) -> str | None:
+    """For calls that need JSON: None if the answer holds a JSON object or list (also inside ```json fences)."""
+    import json
+    t = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
+    if m:
+        t = m.group(1).strip()
+    for open_, close in (("{", "}"), ("[", "]")):
+        i, j = t.find(open_), t.rfind(close)
+        if i != -1 and j > i:
+            try:
+                json.loads(t[i:j + 1])
+                return None
+            except ValueError:
+                pass
+    return "ответ не в формате JSON"
 
 
 THINK_RE = re.compile(r"^\s*<(think|thought|thinking)>(.*?)(?:</\1>|$)", re.S | re.I)
@@ -327,21 +363,41 @@ class ModelRouter:
         min_quality: int = 0,
         timeout_s: float | None = None,
         prefer: str | None = None,
+        check: Callable[[str], str | None] | None = None,
     ) -> ChatResult:
+        """Ask the best available model; on a failure — or an answer that is no answer (answer_problem), or one
+        the caller's `check` rejects (e.g. json_problem) — the next model gets the same question. If every model
+        fails only the caller's check, the last such answer is returned (the caller decides what to do)."""
         tried: list[str] = []
         failures: list[str] = []
+        unchecked: ChatResult | None = None
         for m in self.candidates(competency, sensitive=sensitive, min_quality=min_quality, prefer=prefer):
             tried.append(m.id)
             try:
                 res = await self._call(m, messages, max_tokens, task_id, timeout_s)
-                res.attempts = tried
+                res.attempts = list(tried)
+                bad = answer_problem(res.text)
+                if bad:
+                    log.warning("model %s did not cope: %s", m.id, bad)
+                    self._mark_failed(m, FailureKind.BAD_ANSWER, bad)
+                    failures.append(f"{m.id}: {bad}")
+                    continue
                 self._mark_ok(m)
+                wrong = check(res.text) if check else None
+                if wrong:
+                    log.info("model %s: %s — asking the next one", m.id, wrong)
+                    failures.append(f"{m.id}: {wrong}")
+                    unchecked = res
+                    continue
                 return res
             except Exception as e:  # noqa: BLE001 — any provider failure triggers fallback
                 kind = classify_failure(e)
                 log.warning("model %s failed (%s): %s", m.id, kind.value, _short(e))
                 self._mark_failed(m, kind, _short(e))
                 failures.append(f"{m.id}: {kind.value}")
+        if unchecked is not None:
+            unchecked.attempts = tried
+            return unchecked
         too_hard = bool(min_quality) and not tried and bool(self.candidates(competency, sensitive=sensitive))
         if not self.models:
             msg = "Нет доступной модели: не настроен ни один провайдер"

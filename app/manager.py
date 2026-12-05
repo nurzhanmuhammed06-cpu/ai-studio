@@ -21,6 +21,16 @@ from .executor import Deferred, PermanentError
 from .intent import ROUTER_PROMPT, looks_like_action, parse_route
 from .memory import Memory
 from .router import ModelRouter, NoModelAvailable
+from .router.router import json_problem
+
+WANTS_JSON_RE = re.compile(r"(только|строго|ответь|верни)\W{0,3}(в\s+(формате\s+)?)?json|respond\s+(only\s+)?(in|with)\s+json",
+                           re.I)
+
+
+def wants_json(messages: list[dict[str, str]]) -> bool:
+    """The prompt asks for JSON («Ответь ТОЛЬКО JSON…»): then an answer without JSON means the model did not
+    cope, and the router asks the next one (router.chat check)."""
+    return any(WANTS_JSON_RE.search(str(m.get("content") or "")) for m in messages if m.get("role") != "assistant")
 from .tasks import TaskEngine
 
 log = logging.getLogger(__name__)
@@ -227,7 +237,7 @@ class AIManager:
     async def _ask_impl(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,
                         sensitive: bool, max_tokens: int = 2048, min_quality: int = 0,
                         timeout_s: float | None = None, allow_claude: bool = True,
-                        strong: bool = False, heavy: bool = False) -> tuple[str, str]:
+                        strong: bool = False, heavy: bool = False, expect_json: bool = False) -> tuple[str, str]:
         """One model call. Task state lives in the DB, so every attempt rebuilds the context from it:
         switching to another model or retrying after a restart needs no conversation replay.
 
@@ -236,6 +246,7 @@ class AIManager:
         A model chosen in advance for the task (pin_of: scheduled tasks) goes first; if it is unavailable the usual
         order takes over, so the task still gets done."""
         prefer = None
+        expect_json = expect_json or wants_json(messages)
         pin = pin_of(self.tasks, task) if self.tasks is not None else None
         if pin and not sensitive:
             got = await self._pinned(task, pin, messages)
@@ -268,13 +279,14 @@ class AIManager:
             try:
                 return await self._ask_impl(task, messages, competency=competency, sensitive=sensitive,
                                             max_tokens=max_tokens, min_quality=STRONG_QUALITY,
-                                            timeout_s=timeout_s, allow_claude=False)
+                                            timeout_s=timeout_s, allow_claude=False, expect_json=expect_json)
             except (Deferred, PermanentError):
                 pass
         try:
             res = await self.router.chat(messages, competency=competency, sensitive=sensitive,
                                          task_id=task["id"], max_tokens=max_tokens, min_quality=min_quality,
-                                         timeout_s=timeout_s, prefer=prefer)
+                                         timeout_s=timeout_s, prefer=prefer,
+                                         check=json_problem if expect_json else None)
             if self.tasks and len(res.attempts) > 1:
                 self.tasks.note(task["id"], "handoff", " → ".join(res.attempts))
             return res.text, res.model_id

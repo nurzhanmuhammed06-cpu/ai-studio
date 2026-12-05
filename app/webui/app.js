@@ -150,7 +150,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, mega: loadMega, requests: loadRequests, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, rating: loadRating, mega: loadMega, requests: loadRequests, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -451,11 +451,56 @@ async function loadLimits() {
   const u = d.upgrade, mo = d.month;
   $("#limitBudget").innerHTML = `<div class="mcard"><div class="h">🧬 Самоулучшение</div><div class="small">запусков агентов за сутки: <b>${u.used}</b> из ${u.budget}</div>${bar(u.used, u.budget)}<div class="muted small">остальное — для ваших задач (их запусков: ${u.other})</div></div>
     <div class="mcard"><div class="h">💳 Платные модели за 30 дней</div><div class="small"><b>$${mo.cost}</b>${mo.budget ? ` из $${mo.budget}` : " (бюджет 0 — платные не используются)"}</div>${bar(mo.cost, mo.budget)}</div>`;
-  const stRu = (m) => m.resume_in_s ? `⏳ пауза ещё ${Math.ceil(m.resume_in_s / 60)} мин${m.kind && m.kind !== "ok" ? " (" + esc(m.kind) + ")" : ""}` : m.kind === "ok" ? "✓ работает" : m.kind ? esc(m.kind) : "ещё не вызывалась";
-  $("#limitModels").innerHTML = "<tr><th>Модель</th><th>В минуту</th><th>За сутки</th><th>Состояние</th></tr>" + d.models
-    .sort((a, b) => b.day / (b.rpd || 1) - a.day / (a.rpd || 1)).map((m) => `<tr><td>${esc(m.id)}${m.local ? ' <span class="pill">локальная</span>' : ""}</td>
-      <td>${m.minute} / ${m.rpm}${bar(m.minute, m.rpm)}</td><td>${m.day} / ${m.rpd}${bar(m.day, m.rpd)}</td>
-      <td class="small" title="${esc(m.last_error || "")}">${stRu(m)}</td></tr>`).join("");
+  S.limits = d;
+  const free = d.models.filter((m) => !m.paid && !m.local);
+  const paused = d.models.filter((m) => m.state === "paused").length;
+  const usedDay = free.reduce((x, m) => x + m.day, 0), capDay = free.reduce((x, m) => x + m.rpd, 0);
+  $("#limitSummary").innerHTML = `<div class="mcard"><div class="h">📦 Бесплатных запросов осталось</div><div class="nums"><div><b>${d.free_left}</b>сейчас доступно</div><div><b>${usedDay}</b>потрачено за сутки</div></div>${bar(usedDay, capDay)}</div>
+    <div class="mcard"><div class="h">🧠 Моделей</div><div class="nums"><div><b>${d.models.length}</b>подключено</div><div><b>${paused}</b>на паузе</div></div></div>`;
+  $("#limitProviders").innerHTML = "<tr><th>Провайдер</th><th>Моделей</th><th>Запросов за сутки</th><th>Токенов</th><th>Ошибок</th><th>На паузе</th></tr>" + d.providers.map((p) =>
+    `<tr><td>${esc(p.provider)}</td><td>${p.models}</td><td>${p.day} / ${p.rpd}${bar(p.day, p.rpd)}</td><td>${num(p.tokens)}</td><td>${p.failed ? `<span style="color:var(--bad)">${p.failed}</span>` : 0}</td><td>${p.paused || "—"}</td></tr>`).join("");
+  renderLimitModels();
+}
+const num = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + " млн" : n >= 1e3 ? (n / 1e3).toFixed(1) + " тыс" : String(n || 0);
+const KIND_RU = { rate_limit: "лимит в минуту", quota: "дневная квота", auth: "ключ не подходит", unsupported: "модели нет у провайдера", outage: "сбой у провайдера", timeout: "не успела ответить", network: "сеть", bad_answer: "плохой ответ", bad_request: "запрос отклонён", unknown: "ошибка" };
+function renderLimitModels() {
+  const d = S.limits; if (!d) return;
+  const f = ($("#limitFilter").value || "").toLowerCase(), sort = $("#limitSort").value;
+  const rows = d.models.filter((m) => !f || (m.id + " " + m.provider + " " + m.model).toLowerCase().includes(f));
+  const key = { used: (m) => -(m.day / (m.rpd || 1)), left: (m) => -m.left, day: (m) => -m.day, provider: (m) => m.provider + m.id };
+  rows.sort((a, b) => { const x = key[sort](a), y = key[sort](b); return x < y ? -1 : x > y ? 1 : 0; });
+  const st = (m) => m.state === "paused" ? `<span style="color:var(--warn,#e0a030)">⏳ пауза ${left(Date.now() / 1000 + m.resume_in_s)}</span><br><span class="muted">${esc(KIND_RU[m.kind] || m.kind || "")}</span>`
+    : m.left === 0 && !m.local ? `<span style="color:var(--bad)">лимит на сутки</span>${m.free_at ? `<br><span class="muted">место освободится ${back(m.free_at)}</span>` : ""}`
+    : m.kind === "ok" || m.state === "ready" ? "✓ работает" : m.state === "untested" || !m.state ? '<span class="muted">ещё не вызывалась</span>' : esc(KIND_RU[m.kind] || m.kind);
+  $("#limitModels").innerHTML = "<tr><th>Модель</th><th>В минуту</th><th>За час</th><th>За сутки · осталось</th><th>Токены (вход / выход)</th><th>Ошибки · из них лимиты</th><th>Скорость</th><th>Состояние</th></tr>" + rows.map((m) => `<tr>
+      <td><b>${esc(m.id)}</b>${m.local ? ' <span class="pill">локальная</span>' : ""}${m.paid ? ` <span class="pill">платная $${m.price}/млн</span>` : ""}${m.trains_on_data ? ' <span class="pill" title="провайдер может учиться на запросах">⚠ данные</span>' : ""}<div class="muted small">${esc(m.provider)} · ${esc(m.model)} · контекст ${num(m.context)}</div></td>
+      <td>${m.minute} / ${m.rpm}${bar(m.minute, m.rpm)}</td><td>${m.hour}</td>
+      <td>${m.day} / ${m.rpd} · <b>${m.local ? "∞" : m.left}</b>${bar(m.day, m.rpd)}</td>
+      <td class="small">${num(m.tokens_in)} / ${num(m.tokens_out)}${m.cost ? `<br>$${m.cost}` : ""}</td>
+      <td class="small">${m.failed ? `<span style="color:var(--bad)">${m.failed}</span>` : 0}${m.limited ? ` · ${m.limited}` : ""}</td>
+      <td class="small">${m.avg_ms ? ms(m.avg_ms) : "—"}${m.last_at ? `<br><span class="muted">${ago(m.last_at)}</span>` : ""}</td>
+      <td class="small" title="${esc(m.last_error || "")}">${st(m)}</td></tr>`).join("");
+}
+$("#limitFilter").addEventListener("input", renderLimitModels);
+$("#limitSort").addEventListener("change", renderLimitModels);
+
+// ---------- rating ----------
+async function loadRating() {
+  const d = await api("/api/rating");
+  const medal = (i) => ["🥇", "🥈", "🥉"][i - 1] || i;
+  const pct = (x) => x === null || x === undefined ? "—" : Math.round(100 * x) + "%";
+  $("#ratingTop").innerHTML = d.models.slice(0, 3).map((m) => `<div class="mcard"><div class="h"><span style="font-size:1.4em">${medal(m.place)}</span><span>${esc(m.id)}</span></div>
+      <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="очки в очереди ${m.effective}"><i style="width:${Math.min(100, m.effective * 10)}%"></i></div>
+      <div class="nums"><div><b>${m.effective}</b>очки</div><div><b>${pct(m.ok_7d)}</b>без ошибок</div><div><b>${m.bench ? pct(m.bench.share) : "—"}</b>экзамен</div></div></div>`).join("");
+  $("#ratingTable").innerHTML = "<tr><th>#</th><th>Модель</th><th>Очки в очереди</th><th>Экзамен KARA Bench</th><th>Без ошибок (7 дн)</th><th>Вызовов 24 ч / 7 дн</th><th>Скорость</th><th>Ваши оценки</th><th>Умеет</th></tr>" + d.models.map((m) => `<tr>
+      <td>${medal(m.place)}</td><td><b>${esc(m.id)}</b>${m.local ? ' <span class="pill">локальная</span>' : ""}<div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div></td>
+      <td><b>${m.effective}</b> <span class="muted small">(база ${m.quality}${m.penalty ? `, −${m.penalty} за ошибки` : ""}${m.bench_bonus ? `, ${m.bench_bonus > 0 ? "+" : ""}${m.bench_bonus} экзамен` : ""})</span></td>
+      <td>${m.bench ? `${m.bench.passed}/${m.bench.total} · ${pct(m.bench.share)}` : '<span class="muted">не сдавала</span>'}</td>
+      <td>${pct(m.ok_7d)}${m.ok_7d !== null ? bar(Math.round(100 * m.ok_7d), 100) : ""}</td>
+      <td>${m.calls_24h}${m.fail_24h ? ` <span style="color:var(--bad)">(−${m.fail_24h})</span>` : ""} / ${m.calls_7d}</td>
+      <td class="small">${m.avg_ms_7d ? ms(m.avg_ms_7d) : "—"}</td><td>${m.up || m.down ? `👍 ${m.up} · 👎 ${m.down}` : '<span class="muted">—</span>'}</td>
+      <td class="small muted">${esc(m.competencies.join(", "))}</td></tr>`).join("");
+  $("#ratingInfo").textContent = d.bench_at ? `Последний экзамен KARA Bench: ${back(d.bench_at)}. Экзамен проходит раз в неделю, когда KARA свободна.` : "Экзамен KARA Bench ещё не проводился: он проходит раз в неделю, когда KARA свободна.";
 }
 
 async function loadModels() {

@@ -473,6 +473,18 @@ async def test_limits_view_shows_who_rests_and_until_when(app):
         await page.screenshot(path=f"{shots}/kara-limits.png", full_page=True)
 
 
+async def test_rating_tab_ranks_the_models(app):
+    page, s, _ = app
+    await go(page, "rating")
+    await page.wait_for_selector("#ratingTable tr >> nth=1")
+    assert "🥇" in await page.inner_text("#ratingTable")
+    assert "KARA Bench" in await page.inner_text("#ratingInfo")
+    await page.set_viewport_size({"width": 390, "height": 900})
+    await page.click("#tabbar [data-view=rating]")
+    await page.wait_for_timeout(400)
+    assert await page.evaluate("document.documentElement.scrollWidth") <= 392
+
+
 async def test_desktops_view_lists_machines_and_what_they_need(app):
     """«Экраны»: every machine with its state; what is missing is named (never a value); a ready machine opens
     the remote screen in a full-window frame and the frame closes again."""

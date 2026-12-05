@@ -413,3 +413,31 @@ async def test_limits_tab_shows_usage_rests_and_budgets(client):
     assert {"used", "budget"} <= set(d["upgrade"]) and "cost" in d["month"]
     page = await (await c.get("/static/app.js")).text()
     assert "loadLimits" in page and "/api/limits" in page
+
+
+async def test_limits_are_detailed_and_the_rating_ranks_models_by_facts(client):
+    """The owner (05.12.2026): «лимиты подробнее» and a «Рейтинг» tab."""
+    import time as _t
+    c, s, _ = client
+    await login(c)
+    m = s.router.models[0]
+    now = _t.time()
+    for i, ok in enumerate((1, 1, 0)):
+        s.db.execute("INSERT INTO usage(provider, model, task_id, prompt_tokens, completion_tokens, cost_usd, latency_ms,"
+                     " ok, error, at) VALUES(?,?,?,?,?,?,?,?,?,?)", (m.provider, m.model, None, 100, 50, 0, 800, ok,
+                                                                 None if ok else "HTTP 429", now - 60 * i))
+    d = await (await c.get("/api/limits")).json()
+    x = d["models"][0]
+    assert x["day"] == 3 and x["left"] == m.rpd - 3 and x["tokens_in"] == 300 and x["tokens_out"] == 150
+    assert x["failed"] == 1 and x["limited"] == 1 and x["avg_ms"] == 800 and x["hour"] == 3
+    assert d["providers"][0]["provider"] == m.provider and d["providers"][0]["day"] == 3
+    assert "free_left" in d
+    for ok in (1, 1, 1, 0):
+        monitor.record(s.db, model=m.id, task=None, prompt="x", ok=bool(ok), latency_ms=1200)
+    r = await (await c.get("/api/rating")).json()
+    top = r["models"][0]
+    assert top["place"] == 1 and {"effective", "ok_7d", "bench", "calls_7d", "up", "down"} <= set(top)
+    me = next(y for y in r["models"] if y["id"] == m.id)
+    assert me["calls_7d"] == 4 and me["ok_7d"] == 0.75
+    page = await (await c.get("/static/index.html")).text()
+    assert 'data-view="rating"' in page and "loadRating" in await (await c.get("/static/app.js")).text()

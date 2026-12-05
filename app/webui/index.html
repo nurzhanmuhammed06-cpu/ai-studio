@@ -40,6 +40,7 @@
       <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
       <a data-view="models">🧠<span>Модели</span></a>
       <a data-view="limits">📊<span>Лимиты</span></a>
+      <a data-view="rating">🏆<span>Рейтинг</span></a>
       <a data-view="mega">🏛<span>Проекты</span><b class="badge hidden" id="badgeMega"></b></a>
       <a data-view="desktops">🖱<span>Экраны</span></a>
       <a data-view="settings">⚙️<span>Настройки</span></a>
@@ -173,13 +174,25 @@
     </section>
 
     <section class="view hidden" id="view-limits">
-      <div class="muted small">Сколько каждый ИИ уже потратил из своих лимитов, кто отдыхает после лимита и когда вернётся.</div>
+      <div class="muted small">Сколько каждый ИИ уже потратил из своих лимитов, сколько осталось, кто отдыхает после лимита и когда вернётся. Сутки считаются скользящими: место освобождается через 24 часа после запроса.</div>
+      <div class="grid models" id="limitSummary"></div>
       <h2>Агенты на ваших подписках</h2>
       <div class="grid models" id="limitAgents"></div>
       <h2>Расход</h2>
       <div class="grid models" id="limitBudget"></div>
-      <h2>Бесплатные модели по API <span class="muted small">запросов в минуту и за сутки</span></h2>
+      <h2>Провайдеры <span class="muted small">за сутки</span></h2>
+      <div class="card table-wrap"><table class="table" id="limitProviders"></table></div>
+      <h2>Модели по API <span class="muted small">подробно: запросы, остаток, токены, ошибки, скорость</span></h2>
+      <div class="row" style="gap:6px;margin-bottom:8px"><input id="limitFilter" type="search" placeholder="🔍 модель или провайдер" style="max-width:260px">
+        <select id="limitSort"><option value="used">сначала почти исчерпанные</option><option value="left">больше всего осталось</option><option value="day">больше всего запросов</option><option value="provider">по провайдеру</option></select></div>
       <div class="card table-wrap"><table class="table" id="limitModels"></table></div>
+    </section>
+
+    <section class="view hidden" id="view-rating">
+      <div class="muted small">Рейтинг моделей по фактам: недельный экзамен KARA Bench, доля ответов без ошибок, скорость и ваши 👍/👎 по задачам. По этим очкам KARA выбирает, кого спрашивать первым.</div>
+      <div class="grid models" id="ratingTop"></div>
+      <div class="card table-wrap"><table class="table" id="ratingTable"></table></div>
+      <div class="muted small" id="ratingInfo" style="margin-top:8px"></div>
     </section>
 
     <section class="view hidden" id="view-mega">
@@ -217,6 +230,7 @@
     <a data-view="live"><i>⚡</i>Работа</a>
     <a data-view="models"><i>🧠</i>Модели</a>
     <a data-view="limits"><i>📊</i>Лимиты</a>
+    <a data-view="rating"><i>🏆</i>Рейтинг</a>
     <a data-view="desktops"><i>🖱</i>Экраны</a>
   </nav>
 </div>
