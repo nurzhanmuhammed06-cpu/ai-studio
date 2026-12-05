@@ -55,6 +55,7 @@ HELP = """<b>KARA</b> · Autonomous AI Studio
 <b>Claude Code тонко</b>: /claude_status /claude_reserve /claude_balanced /claude_unrestricted /claude_approve ID
 <b>Ресурсы</b>: /resources /trials /budget /accounts
 <b>Игра как студия</b> (этапы, плейтест, часы работы): /deep описание — или просто «сделай игру …»
+<b>Огромный проект на дни</b> (своя AI-студия, платформа): /mega описание
 <b>Быстрый проект</b>: /project описание · /project_edit ID правка
 <b>Ролик</b> (озвучка, слайды, монтаж): /video тема
 <b>Программист</b>: /code задача (пишет, запускает, тестирует, исправляет)
@@ -75,7 +76,7 @@ HELP = """<b>KARA</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("ping", "Проверить доступность"), ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить KARA"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "KARA о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (KARA Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("mega", "Огромный проект на дни"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "KARA о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (KARA Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"),
     ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -392,6 +393,18 @@ def build_router(s: Services) -> Router:
             await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
             return
         await m.answer(start_work(s, m.chat.id, "deep", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
+
+    @r.message(Command("mega"))
+    async def mega(m: Message, command: CommandObject):
+        text = (command.args or "").strip()
+        if not text:
+            await m.answer("Использование: /mega описание огромного проекта\nНапример: /mega своя AI-студия: "
+                           "чат с моделями, агенты-программисты, генерация видео, веб-интерфейс", parse_mode=None)
+            return
+        if not s.security.accepts_new_work():
+            await m.answer(f"Система в режиме {s.security.mode.value}. /resume — чтобы продолжить.")
+            return
+        await m.answer(start_work(s, m.chat.id, "mega", text, actor=f"tg:{m.from_user.id}"), parse_mode=None)
 
     @r.message(Command("unity", "blender", "image", "win", "pc", "gen", "music", "edit"))
     async def remote_work(m: Message, command: CommandObject):
@@ -906,7 +919,7 @@ def build_router(s: Services) -> Router:
         kind, text = classify(text)
         if kind == "chat":
             kind = quick_intent(text) or "chat"
-        if kind in ("deep", "project", "project_edit", "video", "web", "code", "fix", "improve"):
+        if kind in ("deep", "mega", "project", "project_edit", "video", "web", "code", "fix", "improve"):
             await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
             return
         tid = s.tasks.create(text, kind=kind, priority=prio, chat_id=m.chat.id, dedupe=True)

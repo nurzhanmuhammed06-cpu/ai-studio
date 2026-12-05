@@ -27,6 +27,9 @@ GEN_IMAGE = r"(сгенерируй|нейросет|stable diffusion|sdxl|ге�
 MUSIC = r"(сгенерируй|сочини|напиши|сделай|создай)\S*.{0,30}(музык|мелоди|трек|саундтрек|бит\b)"
 DESKTOP = (r"(на (виндовс|windows|винде)[- ]?машин|на (виртуалк|вм\b|азур|azure)|на экране (виндовс|windows)|"
            r"(зайди|открой|нажми|кликни)[^.]{0,40}(на|в) (виндовс|windows|винд))")
+# work for days: «свою AI-студию», «огромную платформу», «целую экосистему» (app/mega.py)
+MEGA = (r"((ai|ии|аи)[- ]?студи|огромн|гигантск|гипер|масштабн|грандиозн|целую\s+(систем|платформ|студи|экосистем|"
+        r"компани)|экосистем|операционн\w*\s+систем|комплексн\w*\s+(систем|платформ|проект))")
 VIDEO = r"(ролик|видео|video|клип|шортс|shorts|reels)"
 WEB = (r"(найди|поищи|загугли|узнай в интернете|посмотри в интернете|открой сайт|зайди на|проверь сайт|"
        r"search|browse|google)")
@@ -41,6 +44,7 @@ ROUTER_PROMPT = (
     "Определи, что хочет пользователь. Варианты: "
     "chat — вопрос, совет, объяснение, короткий текст или код в ответе; "
     "deep — создать новую игру (большой проект по этапам с плейтестом); "
+    "mega — ОГРОМНАЯ задача на дни и недели: своя AI-студия, платформа, сложная система из многих частей; "
     "unity — игра именно на Unity; blender — 3D-модель, сцена или рендер в Blender; "
     "image — обработать или нарисовать картинку в Photoshop/GIMP; "
     "edit — смонтировать ролик из видео, которые прислал пользователь (монтаж, нарезка, склейка); "
@@ -56,7 +60,7 @@ ROUTER_PROMPT = (
     "шла речь (например «можешь сам исправить?» после сообщения об ошибке); "
     "improve — изменить, улучшить или дополнить саму KARA (её код, команды, веб-приложение, отделы, "
     "возможности), например «добавь себе …», «научись …», «сделай, чтобы ты сам …». "
-    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code|fix|improve","project":"название проекта или null",'
+    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|mega|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code|fix|improve","project":"название проекта или null",'
     '"request":"если kind не chat — задача целиком, понятная без диалога: что сделать, с подробностями из разговора '
     '(«это», «так», «давай» раскрой словами); иначе пусто"}'
 )
@@ -81,6 +85,8 @@ def quick_intent(text: str) -> str | None:
         return "improve"  # a change to KARA herself: upgrade control
     if re.search(EDIT, t) and re.search(MY_THING, t):
         return "project_edit"
+    if re.search(CREATE, t) and re.search(MEGA, t):
+        return "mega"
     if re.search(CREATE, t) and re.search(VIDEO, t) or re.search(r"озвуч", t):
         return "video"
     if re.search(CODE_DO, t) or (re.search(CREATE, t) and re.search(CODE_THING, t)):
@@ -122,7 +128,7 @@ def parse_route(raw: str) -> dict[str, Any]:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
         return {"kind": "chat", "project": None}
-    kind = data.get("kind") if data.get("kind") in {"chat", "deep", "unity", "blender", "image", "edit", "gen", "music", "desktop", "project", "project_edit", "video", "web", "code", "fix", "improve"} else "chat"
+    kind = data.get("kind") if data.get("kind") in {"chat", "deep", "mega", "unity", "blender", "image", "edit", "gen", "music", "desktop", "project", "project_edit", "video", "web", "code", "fix", "improve"} else "chat"
     project = data.get("project")
     request = str(data.get("request") or "").strip()
     return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None,

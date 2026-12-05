@@ -53,9 +53,9 @@ LOOK_KINDS = ("bg", "avatar")
 LOOK_MAX = 4 * 1024 ** 2
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a",
              ".zip", ".pdf", ".txt", ".glb", ".blend", ".srt"}
-START_KINDS = {"deep", "project", "project_edit", "video", "web", "code", "unity", "blender", "image", "gen",
+START_KINDS = {"deep", "mega", "project", "project_edit", "video", "web", "code", "unity", "blender", "image", "gen",
                "music", "edit", "desktop", "fix", "improve"}
-SLASH = {"deep": "deep", "project": "project", "video": "video", "web": "web", "code": "code", "unity": "unity",
+SLASH = {"deep": "deep", "mega": "mega", "project": "project", "video": "video", "web": "web", "code": "code", "unity": "unity",
          "blender": "blender", "image": "image", "gen": "gen", "music": "music", "edit": "edit", "pc": "desktop",
          "plan": "plan", "win": "remote", "project_edit": "project_edit"}
 
@@ -79,7 +79,8 @@ CREATE INDEX IF NOT EXISTS web_messages_conv ON web_messages(conv_id, id);
 """
 
 COMMANDS = [  # shown in the command palette of the web app
-    ("deep", "Большой проект по шагам (игра, сайт, программа)"), ("project", "Проект быстро"),
+    ("deep", "Большой проект по шагам (игра, сайт, программа)"),
+    ("mega", "Огромный проект на дни: своя AI-студия, платформа"), ("project", "Проект быстро"),
     ("code", "Код в песочнице"), ("web", "Задача в браузере"), ("video", "Ролик с озвучкой"),
     ("edit", "Монтаж из загруженных файлов"), ("recut", "Перемонтаж: /recut ID что поменять"),
     ("trailer", "Трейлер Unity-игры: /trailer ID"), ("unity", "Игра на Unity"), ("blender", "3D в Blender"),
@@ -339,6 +340,7 @@ def settings_view(s) -> dict[str, Any]:
                     "agent_daily": up.agent_budget(s.db), "agent_runs": up.agent_runs(s.db)[0],
                     "writer": who, "watchdog": su.installed(d)},
         "laptops": {n: s.workers.policy(n) for n in laptops} if s.workers else {},
+        "mega_daily": int(s.db.get_setting("mega_daily") or 8),
         "mode": s.security.mode.value, "model_mode": s.router.mode.value,
     }
 
@@ -1004,6 +1006,8 @@ class WebApp:
             host.set_secrets(s.db, val)
         elif key == "upgrade_agent_daily" and isinstance(val, (int, float)) and not isinstance(val, bool):
             s.db.set_setting("upgrade_agent_daily", max(0, int(val)))
+        elif key == "mega_daily" and isinstance(val, (int, float)) and not isinstance(val, bool):
+            s.db.set_setting("mega_daily", max(1, min(48, int(val))))
         elif key == "upgrade_every_h" and isinstance(val, (int, float)):
             s.db.set_setting("upgrade_every_h", max(1.0, float(val)))
         elif key == "upgrade_agent" and isinstance(val, str) and up.set_agent_choice(s.db, val):

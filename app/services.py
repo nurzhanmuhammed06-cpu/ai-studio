@@ -104,6 +104,8 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
         agent.terminal = terminal
     manager.sandbox = coder.sandbox
     deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
+    from .mega import MegaProject
+    mega = MegaProject(manager, tasks, coder, settings.data_dir / "projects", db=db)
     vm = AzureVM.from_settings(settings)
     hub = WorkerHub(db, settings.data_dir / "workers")
     remote = RemoteRunner(manager, tasks, hub, vm, settings.data_dir / "projects")
@@ -118,7 +120,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     upgrade.agents = [a for a in (claude_agent, codex, antigravity, copilot) if a is not None]
     executor = Executor(
         tasks, security, merge_handlers(manager.handlers, upgrade.handlers(), projects.handlers, videos.handlers,
-                                        web.handlers, coder.handlers, deep.handlers, remote.handlers, gpu.handlers(),
+                                        web.handlers, coder.handlers, deep.handlers, mega.handlers, remote.handlers, gpu.handlers(),
                                         editor.handlers()),
         workers=settings.max_parallel_tasks, max_attempts=settings.task_max_attempts,
         retry_base_delay_s=settings.retry_base_delay_s,
@@ -128,6 +130,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
             await executor.notify(task)
     web.notify = _web_notify
     deep.notify = _web_notify
+    mega.notify = _web_notify
     editor.notify = _web_notify
     modes = ModeMonitor(db, security, router, tasks, on_recover=executor.wake)
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,

@@ -15,7 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 KIND_RU = {"chat": "вопрос", "plan": "план", "step": "шаг плана", "synthesize": "итог плана",
-           "project": "проект", "deep": "глубокий проект", "project_edit": "правка проекта", "video": "ролик", "web": "браузер",
+           "project": "проект", "deep": "глубокий проект", "mega": "мега-проект", "project_edit": "правка проекта", "video": "ролик", "web": "браузер",
            "code": "программист", "remote": "команда на Windows-машине",
            "unity": "игра в Unity", "blender": "Blender", "image": "картинка в Photoshop/GIMP",
            "desktop": "работа на экране Windows",
