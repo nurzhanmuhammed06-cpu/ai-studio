@@ -91,6 +91,10 @@ class Settings(BaseSettings):
     kaggle_username: str = ""
     kaggle_key: str = ""
     kaggle_cli_path: str = "kaggle"
+    # Second GPU: Camber (GitHub Student Pack plan: 40 h a month of an NVIDIA L4), through the camber CLI
+    camber_api_key: str = ""
+    camber_size: str = "xsmall"      # node size of a GPU job: xxsmall, xsmall, small, medium, large
+    camber_month_h: float = 38.0     # stop using Camber this month after this many GPU hours (the plan has 40)
     tailscale_authkey: str = ""   # reusable + ephemeral key from the Tailscale admin console
     gpu_core_url: str = ""        # default: http://<WORKER_API_BIND>:<port>
     gpu_idle_exit_s: int = 900
@@ -118,7 +122,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password", "guac_json_key", "win_rdp_password", "desktop_vnc_password", "aws_desktop_vnc_password", "deepnote_api_key",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "camber_api_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password", "guac_json_key", "win_rdp_password", "desktop_vnc_password", "aws_desktop_vnc_password", "deepnote_api_key",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

@@ -228,7 +228,7 @@ async def test_mcp_server_offers_bruce_tools_over_localhost(make_services):
                "agent": "codex"}
         names = [t["name"] for t in sandbox_mcp.handle(cfg, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
                  ["result"]["tools"]]
-        assert names == ["run", "server", "env", "windows", "gpu_python", "kaggle", "deepnote_python", "bruce_chat",
+        assert names == ["run", "server", "env", "windows", "gpu_python", "kaggle", "deepnote_python", "ask_owner", "bruce_chat",
                          "wait"]
         msg = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                "params": {"name": "bruce_chat", "arguments": {"text": "/agents server trust"}}}

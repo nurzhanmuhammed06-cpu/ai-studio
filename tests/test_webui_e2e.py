@@ -551,3 +551,33 @@ async def test_mega_tab_shows_projects_and_starts_one(app):
     await page.set_viewport_size({"width": 390, "height": 900})
     await page.wait_for_timeout(300)
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
+
+
+async def test_requests_tab_lets_the_owner_answer_kara(app, monkeypatch):
+    """«🙋 Просьбы»: KARA's requests with the right field — a password field for a key (it goes to .env, never shown
+    again), buttons for a choice, «Готово» for an action; the badge counts what is open."""
+    page, s, _ = app
+    from app import host
+    from app import owner_requests as orq
+    written = []
+    monkeypatch.setattr(host, "start_setenv", lambda s_, chat, name, value, approved=False:
+                        written.append((name, value, approved)) or f"🔑 Записываю {name}")
+    key = orq.ask(s.db, "secret", "Ключ Replicate", why="для видео", env="REPLICATE_API_TOKEN")
+    pick = orq.ask(s.db, "choice", "Какой стиль игры?", options=["пиксели", "реализм"])
+    act = orq.ask(s.db, "action", "Включить студенческий план Camber", how="education.github.com/pack")
+    await go(page, "requests")
+    await page.wait_for_selector(f'[data-req="{act}"]')
+    assert await page.inner_text("#badgeRequests") == "3"
+    assert await page.get_attribute(f'[data-req="{key}"] input[name=value]', "type") == "password"
+    await page.fill(f'[data-req="{key}"] input[name=value]', "r8_abc")
+    await page.click(f'[data-req="{key}"] button.primary')
+    await page.wait_for_function(f'!document.querySelector(\'[data-req="{key}"]\')')
+    await page.click(f'[data-req="{pick}"] [data-req-pick="пиксели"]')
+    await page.wait_for_function(f'!document.querySelector(\'[data-req="{pick}"]\')')
+    await page.click(f'[data-req="{act}"] button.primary')
+    await page.wait_for_selector("#reqList >> text=ничего от вас не нужно")
+    assert written == [("REPLICATE_API_TOKEN", "r8_abc", True)]
+    assert orq.get(s.db, pick)["answer"] == "пиксели" and orq.get(s.db, act)["status"] == "done"
+    await page.set_viewport_size({"width": 390, "height": 900})
+    await page.wait_for_timeout(300)
+    assert await page.evaluate("document.documentElement.scrollWidth") <= 392

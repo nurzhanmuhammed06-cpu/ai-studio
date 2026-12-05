@@ -170,8 +170,9 @@ def drop_secret(data_dir: Path, task_id: int) -> None:
     (host_dir(data_dir) / "pending" / f"{task_id}.secret").unlink(missing_ok=True)
 
 
-def start_setenv(s, chat_id: int, name: str, value: str) -> str:
-    """The owner sent a key: park it (never in the task or the chat) and ask «Да» with buttons."""
+def start_setenv(s, chat_id: int, name: str, value: str, approved: bool = False) -> str:
+    """The owner sent a key: park it (never in the task or the chat) and ask «Да» with buttons.
+    approved: the owner typed it into KARA's request card himself — that is his «Да» already."""
     if not ENV_NAME.match(name) or not value or any(c.isspace() for c in value):
         return "Не понял ключ. Формат: /setenv ИМЯ значение (например: /setenv GROQ_API_KEY gsk_…)"
     if not available(s.settings.data_dir):  # say it now, not after a useless «Да»; the value is not kept
@@ -179,9 +180,11 @@ def start_setenv(s, chat_id: int, name: str, value: str) -> str:
                 "sudo bash scripts/install_updater.sh\nи пришлите ключ снова. Значение я нигде не сохранил.")
     tid = s.tasks.create(f"записать {name} в .env на сервере", kind="setenv", goal=f"Ключ {name}",
                          chat_id=chat_id, priority=0)
-    s.tasks.checkpoint(tid, {"name": name})
+    s.tasks.checkpoint(tid, {"name": name, **({"approvals": {"setenv": "yes"}} if approved else {})})
     stash_secret(s.settings.data_dir, tid, value)
     s.executor.wake()
+    if approved:
+        return f"🔑 Записываю {name} в .env (задача #{tid})."
     from .web import is_web_chat
     where = "в истории чата видно только имя" if is_web_chat(chat_id) else "сообщение с ключом удалено"
     return (f"🔑 Получил {name} ({where}, в память и журналы значение не попадёт). "

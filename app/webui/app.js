@@ -137,7 +137,7 @@ function setLed(state, title) {
 }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", mega: "Мега-проекты", desktops: "Экраны машин", settings: "Настройки" };
+const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", mega: "Мега-проекты", requests: "Просьбы KARA", desktops: "Экраны машин", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -150,7 +150,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, mega: loadMega, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, mega: loadMega, requests: loadRequests, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -510,6 +510,44 @@ async function openCall(id) {
 
 // ---------- remote desktops («Экраны»): Guacamole through KARA's /desk/, Tailscale only ----------
 const POWER_RU = { running: "включена", starting: "включается", stopped: "остановлена", deallocated: "выключена", deallocating: "выключается", stopping: "выключается", unknown: "нет ответа Azure" };
+// ---------- KARA's requests to the owner («🙋 Просьбы», app/owner_requests.py) ----------
+const REQ_KIND = { text: "❓ вопрос", choice: "☑️ выбор", secret: "🔑 ключ", login: "👤 логин и пароль", action: "🖐 действие" };
+const REQ_ST = { done: "✅ сделано", declined: "🚫 не смогли", cancelled: "➖ уже не нужно" };
+function reqForm(r) {
+  const no = `<button type="button" class="btn small" data-req-decline>Не могу</button>`;
+  if (r.kind === "secret") return `<input type="password" name="value" autocomplete="new-password" placeholder="${esc(r.env)}" required><div class="row"><button class="btn small primary">🔒 Сохранить на сервере</button>${no}</div>`;
+  if (r.kind === "login") return `<input name="login" autocomplete="off" placeholder="логин / email" required><input type="password" name="password" autocomplete="new-password" placeholder="пароль" required><div class="row"><button class="btn small primary">🔒 Сохранить на сервере</button>${no}</div><div class="muted small">Сохранится как ${esc(r.env)}_LOGIN и ${esc(r.env)}_PASSWORD</div>`;
+  if (r.kind === "choice") return `<div class="row wrap">${r.options.map((o) => `<button type="button" class="btn small" data-req-pick="${esc(o)}">${esc(o)}</button>`).join("")}${no}</div>`;
+  if (r.kind === "action") return `<input name="text" placeholder="комментарий (необязательно)"><div class="row"><button class="btn small primary">✅ Готово</button>${no}</div>`;
+  return `<textarea name="text" rows="2" placeholder="ваш ответ" required></textarea><div class="row"><button class="btn small primary">Ответить</button>${no}</div>`;
+}
+async function loadRequests() {
+  const d = await api("/api/requests");
+  setReqBadge(d.open.length);
+  $("#reqList").innerHTML = d.open.map((r) => `<form class="card req" data-req="${r.id}">
+      <div class="h"><b>${REQ_KIND[r.kind] || r.kind}: ${esc(r.title)}</b><span class="muted small">${esc(r.who)}${r.task_id ? ` · <a data-open-task="${r.task_id}">задача #${r.task_id}</a>` : ""} · ${ago(r.created_at)}</span></div>
+      ${r.why ? `<div class="small">${esc(r.why)}</div>` : ""}${r.how ? `<div class="small pre muted">${esc(r.how)}</div>` : ""}
+      ${reqForm(r)}</form>`).join("") || '<div class="muted">Сейчас KARA ничего от вас не нужно 🙂</div>';
+  $("#reqDone").innerHTML = d.recent.map((r) => `<div class="card small"><b>${REQ_KIND[r.kind] || r.kind}: ${esc(r.title)}</b> — ${REQ_ST[r.status] || r.status}${r.answer && !["secret", "login"].includes(r.kind) ? `<div class="muted">${esc(r.answer)}</div>` : ""}</div>`).join("") || '<div class="muted">Пусто.</div>';
+}
+function setReqBadge(n) { const b = $("#badgeRequests"); b.textContent = n; b.classList.toggle("hidden", !n); }
+async function sendReq(id, body) {
+  try { const r = await api(`/api/requests/${id}`, { method: "POST", body }); toast(r.message); }
+  catch (err) { toast(err.message); }
+  loadRequests();
+}
+$("#reqList").addEventListener("submit", (e) => {
+  e.preventDefault(); const f = e.target.closest("[data-req]"); if (!f) return;
+  const body = Object.fromEntries(new FormData(f).entries()); if (f.querySelector("[name=text]") && !f.querySelector("[name=value]")) body.done = true;
+  f.querySelectorAll("input,textarea").forEach((i) => { i.value = ""; }); sendReq(f.dataset.req, body);
+});
+$("#reqList").addEventListener("click", (e) => {
+  const f = e.target.closest("[data-req]"); if (!f) return;
+  const pick = e.target.closest("[data-req-pick]");
+  if (pick) sendReq(f.dataset.req, { text: pick.dataset.reqPick });
+  else if (e.target.closest("[data-req-decline]")) { const why = prompt("Почему не получается? (KARA попробует другой путь)") ; if (why !== null) sendReq(f.dataset.req, { decline: true, text: why }); }
+});
+
 // ---------- mega-projects ----------
 const MEGA_ST = { pending: ["warn", "в очереди"], running: ["on", "в работе"], waiting: ["warn", "ждёт"], completed: ["on", "готов"], failed: ["bad", "ошибка"], cancelled: ["", "остановлен"] };
 async function loadMega() {
@@ -862,6 +900,7 @@ async function pollFeed(first) {
     const st = d.stability; $("#stab").classList.toggle("hidden", st == null);
     if (st != null) { $("#stabVal").textContent = st + "%"; $("#stabBar").style.width = st + "%"; $("#stab").dataset.level = st >= 80 ? "ok" : st >= 50 ? "warn" : "bad"; }
     $("#badgeApprovals").textContent = ap; $("#badgeApprovals").classList.toggle("hidden", !ap);
+    if (d.requests != null) { if (S.reqOpen != null && d.requests > S.reqOpen && S.view !== "requests") toast("🙋 KARA просит вас помочь — вкладка «Просьбы»"); S.reqOpen = d.requests; setReqBadge(d.requests); }
     $("#badgeTasks").textContent = act; $("#badgeTasks").classList.toggle("hidden", !act);
     if (!first && S.view === "chat" && S.convLive && !newEv.length) loadMessages();
     if (!first && (newEv.length || (S.view === "models" && newCalls.length)) && Date.now() - lastRefresh > 1500) {

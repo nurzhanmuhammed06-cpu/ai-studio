@@ -741,6 +741,25 @@ class WebApp:
         msg = start_work(self.s, owners[0] if owners else None, "mega", text[:6000], actor="web")
         return web.json_response({"ok": True, "message": msg})
 
+    # ---- KARA's requests to the owner («🙋 Просьбы», app/owner_requests.py) ----
+    async def requests_list(self, _request: web.Request):
+        from . import owner_requests as orq
+        return web.json_response({"open": orq.open_requests(self.db), "recent": orq.recent(self.db, 15)})
+
+    async def request_answer(self, request: web.Request):
+        from . import owner_requests as orq
+        rid = int(request.match_info["rid"])
+        data = await _json(request)
+        req = orq.get(self.db, rid)
+        try:
+            text = orq.answer(self.s, rid, data)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        # the audit log names the request, never the value
+        self.db.audit("web", "owner_request_" + ("decline" if data.get("decline") else "answer"), "EXECUTE",
+                      f"{rid}:{(req or {}).get('kind', '')}", "ok")
+        return web.json_response({"ok": True, "message": text})
+
     async def task_answer(self, request: web.Request):
         t = self._task(request)
         data = await _json(request)
@@ -762,6 +781,7 @@ class WebApp:
             "events": ev, "last_event": last_ev, "calls": calls[::-1],
             "last_call": max([since_call] + [c["id"] for c in calls]),
             "approvals": approvals.pending(self.s.tasks), "running": self.s.executor.active,
+            "requests": _open_requests(self.db),
             "counts": self.s.tasks.counts(), "mode": self.s.security.mode.value, "now": time.time(),
             "stability": stability(self.db)})
 
@@ -1249,6 +1269,7 @@ class WebApp:
             web.post("/api/tasks/{tid}/rate", self.task_rate),
             web.post("/api/tasks/{tid}/retry", self.task_retry), web.post("/api/tasks/{tid}/hint", self.task_hint), web.post("/api/client-error", self.client_error),
             web.post("/api/tasks/{tid}/answer", self.task_answer),
+            web.get("/api/requests", self.requests_list), web.post("/api/requests/{rid}", self.request_answer),
             web.get("/api/look", self.look_info), web.get("/api/look/{kind}", self.look_get),
             web.post("/api/look", self.look_set),
             web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/limits", self.limits), web.get("/api/calls", self.calls),
@@ -1548,6 +1569,14 @@ def client_ip(request: web.Request) -> str:
 
 def is_https(request: web.Request) -> bool:
     return request.secure or (_from_proxy(request) and request.headers.get("X-Forwarded-Proto") == "https")
+
+
+def _open_requests(db) -> int:
+    from . import owner_requests as orq
+    try:
+        return len(orq.open_requests(db))
+    except Exception:  # noqa: BLE001 — the live feed must not break over this counter
+        return 0
 
 
 async def _json(request: web.Request) -> dict[str, Any]:

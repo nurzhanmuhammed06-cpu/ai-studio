@@ -256,6 +256,14 @@ async def run() -> None:
     bot = Bot(settings.telegram_bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     s.executor.notify = lambda task: notify_owner(bot, s, task)
     s.bot = bot
+    from . import owner_requests
+
+    def _request_notice(req):  # KARA asks the owner for help: a notice in Telegram and in the web app
+        try:
+            asyncio.get_running_loop().create_task(tell_owner(s, bot, owner_requests.notice(req)))
+        except RuntimeError:
+            pass
+    owner_requests.NOTIFY = _request_notice
     dp = build_dispatcher(s)
 
     from .self_update import mark_booted, update_dir

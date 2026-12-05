@@ -8,6 +8,7 @@ import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from .owner_requests import NeedsOwner
 from .security import SecurityManager
 from .tasks import Status, TaskEngine
 
@@ -177,6 +178,10 @@ class Executor:
                                    attempts=max(task["attempts"] - 1, 0))
             if self.engine.wake_parent_if_done(tid):  # children may already be finished
                 self.wake()
+            return
+        except NeedsOwner as e:  # waits for the owner's answer to a request (app/owner_requests.py)
+            self.engine.set_status(tid, Status.WAITING, detail=f"owner_request:{e.request_id}",
+                                   attempts=max(task["attempts"] - 1, 0))
             return
         except NeedsApproval as e:
             self.engine.update_checkpoint(tid, approval={"key": e.key, "question": e.question,

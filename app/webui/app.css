@@ -490,3 +490,8 @@ input[type=range] { padding: 0; accent-color: var(--accent); width: min(220px, 4
 .mms { display: inline-block; margin: 2px 6px 2px 0; }
 .mms.later { opacity: .55; }
 .mms.now { font-weight: 600; color: var(--accent); }
+/* KARA's requests to the owner («🙋 Просьбы») */
+.card.req { display: flex; flex-direction: column; gap: 8px; border-left: 3px solid var(--warn); }
+.card.req .h { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; justify-content: space-between; }
+.card.req input, .card.req textarea { width: 100%; }
+.card.req .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

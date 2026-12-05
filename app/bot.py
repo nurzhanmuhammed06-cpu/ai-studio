@@ -78,7 +78,7 @@ BOT_COMMANDS = [
     ("health", "Здоровье сервера"), ("update", "Обновить KARA"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
     ("deep", "Игра как студия: этапы и плейтест"), ("mega", "Огромный проект на дни"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "KARA о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (KARA Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("kaggle", "Локальная ИИ на Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
-    ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"),
+    ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"), ("req", "Просьбы KARA ко мне"),
     ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
 ]
 
@@ -894,6 +894,40 @@ def build_router(s: Services) -> Router:
     async def setenv_cmd(m: Message):
         from . import host as _h
         await _setenv(m, _h.parse_env(m.text or ""))
+
+    @r.message(Command("req"))
+    async def req_cmd(m: Message, command: CommandObject):
+        """KARA's requests to the owner: /req (the list), /req N ответ, /req N готово, /req N нет причина."""
+        from . import owner_requests as orq
+        arg = (command.args or "").strip()
+        if not arg:
+            reqs = orq.open_requests(s.db)
+            if not reqs:
+                await m.answer("🙋 Сейчас KARA ничего от вас не нужно.", parse_mode=None)
+                return
+            await m.answer("\n\n".join(orq.notice(r) + f"\n(просьба {r['id']})" for r in reqs)[:4000], parse_mode=None)
+            return
+        num, _, rest = arg.partition(" ")
+        req = orq.get(s.db, int(num)) if num.isdigit() else None
+        if not req:
+            await m.answer("Формат: /req N ответ (номер просьбы — в /req)", parse_mode=None)
+            return
+        if req["kind"] in ("secret", "login"):
+            await m.answer("Ключи и пароли — в веб-приложении («🙋 Просьбы», поле для пароля) или "
+                           f"/setenv {req['env']} значение.", parse_mode=None)
+            return
+        rest = rest.strip()
+        low = rest.lower()
+        if low.startswith(("нет", "не могу", "отказ")):
+            data = {"decline": True, "text": rest}
+        elif req["kind"] == "action":
+            data = {"done": True, "text": rest}
+        else:
+            data = {"text": rest}
+        try:
+            await m.answer(orq.answer(s, req["id"], data, chat_id=m.chat.id), parse_mode=None)
+        except ValueError as e:
+            await m.answer(f"⚠️ {e}", parse_mode=None)
 
     @r.message(Command("agents"))
     async def agents_cmd(m: Message, command: CommandObject):

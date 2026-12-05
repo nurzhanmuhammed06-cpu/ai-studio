@@ -154,6 +154,191 @@ class KaggleGPU:
         return out[-300:] if out else f"код {code}"
 
 
+CAMBER_CLI_URL = "https://cli.cambercloud.com"
+CAMBER_DIR = "kara-gpu"          # the folder in the owner's Camber Stash the job starts in
+CAMBER_JOB_MAX = "3h"            # a hard stop for one job, whatever happens inside
+CAMBER_TIER_RE = re.compile(r"free tier|upgrade your plan|not available on the free", re.I)
+
+
+def month_key(now: float | None = None) -> str:
+    return time.strftime("%Y-%m", time.gmtime(now or time.time()))
+
+
+def add_camber_time(db, secs: float, now: float | None = None) -> None:
+    if secs > 0:
+        key = f"camber_secs:{month_key(now)}"
+        db.set_setting(key, float(db.get_setting(key, 0) or 0) + secs)
+
+
+def camber_month_h(db, now: float | None = None) -> float:
+    return float(db.get_setting(f"camber_secs:{month_key(now)}", 0) or 0) / 3600
+
+
+class CamberGPU:
+    """The second GPU: a Camber job with an NVIDIA L4 (the GitHub Student Pack plan, 40 h a month).
+
+    Through the `camber` CLI (installed on first use into the data folder): the boot script (the same as the
+    Kaggle notebook's) goes into the owner's private Stash, `camber job create --gpu` starts it, the job joins
+    Tailscale and runs worker/agent.py as the worker `camber-gpu`. Camber has no command to stop a job, so the
+    job ends by itself: the worker exits after GPU_IDLE_EXIT_S without work (or on the "shutdown" job), and
+    `timeout 3h` is a hard stop. The boot script (it holds the worker token) deletes itself from Stash first.
+    """
+    name = "camber"
+    title = "Camber (L4)"
+
+    def __init__(self, settings, db, workdir: Path, kaggle: "KaggleGPU | None" = None):
+        self.s, self.db, self.dir, self.kaggle = settings, db, Path(workdir), kaggle
+
+    @property
+    def cli(self) -> Path:
+        return self.dir / "bin" / "camber"
+
+    def core_url(self) -> str:
+        return self.kaggle.core_url() if self.kaggle else (self.s.gpu_core_url or "").rstrip("/")
+
+    def missing(self) -> list[str]:
+        out = [n for n, v in (("CAMBER_API_KEY", self.s.camber_api_key), ("TAILSCALE_AUTHKEY", self.s.tailscale_authkey),
+                              ("WORKER_TOKEN", self.s.worker_token)) if not v]
+        if not self.core_url():
+            out.append("WORKER_API_BIND (Tailscale-адрес сервера) или GPU_CORE_URL")
+        return out
+
+    def over_month(self) -> bool:
+        return camber_month_h(self.db) >= float(self.s.camber_month_h)
+
+    def configured(self) -> bool:
+        return not self.missing() and not self.over_month()
+
+    async def ensure_cli(self) -> None:
+        """The CLI is one static binary: download the latest release for this machine (no root, no shell)."""
+        if self.cli.exists():
+            return
+        import io
+        import platform
+        import tarfile
+
+        import httpx
+        arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}[platform.machine().lower()]
+        async with httpx.AsyncClient(timeout=120, follow_redirects=True) as c:
+            ver = (await c.get(f"{CAMBER_CLI_URL}/latest.txt")).text.strip()
+            if not re.fullmatch(r"v?[0-9][0-9A-Za-z.\-]*", ver):
+                raise RuntimeError(f"Camber CLI: странная версия {ver[:40]!r}")
+            r = await c.get(f"{CAMBER_CLI_URL}/releases/{ver}/cambercli_{ver}_Linux_{arch}.tar.gz")
+            r.raise_for_status()
+        with tarfile.open(fileobj=io.BytesIO(r.content)) as tar:
+            member = next(m for m in tar.getmembers() if Path(m.name).name == "camber" and m.isfile())
+            data = tar.extractfile(member).read()
+        self.cli.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.cli.with_suffix(".new")
+        tmp.write_bytes(data)
+        tmp.chmod(0o755)
+        tmp.replace(self.cli)
+
+    def _mask(self, text: str) -> str:
+        for secret in (self.s.camber_api_key, self.s.tailscale_authkey, self.s.worker_token):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
+    async def _run(self, *args: str, timeout: float = 180) -> tuple[int, str]:
+        from .cli_agents import clean_env
+        await self.ensure_cli()
+        home = self.dir / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        env = {**clean_env(), "HOME": str(home), "CAMBER_API_KEY": self.s.camber_api_key}
+        proc = await asyncio.create_subprocess_exec(str(self.cli), *args, env=env, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except TimeoutError:
+            proc.kill()
+            return -9, "camber CLI не ответил"
+        return proc.returncode, self._mask(out.decode(errors="replace")).strip()
+
+    async def stash_root(self) -> str:
+        root = self.db.get_setting("camber_stash")
+        if root:
+            return root
+        code, out = await self._run("me", timeout=60)
+        m = re.search(r"Stash:\s*(stash://\S+)", out)
+        if code != 0 or not m:
+            raise RuntimeError(f"camber me: {out[-200:]}")
+        root = m.group(1).rstrip("/") + "/"
+        self.db.set_setting("camber_stash", root)
+        return root
+
+    def boot_script(self, branch: str, llm: str = "") -> str:
+        from .kaggle_llm import LLM_IDLE_S
+        idle = max(int(self.s.gpu_idle_exit_s), LLM_IDLE_S) if llm else int(self.s.gpu_idle_exit_s)
+        cfg = {"core": self.core_url(), "token": self.s.worker_token, "authkey": self.s.tailscale_authkey,
+               "idle": idle, "agent_url": AGENT_URL.format(branch=branch), "llm": llm,
+               "name": "camber-gpu", "host": "kara-camber-gpu"}
+        return BOOT % {"cfg": json.dumps(cfg)}
+
+    async def launch(self, branch: str = "", llm: str = "") -> tuple[bool, str]:
+        if self.over_month():
+            return False, f"месячный лимит Camber исчерпан ({camber_month_h(self.db):.1f} ч из {self.s.camber_month_h:g})"
+        try:
+            root = await self.stash_root()
+        except Exception as e:  # noqa: BLE001 — no CLI, no network, a wrong key: this place is skipped
+            return False, self._mask(str(e))[-300:]
+        folder = f"{root}{CAMBER_DIR}/"
+        boot = self.dir / "kara_gpu.py"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        boot.write_text(self.boot_script(branch or agent_branch(), llm), encoding="utf-8")
+        try:
+            await self._run("stash", "mkdir", folder, timeout=60)
+            code, out = await self._run("stash", "cp", str(boot), folder + "kara_gpu.py", timeout=120)
+        finally:
+            boot.unlink(missing_ok=True)  # the token goes only to the owner's private Stash
+        if code != 0:
+            return False, f"Stash: {out[-300:]}"
+        # the job copies the script to /tmp and deletes it from Stash before anything else
+        cmd = (f"cp kara_gpu.py /tmp/kara_gpu.py && rm -f kara_gpu.py; "
+               f"timeout {CAMBER_JOB_MAX} python3 /tmp/kara_gpu.py")
+        code, out = await self._run("job", "create", "--engine", "base", "--gpu", "--size",
+                                    self.s.camber_size or "xsmall", "--path", folder, "--cmd", cmd)
+        if code != 0 or "error" in out.lower():
+            await self._run("stash", "rm", folder + "kara_gpu.py", timeout=60)
+            if CAMBER_TIER_RE.search(out):
+                self.db.set_setting("camber_tier_blocked", time.time())
+                self._ask_owner_for_plan()
+                return False, ("на аккаунте Camber бесплатный тариф: задания с видеокартой доступны только на "
+                               "студенческом плане (GitHub Student Pack). Попросил владельца его включить.")
+            return False, out[-400:]
+        self.db.set_setting("camber_tier_blocked", 0)
+        m = re.search(r"(?:job[\s_-]*id|id)\s*[:=]?\s*([A-Za-z0-9_-]{3,})", out, re.I)
+        self.db.set_setting("camber_job", m.group(1) if m else "")
+        self.db.set_setting("camber_launches", int(self.db.get_setting("camber_launches", 0) or 0) + 1)
+        return True, out[-300:]
+
+    def _ask_owner_for_plan(self) -> None:
+        try:
+            from . import owner_requests
+            owner_requests.ask(
+                self.db, "action", "Включить студенческий план Camber",
+                why=("Чтобы Camber стал второй видеокартой (NVIDIA L4, 40 ч в месяц), аккаунту нужен студенческий "
+                     "план из GitHub Student Pack. Сейчас бесплатный тариф: Camber отказывает в заданиях."),
+                how=("1) Откройте education.github.com/pack и найдите Camber → «Get access».\n"
+                     "2) Войдите в app.cambercloud.com тем же аккаунтом и проверьте, что план — Student.\n"
+                     "3) Нажмите «Готово» здесь — KARA сразу попробует запустить видеокарту."),
+                key="camber_plan", who="KARA (видеокарта Camber)")
+        except Exception:  # noqa: BLE001 — a missing request must never break a GPU launch
+            pass
+
+    async def status(self) -> str:
+        code, out = await self._run("job", "list", "--output", "json", "--size", "1", timeout=60)
+        try:
+            jobs = json.loads(out[out.index("{"):]).get("jobs") or []
+        except ValueError:
+            return out[-300:] or f"код {code}"
+        if not jobs:
+            return "заданий нет"
+        j = jobs[0]
+        return ", ".join(f"{k}: {j[k]}" for k in ("id", "status", "createdAt", "gpu") if k in j)[:300] or str(j)[:300]
+
+
+
 async def ffmpeg(*args: str, timeout: float = 1800) -> bool:
     proc = await asyncio.create_subprocess_exec("ffmpeg", "-y", "-loglevel", "error", *args,
                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)

@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,81 @@ async def test_every_gpu_place_failing_ends_the_task_with_the_reasons(make_servi
 def test_there_is_no_lightning_any_more(make_services):
     """The owner (05.12.2026): Lightning AI is gone and will not come back — KARA must not try or suggest it."""
     s, _ = make_services([spec("p", "p")])
-    assert [getattr(x, "name", "kaggle") for x in s.gpu.launchers] == ["kaggle"]
+    assert [getattr(x, "name", "kaggle") for x in s.gpu.launchers] == ["kaggle", "camber"]  # Camber is the 2nd
     import app.gpu
     assert not hasattr(app.gpu, "LightningGPU")
+
+
+class FakeCamberCli:
+    """The camber CLI with its process replaced: records the calls, answers like the real CLI (1.0.45)."""
+
+    def __init__(self, cam, job_answer=(0, "Job created successfully. Job ID: 4242")):
+        self.calls, self.job_answer, self.uploaded = [], job_answer, ""
+
+        async def run(*args, timeout=180):
+            self.calls.append(list(args))
+            if args[0] == "me":
+                return 0, "Email: x@y\nStash:               stash://owner123/\n"
+            if args[:2] == ("stash", "cp"):
+                self.uploaded = Path(args[2]).read_text()
+                return 0, "Uploading 100%"
+            if args[:2] == ("job", "create"):
+                return self.job_answer
+            if args[:2] == ("job", "list"):
+                return 0, '{"page":1,"jobs":[{"id":4242,"status":"RUNNING"}]}'
+            return 0, "ok"
+        cam._run = run
+
+
+def camber_ready(s):
+    s.settings.camber_api_key, s.settings.tailscale_authkey, s.settings.worker_token = "cam-secret", "tskey-auth-x", "wtok"
+    s.settings.gpu_core_url = "http://100.87.101.81:8787"
+    return s.gpu.launchers[1]
+
+
+async def test_camber_starts_a_gpu_job_with_the_worker_and_no_secret_left_behind(make_services):
+    s, _ = make_services([spec("p", "p")])
+    cam = camber_ready(s)
+    assert cam.configured() and cam.name == "camber"
+    fake = FakeCamberCli(cam)
+    ok, out = await cam.launch(branch="main")
+    assert ok and s.db.get_setting("camber_job") == "4242" and s.db.get_setting("camber_stash") == "stash://owner123/"
+    create = next(c for c in fake.calls if c[:2] == ["job", "create"])
+    assert "--gpu" in create and create[create.index("--path") + 1] == "stash://owner123/kara-gpu/"
+    cmd = create[create.index("--cmd") + 1]
+    assert cmd.startswith("cp kara_gpu.py /tmp/kara_gpu.py && rm -f kara_gpu.py") and "timeout 3h" in cmd
+    assert '"name": "camber-gpu"' in fake.uploaded and "--idle-exit" in fake.uploaded  # it ends by itself
+    ast.parse(fake.uploaded)
+    assert not list(cam.dir.glob("*.py"))  # the token went to the private Stash only
+    assert "RUNNING" in await cam.status()
+
+
+async def test_camber_on_the_free_tier_asks_the_owner_to_switch_on_the_student_plan(make_services):
+    from app import owner_requests as orq
+    s, _ = make_services([spec("p", "p")])
+    cam = camber_ready(s)
+    fake = FakeCamberCli(cam, (1, "API error: code=1005, message=Job creation is not available on the free tier. "
+                                  "Please upgrade your plan."))
+    ok, out = await cam.launch(branch="main")
+    assert not ok and "студенческ" in out
+    assert any(c[:2] == ["stash", "rm"] for c in fake.calls)  # the boot script does not stay in Stash
+    req = orq.open_requests(s.db)
+    assert len(req) == 1 and req[0]["kind"] == "action" and req[0]["key"] == "camber_plan"
+    await cam.launch(branch="main")
+    assert len(orq.open_requests(s.db)) == 1  # asked once, not on every try
+    s.db.set_setting("gpu_rest:camber", 123.0)
+    orq.answer(s, req[0]["id"], {"done": True})
+    assert float(s.db.get_setting("gpu_rest:camber")) == 0  # the owner did it: the GPU is tried again at once
+
+
+def test_camber_hours_are_monthly_and_capped(make_services):
+    from app.gpu import camber_month_h
+    s, _ = make_services([spec("p", "p")])
+    cam = camber_ready(s)
+    t0 = time.time()
+    s.workers.heartbeat("camber-gpu", ["gpu"], {}, now=t0)
+    s.workers.heartbeat("camber-gpu", ["gpu"], {}, now=t0 + 60)
+    from app.kaggle_llm import week_hours
+    assert camber_month_h(s.db, now=t0) == pytest.approx(60 / 3600) and week_hours(s.db, now=t0) == 0  # not Kaggle's
+    s.db.set_setting(f"camber_secs:{time.strftime('%Y-%m', time.gmtime())}", 38 * 3600)
+    assert not cam.configured()  # the month's hours (38 of the plan's 40) are spent

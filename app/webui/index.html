@@ -34,6 +34,7 @@
     <nav class="nav" id="nav">
       <a data-view="chat" class="active">💬<span>Чат</span></a>
       <a data-view="tasks">📋<span>Задачи</span><b class="badge hidden" id="badgeTasks"></b></a>
+      <a data-view="requests">🙋<span>Просьбы</span><b class="badge warn hidden" id="badgeRequests"></b></a>
       <a data-view="plan">🗓<span>План</span></a>
       <a data-view="monitor">🖥<span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
       <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
@@ -190,6 +191,12 @@
       <div class="list" id="megaList"></div>
     </section>
 
+    <section class="view hidden" id="view-requests">
+      <div class="muted small">Здесь KARA просит то, что не может получить сама: ключ сервиса, логин и пароль, действие на сайте, ответ на вопрос. Ключи и пароли уходят прямо в защищённый .env на сервере — в чат, память и журналы они не попадают.</div>
+      <div class="list" id="reqList"></div>
+      <details class="small" id="reqDoneBox"><summary>Закрытые просьбы</summary><div class="list" id="reqDone"></div></details>
+    </section>
+
     <section class="view hidden" id="view-desktops">
       <div class="muted small">Рабочие столы машин KARA прямо в браузере: мышь, клавиатура, буфер обмена. Открываются только через Tailscale.</div>
       <div id="deskNote"></div>
@@ -204,6 +211,7 @@
   <nav class="tabbar" id="tabbar">
     <a data-view="chat" class="active"><i>💬</i>Чат</a>
     <a data-view="tasks"><i>📋</i>Задачи</a>
+    <a data-view="requests"><i>🙋</i>Просьбы</a>
     <a data-view="plan"><i>🗓</i>План</a>
     <a data-view="monitor"><i>🖥</i>Монитор</a>
     <a data-view="live"><i>⚡</i>Работа</a>

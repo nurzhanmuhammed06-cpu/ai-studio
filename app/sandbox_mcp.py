@@ -8,7 +8,7 @@ keys stay out of reach.
     python sandbox_mcp.py <config.json>     # {"url": ..., "token": ..., "cwd": "<folder under projects>"}
 
 With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers KARA's own tools
-(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `kaggle`, `deepnote_python`, `bruce_chat` and `wait`.
+(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `kaggle`, `deepnote_python`, `ask_owner`, `bruce_chat` and `wait`.
 
 The config file is written per run with mode 0600 and deleted afterwards (app/cli_agents.Terminal).
 """
@@ -84,6 +84,19 @@ BRUCE_TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 900"}},
          "required": ["code"]}},
+    {"name": "ask_owner", "description": (
+        "Ask the owner for something only he can give, when you cannot get it yourself: kind=secret (an API key: "
+        "env = the variable name, it goes straight into the server's .env, you never see it), kind=login (a login "
+        "and password: saved as <env>_LOGIN and <env>_PASSWORD), kind=action (something he must do himself, e.g. "
+        "switch on a plan or confirm an email: put the steps into `how`), kind=text (a question), kind=choice "
+        "(with `options`). Give a clear `title` and `why`. He gets a card in the web app and a Telegram notice. "
+        "`wait` seconds waits for the answer (max 900); action=status with `id` checks it later."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["ask", "status"]},
+         "kind": {"type": "string", "enum": ["secret", "login", "action", "text", "choice"]},
+         "title": {"type": "string"}, "why": {"type": "string"}, "how": {"type": "string"},
+         "env": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
+         "wait": {"type": "number"}, "id": {"type": "integer"}}}},
     {"name": "bruce_chat", "description": (
         "Write a message to the LIVE running KARA, as the owner would in chat (commands like /status, /tasks, "
         "/help or a normal request), and get his answer: use it to check that a change works in the real bot. "

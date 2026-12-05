@@ -72,8 +72,12 @@ class WorkerHub:
         now = now or time.time()
         prev = self.db.one("SELECT last_seen FROM workers WHERE name=?", (name,))
         if prev and "gpu" in capabilities and 0 < now - prev["last_seen"] <= self.online_s:
-            from .kaggle_llm import add_gpu_time  # the week's Kaggle GPU hours (quota ≈30 h)
-            add_gpu_time(self.db, now - prev["last_seen"], llm=bool((info or {}).get("llm")), now=now)
+            if name.startswith("camber"):  # Camber's hours are monthly (the student plan: 40 h)
+                from .gpu import add_camber_time
+                add_camber_time(self.db, now - prev["last_seen"], now=now)
+            else:
+                from .kaggle_llm import add_gpu_time  # the week's Kaggle GPU hours (quota ≈30 h)
+                add_gpu_time(self.db, now - prev["last_seen"], llm=bool((info or {}).get("llm")), now=now)
         if not prev or now - prev["last_seen"] > self.online_s:
             # a worker just came up (e.g. the VM finished booting): tasks waiting for it re-check now
             self.db.execute("UPDATE tasks SET not_before=0 WHERE status='pending' AND kind IN "

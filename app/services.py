@@ -110,14 +110,21 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     vm = AzureVM.from_settings(settings)
     hub = WorkerHub(db, settings.data_dir / "workers")
     remote = RemoteRunner(manager, tasks, hub, vm, settings.data_dir / "projects")
-    from .gpu import GpuRunner, KaggleGPU
+    from .gpu import CamberGPU, GpuRunner, KaggleGPU
     kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
-    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects")
+    camber = CamberGPU(settings, db, settings.data_dir / "camber", kaggle)  # the second GPU (docs/10-gpu.md)
+    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects", extra=[camber])
     remote.gpu = gpu  # game pictures from SDXL on the free GPU (app/remote.py)
     from .kaggle_llm import KaggleLLM
     kaggle_llm = KaggleLLM(hub, db, kaggle)
     router.hub_llm = kaggle_llm  # Qwen 3.5 35B on the Kaggle GPU as a router model (data/models.yaml: kaggle)
     hub.on_gpu_up = kaggle_llm.pending_warm
+    from . import owner_requests
+
+    def _camber_plan_on(_s, _req):  # the owner switched on Camber's student plan: try that GPU again at once
+        db.set_setting("gpu_rest:camber", 0)
+        db.set_setting("camber_tier_blocked", 0)
+    owner_requests.ON_ANSWER["camber_plan"] = _camber_plan_on
     from .editor import VideoEditor
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl

@@ -11,6 +11,9 @@ Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py
 - `gpu_python` — Python on the GPU (the Kaggle worker): CUDA, torch; files written to ./out come back.
 - `kaggle`     — the Kaggle GPU and the big local model on it (app/kaggle_llm.py): status, start, stop, ask.
 - `deepnote_python` — Python on Deepnote's 5 GB CPU machine (app/deepnote.py): pandas, big data, plots.
+- `ask_owner`  — ask the owner for what the agent cannot get itself (a key, a login and password, an action on a
+                 site, an answer, a choice): a card in the web app «🙋 Просьбы» + a Telegram notice
+                 (app/owner_requests.py). Keys go straight into .env; the agent never sees the value.
 - `bruce_chat` — write to the live KARA as the owner would (in the web chat «🤖 Проверки агентов») and get
                  his answer: to check a change on the running bot. Commands that change permissions, keys or
                  KARA's settings are refused.
@@ -96,7 +99,8 @@ class AgentTools:
                 self.s.tasks.note(tid, "agent_step", host.mask(self.s, str(args.get("text") or ""))[:500])
             return web.json_response({"ok": True})
         fn = {"server": self.server, "windows": self.windows, "gpu_python": self.gpu_python,
-              "kaggle": self.kaggle, "deepnote_python": self.deepnote_python, "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env}.get(name)
+              "kaggle": self.kaggle, "deepnote_python": self.deepnote_python, "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env,
+              "ask_owner": self.ask_owner}.get(name)
         if fn is None:
             raise web.HTTPNotFound(text="no such tool")
         caller = self.s.tasks.get(int(args.get("task") or 0)) if str(args.get("task") or "").isdigit() else None
@@ -174,6 +178,33 @@ class AgentTools:
         self.s.executor.wake()
         text, failed = await self._await(tid, WAIT_S)
         return text, failed
+
+    async def ask_owner(self, a: dict[str, Any], caller) -> tuple[str, bool]:
+        """A request to the owner. `wait` seconds (default 0): wait for the answer; otherwise return at once — the
+        owner answers when he can, and `status` with the id says whether he did (and the answer, if not secret)."""
+        from . import owner_requests as orq
+        if str(a.get("action") or "") == "status":
+            req = orq.get(self.s.db, int(a.get("id") or 0))
+            if not req:
+                return "нет такой просьбы", True
+            ans = req["answer"] if req["kind"] not in ("secret", "login") else "(значение записано в .env)"
+            return {"open": "владелец ещё не ответил", "done": f"сделано: {ans}", "declined": f"владелец не смог: {ans}",
+                    "cancelled": "отменена"}.get(req["status"], req["status"]), False
+        try:
+            rid = orq.ask(self.s.db, str(a.get("kind") or "text"), str(a.get("title") or ""), why=str(a.get("why") or ""),
+                          how=str(a.get("how") or ""), env=str(a.get("env") or ""), options=a.get("options") or None,
+                          who=_agent_label(caller, str(a.get("agent") or "")),
+                          task_id=None)
+        except ValueError as e:
+            return f"не получилось: {e}", True
+        deadline = time.time() + max(0.0, min(float(a.get("wait") or 0), 900))
+        while time.time() < deadline:
+            req = orq.get(self.s.db, rid)
+            if req and req["status"] != "open":
+                return (await self.ask_owner({"action": "status", "id": rid}, caller))[0], False
+            await asyncio.sleep(2)
+        return (f"просьба #{rid} отправлена владельцу (веб-приложение «🙋 Просьбы» и Telegram). Он ответит, когда "
+                f"сможет: проверь потом ask_owner action=status id={rid}. Пока делай то, что можно без этого."), False
 
     async def windows(self, a: dict[str, Any], caller) -> tuple[str, bool]:
         cmd = str(a.get("command") or "").strip()
