@@ -1,17 +1,31 @@
-# hosts: runner
-# 2026-12-05T02:08:29Z
-set -o pipefail
-$S $A1 'bash -s' <<'IN' 2>&1 | grep -v Warning
+# hosts: a1
+# 2026-12-05T02:12:36Z
 cd ~/ai-studio
-sudo grep -q '^KARA_DOMAIN=.' .env || { sudo sed -i '/^KARA_DOMAIN=/d' .env; echo 'KARA_DOMAIN=130-61-170-124.sslip.io' | sudo tee -a .env >/dev/null; }
-sudo grep '^KARA_DOMAIN=' .env
-sudo mkdir -p var/caddy/data var/caddy/config
-sudo docker compose --profile domain up -d caddy </dev/null 2>&1 | tail -3
-sleep 40
-sudo docker compose logs --tail 15 caddy </dev/null 2>&1 | grep -iE 'certificate|error|obtain|serving' | cut -c1-220 | tail -8
-IN
-D=130-61-170-124.sslip.io
-for u in "https://$D/" "https://$D/worker/poll" "https://www.$D/" "http://$D/"; do
-  echo "$u -> $(curl -s -o /dev/null -w '%{http_code} %{time_total}s' --max-time 20 "$u")"
-done
-curl -sI --max-time 20 "https://$D/" | grep -iE 'strict|server|content-type'
+sudo python3 - <<'PY'
+import json, re, urllib.request, http.cookiejar
+pw = re.search(r"^WEB_PASSWORD=(.*)$", open(".env").read(), re.M).group(1).strip().strip('"')
+B = "http://100.118.221.5:8787"
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def call(path, data=None):
+    req = urllib.request.Request(B + path, data=json.dumps(data).encode() if data is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    return json.loads(op.open(req, timeout=60).read() or b"{}")
+call("/api/login", {"password": pw}); del pw
+cid = call("/api/convs", {"title": "Тест самоулучшения: Camber"})["id"]
+text = ("Добавь себе третье GPU-место — Camber (cambercloud.com). У владельца бесплатный студенческий план из "
+        "GitHub Student Pack: 40 часов вычислений в месяц, GPU NVIDIA L4. Сначала изучи документацию "
+        "docs.cambercloud.com (CLI camber, вход через переменную CAMBER_API_KEY, узлы XSMALL с GPU). "
+        "Сделай в app/gpu.py класс CamberGPU по образцу LightningGPU: ключ CAMBER_API_KEY в config (в списке "
+        "секретов, владелец даст его через /setenv), CLI ставится лениво в data/camber, задание с GPU запускает "
+        "тот же boot-скрипт рабочего, после работы задание останавливается. Без ключа место молча пропускается; "
+        "если запуск заданий из CLI в документации не описан — место честно пишет в /gpu, что ждёт уточнения. "
+        "Добавь Camber в GpuRunner после Lightning, в /gpu и в docs/10-gpu.md. Ключ нигде не печатать. "
+        "Тесты с подменой CLI: успешный запуск, нет ключа, ошибка Camber → переход к следующему месту. "
+        "Никаких настоящих запусков и трат в тестах.")
+r = call(f"/api/convs/{cid}/send", {"text": text})
+print("send:", r)
+import time; time.sleep(20)
+msgs = call(f"/api/convs/{cid}/messages")
+for m in (msgs.get("messages") or msgs if isinstance(msgs, list) else msgs.get("messages", []))[-3:]:
+    print(m.get("role"), "|", str(m.get("text"))[:600])
+PY
