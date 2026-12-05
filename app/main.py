@@ -229,8 +229,9 @@ async def run() -> None:
             from .web import WebApp
             webapp = WebApp(s)
             log.info("web app on :%s", settings.worker_api_port)
+        from .enroll import core_url
         api = await serve(s.workers, settings.worker_token, settings.worker_api_port, on_change=s.executor.wake,
-                          webapp=webapp)
+                          webapp=webapp, core_url=core_url(settings))
     try:
         try:
             await set_commands(bot)

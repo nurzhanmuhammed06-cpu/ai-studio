@@ -9,6 +9,10 @@ POST /worker/progress   {name, job_id, text}               → {ok}  (ok=false: 
 PUT  /worker/file/{job_id}/{filename}?name=…   raw bytes   → {ok}
 GET  /worker/input/{job_id}/{filename}?name=…               → the job's input file (only for its worker)
 POST /worker/complete   {name, job_id, ok, result, error}  → {ok}
+GET  /worker/agent                                          → worker/agent.py of this Bruce (self-update)
+Every /worker/… answer carries X-Bruce-Core (the address workers should use now) and X-Bruce-Agent (the agent
+version this Bruce ships): an agent from version 5 moves to a new address and updates itself on its own, so
+moving the core to another server needs no work on the workers.
 GET  /health                                               → ok (no token)
 
 The same server also serves the web app (app/web.py, its own password) when WEB_PASSWORD is set; the worker
@@ -18,6 +22,8 @@ from __future__ import annotations
 
 import hmac
 import logging
+import re
+from pathlib import Path
 from typing import Callable
 
 from aiohttp import web
@@ -26,12 +32,33 @@ from .workers import SAFE_NAME, WorkerHub
 
 log = logging.getLogger(__name__)
 MAX_UPLOAD = 1024 ** 3  # one file up to 1 GB (a Unity build archive)
+AGENT_FILE = Path(__file__).resolve().parents[1] / "worker" / "agent.py"
+
+
+def agent_version(path: Path = AGENT_FILE) -> str:
+    try:
+        m = re.search(r'^VERSION = "(\d+)"', path.read_text(encoding="utf-8"), re.M)
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
 
 
 def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = None,
-             webapp=None) -> web.Application:
+             webapp=None, core_url: str = "") -> web.Application:
     if not token and webapp is None:
         raise ValueError("WORKER_TOKEN is empty")
+    version = agent_version()
+
+    @web.middleware
+    async def advertise(request: web.Request, handler):
+        """The core's current address and agent version on every worker answer (see the module docstring)."""
+        resp = await handler(request)
+        if request.path.startswith("/worker/") and resp.status != 401:
+            if core_url:
+                resp.headers["X-Bruce-Core"] = core_url
+            if version:
+                resp.headers["X-Bruce-Agent"] = version
+        return resp
 
     @web.middleware
     async def auth(request: web.Request, handler):
@@ -122,10 +149,16 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
         changed()
         return web.json_response({"token": token, "name": hit["name"]})
 
+    async def agent_file(_request: web.Request):
+        if not AGENT_FILE.exists():
+            raise web.HTTPNotFound()
+        return web.FileResponse(AGENT_FILE, headers={"Content-Type": "text/x-python"})
+
     async def health(_request: web.Request):
         return web.Response(text="ok")
 
-    app = web.Application(middlewares=[auth] + ([webapp.guard] if webapp else []), client_max_size=MAX_UPLOAD)
+    app = web.Application(middlewares=[advertise, auth] + ([webapp.guard] if webapp else []),
+                          client_max_size=MAX_UPLOAD)
     if webapp is not None:
         app.add_routes(webapp.routes())
         from .web import WEB_KEY
@@ -134,12 +167,14 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
                     web.post("/worker/progress", progress), web.put("/worker/file/{job_id}/{filename}", upload),
                     web.get("/worker/input/{job_id}/{filename}", download),
                     web.post("/worker/complete", complete), web.post("/worker/enroll", enroll_),
+                    web.get("/worker/agent", agent_file),
                     web.get("/health", health)])
     return app
 
 
-async def serve(hub: WorkerHub, token: str, port: int, on_change=None, webapp=None) -> web.AppRunner:
-    runner = web.AppRunner(make_app(hub, token, on_change, webapp), access_log=None)
+async def serve(hub: WorkerHub, token: str, port: int, on_change=None, webapp=None,
+                core_url: str = "") -> web.AppRunner:
+    runner = web.AppRunner(make_app(hub, token, on_change, webapp, core_url), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
     log.info("worker api listening on :%s", port)

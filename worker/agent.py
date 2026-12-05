@@ -40,7 +40,7 @@ from pathlib import Path
 WINDOWS = os.name == "nt"
 POLL_S = 5
 PROGRESS_S = 60
-VERSION = "4"
+VERSION = "5"
 
 
 def log(msg: str) -> None:
@@ -87,13 +87,22 @@ def find_tools() -> dict[str, str]:
 class Core:
     def __init__(self, url: str, token: str, name: str):
         self.url, self.token, self.name = url.rstrip("/"), token, name
+        self.hint_core = ""   # X-Bruce-Core: where the core says it lives now
+        self.hint_agent = ""  # X-Bruce-Agent: the agent version the core ships
 
     def _req(self, method: str, path: str, data: bytes | None, ctype: str, timeout: float = 60):
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"Authorization": f"Bearer {self.token}", "Content-Type": ctype})
         with urllib.request.urlopen(req, timeout=timeout) as r:
+            self.hint_core = (r.headers.get("X-Bruce-Core") or "").rstrip("/")
+            self.hint_agent = r.headers.get("X-Bruce-Agent") or ""
             body = r.read()
             return r.status, (json.loads(body) if body else None)
+
+    def fetch_agent(self) -> bytes:
+        req = urllib.request.Request(self.url + "/worker/agent", headers={"Authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read()
 
     def post(self, path: str, payload: dict, timeout: float = 60):
         payload = {"name": self.name, **payload}
@@ -990,6 +999,83 @@ def lower_priority() -> None:
             pass
 
 
+# --- following the core: a new address, a new version of this program -------------------------------------
+def set_env_value(path: str, key: str, value: str) -> None:
+    """Rewrite one KEY=value line of worker.env (added when missing); other lines stay as they are."""
+    p = Path(path)
+    lines = p.read_text(encoding="utf-8-sig").splitlines() if p.exists() else []
+    out, done = [], False
+    for line in lines:
+        if line.split("=", 1)[0].strip() == key and not line.lstrip().startswith("#"):
+            out.append(f"{key}={value}")
+            done = True
+        else:
+            out.append(line)
+    if not done:
+        out.append(f"{key}={value}")
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text("\n".join(out) + "\n", encoding="ascii")
+    os.replace(tmp, p)
+    os.environ[key] = value
+
+
+def reachable(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=15) as r:
+            return r.status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def follow_core(core: Core, env_path: str) -> bool:
+    """The core moved (X-Bruce-Core): switch to the new address once it answers there, and remember it."""
+    new = core.hint_core
+    if not new or new == core.url or not new.startswith(("http://", "https://")) or not reachable(new):
+        return False
+    log(f"core moved: {core.url} → {new}")
+    core.url = new
+    try:
+        set_env_value(env_path, "CORE_URL", new)
+    except OSError as e:
+        log(f"could not save the new CORE_URL: {e}")
+    return True
+
+
+def newer(theirs: str, mine: str = VERSION) -> bool:
+    return theirs.isdigit() and mine.isdigit() and int(theirs) > int(mine)
+
+
+_update_failed_at = 0.0
+
+
+def self_update(core: Core, me: Path | None = None) -> bool:
+    """The core ships a newer agent (X-Bruce-Agent): download it, check it compiles and says that version,
+    replace this file. True: replaced, the caller restarts. After a failure it waits an hour before trying again."""
+    global _update_failed_at
+    if not newer(core.hint_agent) or time.time() - _update_failed_at < 3600:
+        return False
+    me = me or Path(__file__).resolve()
+    try:
+        code = core.fetch_agent()
+        text = code.decode("utf-8")
+        compile(text, str(me), "exec")
+        if f'VERSION = "{core.hint_agent}"' not in text:
+            raise ValueError("the downloaded agent has another version")
+    except (urllib.error.URLError, OSError, ValueError, SyntaxError, UnicodeDecodeError) as e:
+        log(f"self-update to {core.hint_agent} failed: {e}")
+        _update_failed_at = time.time()
+        return False
+    tmp = me.with_name(me.name + ".new")
+    tmp.write_bytes(code)
+    os.replace(tmp, me)
+    log(f"updated to version {core.hint_agent}, restarting")
+    return True
+
+
+def restart() -> None:
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=str(Path(__file__).with_name("worker.env")))
@@ -1031,6 +1117,10 @@ def main() -> int:
                 caps = [] if paused else all_caps
                 info["paused"] = "на батарее" if paused else ""
             status, job = core.post("/worker/lease", {"capabilities": caps, "info": info})
+            if not job and not args.once:  # between jobs: follow the core to a new address or version
+                follow_core(core, args.env)
+                if self_update(core):
+                    restart()
             if status == 200 and job:
                 log(f"job {job['id']} ({job['capability']})")
                 run_job(core, job, work, tools)

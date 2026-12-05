@@ -573,3 +573,58 @@ async def test_image_without_any_windows_machine_is_drawn_right_away(make_servic
     t = s.tasks.get(tid)
     assert t["status"] == "completed", t["error"]
     assert "2048×720" in t["result"] and not s.workers.active()
+
+
+@pytest.mark.asyncio
+async def test_agent_follows_the_core_to_a_new_server_and_updates_itself(make_services, tmp_path):
+    """Moving the core (AWS → Oracle A1) needs no work on the workers: the old address says where the core
+    lives now, the agent moves there, saves the address and replaces itself with the core's newer version."""
+    import re as _re
+
+    from app.worker_api import serve
+    s, _ = make_services([spec("p", "p")])
+    old_port, new_port = _free_port(), _free_port()
+    new_url = f"http://127.0.0.1:{new_port}"
+    old = await serve(s.workers, "tok-123", old_port, core_url=new_url)
+    new = await serve(s.workers, "tok-123", new_port, core_url=new_url)
+    me = tmp_path / "agent.py"  # an older agent, as installed on the Windows machine before the move
+    me.write_text(_re.sub(r'^VERSION = "\d+"', 'VERSION = "4"', (ROOT / "worker/agent.py").read_text(), flags=_re.M))
+    env = tmp_path / "w.env"
+    env.write_text(f"# worker\nCORE_URL=http://127.0.0.1:{old_port}\nWORKER_TOKEN=tok-123\nWORKER_NAME=mover\n"
+                   f"WORK_DIR={tmp_path / 'work'}\n")
+    proc = await asyncio.create_subprocess_exec(sys.executable, str(me), "--env", str(env),
+                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(300):
+            if new_url in env.read_text() and 'VERSION = "4"' not in me.read_text():
+                break
+            await asyncio.sleep(0.1)
+        text = env.read_text()
+        assert f"CORE_URL={new_url}" in text and "WORKER_TOKEN=tok-123" in text and "# worker" in text
+        assert worker_agent.VERSION in me.read_text() and 'VERSION = "4"' not in me.read_text()
+        for _ in range(100):  # the restarted (new) agent keeps working against the new address
+            w = s.workers.list()
+            if w and w[0]["info"].get("version") == worker_agent.VERSION:
+                break
+            await asyncio.sleep(0.1)
+        assert s.workers.list()[0]["info"]["version"] == worker_agent.VERSION
+    finally:
+        proc.kill()
+        await proc.wait()
+        await old.cleanup()
+        await new.cleanup()
+
+
+def test_agent_refuses_a_broken_update(tmp_path):
+    class FakeCore:
+        hint_agent = "99"
+
+        def fetch_agent(self):
+            return b"def broken(:\n"
+    me = tmp_path / "agent.py"
+    me.write_text("old")
+    assert worker_agent.self_update(FakeCore(), me) is False and me.read_text() == "old"
+    assert worker_agent.self_update(FakeCore(), me) is False  # waits before trying again
+    worker_agent._update_failed_at = 0.0
+    worker_agent.set_env_value(str(tmp_path / "w.env"), "CORE_URL", "http://x:1")
+    assert (tmp_path / "w.env").read_text() == "CORE_URL=http://x:1\n"
