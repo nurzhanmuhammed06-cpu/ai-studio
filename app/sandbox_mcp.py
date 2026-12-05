@@ -8,7 +8,7 @@ keys stay out of reach.
     python sandbox_mcp.py <config.json>     # {"url": ..., "token": ..., "cwd": "<folder under projects>"}
 
 With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers KARA's own tools
-(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `bruce_chat` and `wait`.
+(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `deepnote_python`, `bruce_chat` and `wait`.
 
 The config file is written per run with mode 0600 and deleted afterwards (app/cli_agents.Terminal).
 """
@@ -68,6 +68,13 @@ BRUCE_TOOLS = [
         "code writes into ./out are returned and saved. Starting the GPU takes 3-8 minutes."),
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 1800"}},
+         "required": ["code"]}},
+    {"name": "deepnote_python", "description": (
+        "Run Python 3 code on a Deepnote CPU machine with 5 GB RAM (2 vCPU, pandas/numpy/matplotlib preinstalled, "
+        "pip install allowed): for data too big for this sandbox. Printed text and shown plots (PNG) come back. "
+        "No GPU. The first run after a pause starts the machine (about a minute)."),
+     "inputSchema": {"type": "object", "properties": {
+         "code": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 900"}},
          "required": ["code"]}},
     {"name": "bruce_chat", "description": (
         "Write a message to the LIVE running KARA, as the owner would in chat (commands like /status, /tasks, "

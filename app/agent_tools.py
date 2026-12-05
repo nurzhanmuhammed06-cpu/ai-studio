@@ -9,6 +9,7 @@ Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py
                  asks the owner «Да» and writes the key into .env (the value stays out of tasks, history, logs).
 - `windows`    — PowerShell on the Windows machine (the existing `remote` task: the VM is switched on if needed).
 - `gpu_python` — Python on the GPU (the Kaggle worker): CUDA, torch; files written to ./out come back.
+- `deepnote_python` — Python on Deepnote's 5 GB CPU machine (app/deepnote.py): pandas, big data, plots.
 - `bruce_chat` — write to the live KARA as the owner would (in the web chat «🤖 Проверки агентов») and get
                  his answer: to check a change on the running bot. Commands that change permissions, keys or
                  KARA's settings are refused.
@@ -94,7 +95,7 @@ class AgentTools:
                 self.s.tasks.note(tid, "agent_step", host.mask(self.s, str(args.get("text") or ""))[:500])
             return web.json_response({"ok": True})
         fn = {"server": self.server, "windows": self.windows, "gpu_python": self.gpu_python,
-              "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env}.get(name)
+              "deepnote_python": self.deepnote_python, "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env}.get(name)
         if fn is None:
             raise web.HTTPNotFound(text="no such tool")
         caller = self.s.tasks.get(int(args.get("task") or 0)) if str(args.get("task") or "").isdigit() else None
@@ -187,6 +188,23 @@ class AgentTools:
         tid = self._task("python на видеокарте", "agent_gpu", "Python на видеокарте (агент)", caller,
                          code=code, timeout=int(a.get("timeout") or 1800))
         return await self._await(tid, 600)
+
+    async def deepnote_python(self, a: dict[str, Any], caller) -> tuple[str, bool]:
+        from . import deepnote
+        code = str(a.get("code") or "")
+        if not code.strip():
+            return "пустой код", True
+        key = str(getattr(self.s.settings, "deepnote_api_key", "") or "")
+        if not key:
+            return "Deepnote не подключён: владелец задаёт ключ DEEPNOTE_API_KEY через /setenv", True
+        if getattr(self, "deepnote", None) is None:
+            self.deepnote = deepnote.Deepnote(key, self.s.db)
+        r = await self.deepnote.run(code, float(a.get("timeout") or 900))
+        tag = str(caller["id"]) if caller else str(int(time.time()))
+        files = deepnote.save_images(self.s.settings.data_dir, tag, r["images"])
+        text = (f"статус: {r['status']} ({r['seconds']} с)\n{r['text'][-12000:] or '(нет вывода)'}"
+                + (("\nКартинки: " + ", ".join(files)) if files else ""))
+        return text, bool(r["error"])
 
     async def bruce_chat(self, a: dict[str, Any], caller) -> tuple[str, bool]:
         from . import web as webapp
