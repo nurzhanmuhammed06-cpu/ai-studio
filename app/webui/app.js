@@ -137,7 +137,7 @@ function setLed(state, title) {
 }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", desktops: "Экраны машин", settings: "Настройки" };
+const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", mega: "Мега-проекты", desktops: "Экраны машин", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -150,7 +150,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, mega: loadMega, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -510,6 +510,47 @@ async function openCall(id) {
 
 // ---------- remote desktops («Экраны»): Guacamole through KARA's /desk/, Tailscale only ----------
 const POWER_RU = { running: "включена", starting: "включается", stopped: "остановлена", deallocated: "выключена", deallocating: "выключается", stopping: "выключается", unknown: "нет ответа Azure" };
+// ---------- mega-projects ----------
+const MEGA_ST = { pending: ["warn", "в очереди"], running: ["on", "в работе"], waiting: ["warn", "ждёт"], completed: ["on", "готов"], failed: ["bad", "ошибка"], cancelled: ["", "остановлен"] };
+async function loadMega() {
+  const d = await api("/api/mega");
+  $("#megaPace").textContent = `Сегодня этапов: ${d.today} из ${d.daily} (меняется в Настройках)`;
+  const active = d.projects.filter((p) => ["pending", "running", "waiting"].includes(p.status)).length;
+  const b = $("#badgeMega"); b.textContent = active; b.classList.toggle("hidden", !active);
+  $("#megaList").innerHTML = d.projects.map((p) => {
+    const st = p.approval ? ["warn", "ждёт вашего «Да»"] : MEGA_ST[p.status] || ["", p.status];
+    const ph = p.phases.map((x, i) => `<li class="mph ${x.state}"><b>${x.state === "done" ? "✓" : x.state === "now" ? "▶" : "·"} ${i + 1}. ${esc(x.title)}</b> <span class="muted small">${esc(x.goal)}</span></li>`).join("");
+    const ms = p.milestones.length ? `<div class="small"><b>Этапы фазы ${p.phase + 1}:</b> ${p.milestones.map((m) => `<span class="mms ${m.state}">${m.state === "done" ? "✓" : m.state === "now" ? "▶" : "·"} ${esc(m.title)}</span>`).join(" ")}</div>` : "";
+    const rep = p.reports.length ? `<details class="small"><summary>Отчёты этапов (${p.accepted} принято из ${p.built})</summary>${p.reports.map((r) => `<div>${r.passed ? "✅" : "⚠️"} ${r.phase}.${r.milestone} ${esc(r.title)} — ${r.score}/10, раундов ${r.rounds}<br><span class="muted">${esc(r.verdict || "")}</span></div>`).join("")}</details>` : "";
+    const ask = p.approval ? `<div class="card warnbox small"><div class="pre">${esc(p.approval.question || "")}</div><div class="row"><button class="btn small primary" data-mega-yes="${esc(p.approval.key)}">Да, начинаем</button><button class="btn small" data-mega-no="${esc(p.approval.key)}">Нет</button></div></div>` : "";
+    const live = ["pending", "running", "waiting"].includes(p.status);
+    return `<div class="card mega" data-mega="${p.id}">
+      <div class="h"><b>🏛 #${p.id} ${esc(p.title || p.request.slice(0, 80))}</b><span class="dot ${st[0]}"></span><span class="muted small">${esc(st[1])}</span></div>
+      <div class="bar"><i style="width:${p.progress}%"></i></div><div class="muted small">${p.progress}%${p.working_on ? " · сейчас: " + esc(p.working_on) : ""}${p.round ? ` · доработка ${p.round}` : ""}</div>
+      ${p.vision ? `<div class="small">${esc(p.vision)}</div>` : `<div class="small muted">${esc(p.request)}</div>`}
+      ${p.stack ? `<div class="muted small">Стек: ${esc(p.stack)}</div>` : ""}
+      ${ask}${ph ? `<ol class="mphases">${ph}</ol>` : ""}${ms}${rep}
+      ${p.error && p.status === "failed" ? `<div class="small warn-t">${esc(p.error)}</div>` : ""}
+      <div class="row">${p.zip ? `<a class="btn small" href="/api/file?dl=1&path=${encodeURIComponent(p.zip)}">⬇ Архив</a>` : ""}<button class="btn small" data-mega-open>Ход работы</button>${live ? '<button class="btn small" data-mega-stop>⏹ Остановить</button>' : ""}</div>
+    </div>`;
+  }).join("") || '<div class="muted">Мега-проектов пока нет. Опишите большой замысел выше — KARA пришлёт архитектуру на «Да».</div>';
+}
+$("#megaForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try { const r = await api("/api/mega", { method: "POST", body: { text: $("#megaText").value } }); $("#megaText").value = ""; toast(r.message.split("\n")[0]); loadMega(); }
+  catch (err) { toast(err.message); }
+});
+$("#megaList").addEventListener("click", async (e) => {
+  const card = e.target.closest("[data-mega]"); if (!card) return;
+  const id = card.dataset.mega, yes = e.target.closest("[data-mega-yes]"), no = e.target.closest("[data-mega-no]");
+  try {
+    if (yes || no) { await api(`/api/tasks/${id}/approve`, { method: "POST", body: { key: (yes || no).dataset[yes ? "megaYes" : "megaNo"], yes: !!yes } }); toast(yes ? "Начинаю" : "Отменено"); }
+    else if (e.target.closest("[data-mega-stop]")) { if (!confirm(`Остановить мега-проект #${id}? Сделанное останется в папке проекта.`)) return; await api(`/api/tasks/${id}/cancel`, { method: "POST" }); toast("Остановлен"); }
+    else if (e.target.closest("[data-mega-open]")) { openTask(+id); return; }
+    loadMega();
+  } catch (err) { toast(err.message); }
+});
+
 async function loadDesktops() {
   const d = await api("/api/desktops");
   $("#deskNote").innerHTML = !d.gateway ? '<div class="card warnbox">Шлюз рабочих столов ещё не включён на сервере.</div>'

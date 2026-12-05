@@ -359,3 +359,37 @@ class MegaProject:
         return (f"🏛 {arch['title']} готов: фаз {len(arch['phases'])}, этапов принято {passed} из {len(reports)}.\n"
                 f"{arch['vision']}\n\n" + "\n".join(lines[-40:])
                 + f"\n\nЗапуск: {arch.get('run') or 'см. README.md'}. Доработать: «улучши #{tid} …».")
+
+
+def view(task: dict[str, Any], child: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the web app's «Проекты» tab shows about one mega-project (no code, no prompts)."""
+    cp = task.get("checkpoint") or {}
+    arch = cp.get("arch") or {}
+    phases = arch.get("phases") or []
+    pi, mi = int(cp.get("phase", 0)), int(cp.get("milestone", 0))
+    plans = cp.get("plans") or {}
+    reports = cp.get("reports") or []
+    current = plans.get(str(pi)) or []
+    done_phases = min(pi, len(phases))
+    frac = (done_phases + (mi / len(current) if current and pi < len(phases) else 0)) / len(phases) if phases else 0
+    approval = cp.get("approval") or {}
+    return {
+        "id": task["id"], "status": task["status"], "request": (task.get("request") or "")[:600],
+        "title": arch.get("title") or (task.get("goal") or "")[:120], "vision": arch.get("vision") or "",
+        "stack": arch.get("stack") or "", "run": arch.get("run") or "",
+        "phases": [{"title": p["title"], "goal": p.get("goal", ""),
+                    "state": "done" if i < pi else "now" if i == pi and task["status"] != "completed" else
+                    "done" if task["status"] == "completed" else "later"} for i, p in enumerate(phases)],
+        "phase": pi, "milestones": [{"title": m["title"], "goal": m.get("goal", ""),
+                                     "state": "done" if i < mi else "now" if i == mi else "later"}
+                                    for i, m in enumerate(current)],
+        "round": int(cp.get("round", 0)), "progress": round(100 * (1.0 if task["status"] == "completed" else frac)),
+        "reports": [{k: r.get(k) for k in ("phase", "milestone", "title", "passed", "score", "verdict", "rounds", "at")}
+                    for r in reports[-12:]][::-1],
+        "accepted": sum(1 for r in reports if r.get("passed")), "built": len(reports),
+        "approval": {"key": approval.get("key"), "question": approval.get("question")} if approval.get("key") else None,
+        "working_on": (child or {}).get("goal") if child and child.get("status") not in ("completed", "failed",
+                                                                                         "cancelled") else None,
+        "error": (task.get("error") or "")[:500], "zip": cp.get("zip") or "",
+        "created_at": task.get("created_at"), "updated_at": task.get("updated_at"),
+    }

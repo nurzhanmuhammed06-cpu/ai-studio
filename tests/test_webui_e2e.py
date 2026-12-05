@@ -526,3 +526,28 @@ async def test_desktops_over_the_domain_open_with_a_telegram_code(app, monkeypat
     await page.click("#deskUnlock button.primary")
     await page.wait_for_selector('[data-desk="a1"] [data-desk-open]:not([disabled])')
     assert "12 часов" in await page.inner_text("#deskNote")
+
+
+async def test_mega_tab_shows_projects_and_starts_one(app):
+    """«Проекты»: a new mega-project from the form; a waiting one shows its architecture with «Да»; phases,
+    milestones and progress of a running one."""
+    page, s, _ = app
+    tid = s.tasks.create("своя студия", kind="mega", goal="своя студия")
+    s.tasks.checkpoint(tid, {"arch": {"title": "Мини-студия", "vision": "Своя AI-студия.", "stack": "Python",
+                                      "phases": [{"title": "Ядро", "goal": "чат"}, {"title": "Агенты", "goal": "код"}]},
+                             "phase": 1, "milestone": 1, "plans": {"1": [{"title": "Агент", "criteria": ["x"]},
+                                                                       {"title": "Интеграция", "criteria": ["y"]}]},
+                             "reports": [{"phase": 1, "milestone": 1, "title": "Чат", "passed": True, "score": 9,
+                                          "verdict": "ок", "rounds": 1}]})
+    await go(page, "mega")
+    await page.wait_for_selector(f'[data-mega="{tid}"]')
+    text = await page.inner_text(f'[data-mega="{tid}"]')
+    assert "Мини-студия" in text and "Ядро" in text and "Интеграция" in text and "75%" in text
+    await page.fill("#megaText", "огромная платформа для обучения программированию с агентами")
+    await page.click("#megaForm button.primary")
+    await page.wait_for_function("document.querySelectorAll('#megaList .mega').length === 2")
+    new = [t for t in s.tasks.list(limit=10) if t["kind"] == "mega" and t["id"] != tid]
+    assert new and "платформа" in new[0]["request"]
+    await page.set_viewport_size({"width": 390, "height": 900})
+    await page.wait_for_timeout(300)
+    assert await page.evaluate("document.documentElement.scrollWidth") <= 392

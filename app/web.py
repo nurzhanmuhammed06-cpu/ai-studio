@@ -715,6 +715,32 @@ class WebApp:
             await approvals.clear_everywhere(self.s, t["id"], key)  # gone from Telegram and the web app
         return web.json_response({"ok": q is not None})
 
+    # ---- mega-projects («Проекты», app/mega.py) ----
+    async def mega_list(self, _request: web.Request):
+        from . import mega
+        rows = self.db.all("SELECT id FROM tasks WHERE kind='mega' ORDER BY id DESC LIMIT 30")
+        out = []
+        for r in rows:
+            t = self.s.tasks.get(r["id"])
+            child_id = (t.get("checkpoint") or {}).get("child")
+            out.append(mega.view(t, self.s.tasks.get(child_id) if child_id else None))
+        import datetime as _dt
+        used = int(self.db.get_setting(f"mega_rounds:{_dt.date.today().isoformat()}") or 0)
+        return web.json_response({"projects": out, "today": used, "daily": int(self.db.get_setting("mega_daily") or 8)})
+
+    async def mega_add(self, request: web.Request):
+        data = await _json(request)
+        text = str(data.get("text") or "").strip()
+        if len(text) < 10:
+            return web.json_response({"error": "Опишите проект подробнее (что это, для кого, главные части)."},
+                                     status=400)
+        if not self.s.security.accepts_new_work():
+            return web.json_response({"error": f"Система на паузе ({self.s.security.mode.value})."}, status=409)
+        owners = list(self.s.settings.owner_telegram_ids or [])
+        # reports go to the owner's Telegram (a project lives for days, longer than any open web chat)
+        msg = start_work(self.s, owners[0] if owners else None, "mega", text[:6000], actor="web")
+        return web.json_response({"ok": True, "message": msg})
+
     async def task_answer(self, request: web.Request):
         t = self._task(request)
         data = await _json(request)
@@ -1233,6 +1259,7 @@ class WebApp:
             web.post("/api/desktops/unlock", self.desktop_unlock),
             web.route("*", "/desk{tail:(/.*)?}", self.desk),
             web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
+            web.get("/api/mega", self.mega_list), web.post("/api/mega", self.mega_add),
             web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),
             web.post("/api/plan/items/reorder", self.plan_reorder), web.patch("/api/plan/items/{n}", self.plan_edit),
             web.post("/api/plan/items/{n}/now", self.plan_now), web.post("/api/schedules", self.sched_add),

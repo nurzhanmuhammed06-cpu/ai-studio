@@ -38,6 +38,7 @@
       <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
       <a data-view="models">🧠<span>Модели</span></a>
       <a data-view="limits">📊<span>Лимиты</span></a>
+      <a data-view="mega">🏛<span>Проекты</span><b class="badge hidden" id="badgeMega"></b></a>
       <a data-view="desktops">🖱<span>Экраны</span></a>
       <a data-view="settings">⚙️<span>Настройки</span></a>
     </nav>
@@ -177,6 +178,15 @@
       <div class="grid models" id="limitBudget"></div>
       <h2>Бесплатные модели по API <span class="muted small">запросов в минуту и за сутки</span></h2>
       <div class="card table-wrap"><table class="table" id="limitModels"></table></div>
+    </section>
+
+    <section class="view hidden" id="view-mega">
+      <div class="muted small">Огромные проекты, которые KARA ведёт днями: архитектура и фазы на ваше «Да», дальше этап за этапом с тестами и проверкой. Отчёты приходят и в Telegram.</div>
+      <form class="card addform" id="megaForm">
+        <textarea id="megaText" rows="3" placeholder="Что построить? Например: своя AI-студия — чат с моделями, агенты-программисты, генерация видео и веб-интерфейс" required></textarea>
+        <div class="row"><span class="muted small" id="megaPace"></span><button class="btn primary">🏛 Начать мега-проект</button></div>
+      </form>
+      <div class="list" id="megaList"></div>
     </section>
 
     <section class="view hidden" id="view-desktops">
