@@ -65,7 +65,7 @@ def command(s, rest: str) -> str:
         return ("Не знаю адрес сервера в сети Tailscale: на сервере выполните tailscale ip -4 и пришлите "
                 "/setenv WORKER_API_BIND <этот адрес>")
     code = issue(s.db, name)
-    branch = os.environ.get("BRUCE_BRANCH", "claude/fervent-cerf-3az1e7")
+    branch = os.environ.get("BRUCE_BRANCH", "claude/quirky-thompson-kfy9b6")
     return (f"🖥 Новая машина «{name}». На ней откройте PowerShell от администратора и вставьте ОДНУ строку "
             f"(код действует 1 час и только один раз; токен в чат не попадает):\n\n"
             f"irm {REPO_RAW}/{branch}/worker/install.ps1 -OutFile $env:TEMP\\bruce.ps1; "

@@ -82,6 +82,11 @@ class Settings(BaseSettings):
     tailscale_authkey: str = ""   # reusable + ephemeral key from the Tailscale admin console
     gpu_core_url: str = ""        # default: http://<WORKER_API_BIND>:<port>
     gpu_idle_exit_s: int = 900
+    # Second free GPU: a Lightning AI Studio (monthly free credits), started only when Kaggle cannot
+    lightning_api_key: str = ""
+    lightning_user_id: str = ""
+    lightning_teamspace: str = ""   # optional: "owner/teamspace"; default is the account's own
+    lightning_machine: str = "T4"   # a Machine name of lightning_sdk: T4, L4, A10G …
 
     # Coding agent sandbox (docker-compose service "sandbox"); empty URL = commands disabled
     sandbox_url: str = ""
@@ -106,7 +111,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "lightning_api_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

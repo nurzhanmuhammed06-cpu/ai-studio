@@ -107,9 +107,10 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     vm = AzureVM.from_settings(settings)
     hub = WorkerHub(db, settings.data_dir / "workers")
     remote = RemoteRunner(manager, tasks, hub, vm, settings.data_dir / "projects")
-    from .gpu import GpuRunner, KaggleGPU
+    from .gpu import GpuRunner, KaggleGPU, LightningGPU
     kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
-    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects")
+    lightning = LightningGPU(settings, db, settings.data_dir / "lightning")
+    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects", extra=[lightning])
     from .editor import VideoEditor
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl

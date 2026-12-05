@@ -969,17 +969,25 @@ def build_router(s: Services) -> Router:
     @r.message(Command("gpu"))
     async def gpu_cmd(m: Message):
         k = s.gpu.k if s.gpu else None
+        launchers = s.gpu.launchers if s.gpu else []
         online = s.workers.online("gpu") if s.workers else False
+        ready = [x for x in launchers if x.configured()]
         if online:
-            state = "🟢 видеокарта Kaggle работает (выключится сама после 15 мин без заданий)"
-        elif k and k.configured():
+            state = ("🟢 видеокарта работает (" + str(s.db.get_setting("gpu_launched_on") or "kaggle")
+                     + "), выключится сама после 15 мин без заданий")
+        elif ready:
             state = "⚪ видеокарта выключена, включу сама под задачу"
         else:
             miss = ", ".join(k.missing()) if k else ""
             state = "🔴 не настроено" + (f" (нет: {miss})" if miss else "") + "\nКак настроить: docs/10-gpu.md"
-        status = ""
-        if k and k.configured() and not online and s.db.get_setting("gpu_launched_at", 0):
-            status = f"\nKaggle: {await k.status()}"
+        places = "\n".join(f"{'✅' if x.configured() else '—'} {getattr(x, 'title', 'Kaggle')}"
+                           + ("" if x.configured() else f" (нет: {', '.join(x.missing())})") for x in launchers)
+        status = f"\n\nГде беру видеокарту (по порядку):\n{places}" if places else ""
+        if ready and not online and s.db.get_setting("gpu_launched_at", 0):
+            where = s.db.get_setting("gpu_launched_on") or "kaggle"
+            x = next((x for x in launchers if getattr(x, "name", "kaggle") == where), None)
+            if x:
+                status += f"\nСейчас запускается {getattr(x, 'title', 'Kaggle')}: {await x.status()}"
         await m.answer(f"🎛 GPU: {state}{status}\n\n/gen картинка · /music музыка · фото с подписью «увеличь» · "
                        "видео или аудио с подписью «субтитры»", parse_mode=None)
 
