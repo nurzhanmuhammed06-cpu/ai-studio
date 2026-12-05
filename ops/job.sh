@@ -1,5 +1,5 @@
 # hosts: a1
-# 2026-12-05T07:39:35Z
+# 2026-12-05T07:42:26Z
 cd ~/ai-studio
 sudo docker compose exec -T studio python - </dev/null <<'PY' 2>&1 | sed -E 's/data=[A-Za-z0-9%+\/=]+/data=***/g' | tail -60
 import asyncio, base64, io, httpx
@@ -46,7 +46,7 @@ async def main():
         pg = await b.new_page(viewport={"width": 1280, "height": 760})
         pg.on("console", lambda m: print("console:", m.type, m.text[:160]) if m.type == "error" and "unload" not in m.text else None)
         await pg.request.post("http://127.0.0.1:8787/api/login", data={"password": st.web_password})
-        await shot(pg, "aws", 12000); await pg.goto("about:blank")
+        await shot(pg, "aws", 10000); print("storage:", await pg.evaluate("Object.keys(localStorage)")); await pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith(\"GUAC\")).forEach(k => localStorage.removeItem(k))"); await pg.goto("about:blank")
         if vm:
             if before != "running":
                 await vm.start(); print("vm start requested")
