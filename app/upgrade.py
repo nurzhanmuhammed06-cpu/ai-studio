@@ -127,6 +127,8 @@ BUG_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА — ИСПРАВИТЬ О�
             "Найди настоящую причину (не прячь ошибку за try/except и не ослабляй проверки), исправь её и добавь "
             "регрессионный тест, который падал бы до исправления. Если причина вне кода (сеть, лимит, настройка "
             "сервера) — верни title пустым и объясни в why, что должен сделать владелец. В idea укажи {n}.")
+NO_REGRESSION_TEST = ("НЕТ РЕГРЕССИОННОГО ТЕСТА: исправление ошибки должно добавить или изменить тест в tests/, "
+                      "который падал бы до исправления и проходит после.")
 PLAN_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт {n}): {text}\n"
              "Составь предложение именно для этого пункта (в idea укажи {n}). Если оно слишком большое для одной "
              "правки — верни title пустым и в \"parts\" — 2–6 шагов по порядку, каждый выполним и проверяем тестом "
@@ -707,6 +709,13 @@ class UpgradeControl:
         icon = STATUS_RU.get(status, status)
         return f"🧬 Upgrade control: {icon}{(' — ' + title) if title else ''}\n{detail}"
 
+    def _touches_tests(self, tid: int) -> bool:
+        try:
+            _, changed = make_patch(self._base(tid), self._work(tid))
+        except ValueError:
+            return False
+        return any(c.startswith("tests/") for c in changed)
+
     async def handle(self, task: dict[str, Any]) -> str:
         task = self.tasks.get(task["id"]) or task
         tid = task["id"]
@@ -848,6 +857,10 @@ class UpgradeControl:
             res = await self._exam(tid)
             base = cp.get("baseline") or {"passed": 0, "failed": 0, "errors": 0}
             ok, by_test = await self._judge(tid, base, res)
+            planned = item(self.db, cp["item"]) if cp.get("item") else None
+            if ok and planned and planned.get("bug") and not self._touches_tests(tid):
+                ok = False  # plan 4.4: a fixed bug stays fixed only with a test that would catch it again
+                by_test = (NO_REGRESSION_TEST + "\n" + by_test)
             self.tasks.note(tid, "exam", "после правки:\n" + by_test[:2500])
             if not ok:
                 rounds = int(cp.get("fix_rounds") or 0)

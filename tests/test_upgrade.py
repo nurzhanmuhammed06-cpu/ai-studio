@@ -590,3 +590,30 @@ async def test_a_very_big_change_needs_the_owners_yes(make_services, tmp_path, m
     finally:
         await s.executor.stop()
     assert "владелец не разрешил" in s.tasks.get(tid)["result"]
+
+
+@pytest.mark.asyncio
+async def test_a_bug_fix_without_a_regression_test_goes_back_to_the_agent(make_services, tmp_path):
+    """Plan 4.4: bug control's fix must come with a test that catches the bug; without one the agent gets
+    another round, and the fix is not shipped until it has it."""
+    from app import bugs
+    rounds = {"n": 0}
+
+    async def fake_code(s, root):
+        rounds["n"] += 1
+        (root / "app" / "calc.py").write_text("def add(a, b):\n    return a + b  # fixed\n")
+        if rounds["n"] >= 2:
+            (root / "tests" / "test_add_regress.py").write_text(
+                "from app.calc import add\n\ndef test_add_negative():\n    assert add(-1, 1) == 0\n")
+        return "сделал"
+    s, sandbox = _cycle(make_services, tmp_path, fake_code)
+    bid = bugs.record(s.db, "TypeError in add", where="calc")
+    n = bugs.queue_fix(s.db, bugs.get(s.db, bid))
+    tid = up.start_cycle(s, item_n=n)
+    s.executor.start()
+    try:
+        assert await wait(lambda: rounds["n"] >= 2, n=600), s.tasks.get(tid)
+        fix_req = s.db.all("SELECT request FROM tasks WHERE kind='code' ORDER BY id")[1]["request"]
+        assert "НЕТ РЕГРЕССИОННОГО ТЕСТА" in fix_req
+    finally:
+        await s.executor.stop()
