@@ -1,4 +1,4 @@
-# Аудит Autonomous AI Studio (Wayne)
+# Аудит Autonomous AI Studio (KARA)
 
 Дата: 2026-12-02. Проверялась ветка `phase-2-ai-core` (коммит `fd3c464`): это фазы 1–2, PR #1 и #2. Сверка шла с «Consolidated Architecture Audit Addendum» и MASTER_PROMPT v5.0.
 Метод: чтение всего кода `app/`, конфигов `data/`, Docker и CI, запуск тестов (32 из 32 прошли). Каждый вывод ниже опирается на файл или функцию.

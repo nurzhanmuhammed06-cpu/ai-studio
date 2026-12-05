@@ -1,5 +1,5 @@
 """Bug control and the shared chat context: errors are caught, grouped and fixed on their own; the chat knows the
-tasks a message is about, the other chats and what Bruce has learned."""
+tasks a message is about, the other chats and what KARA has learned."""
 import asyncio
 import time
 import types
@@ -172,8 +172,8 @@ async def test_chat_knows_tasks_other_chats_and_learns(make_services):
         system = seen[-1][0]["content"]
         assert f"Задача #{tid}" in system and "КОНЕЦ" in system and "режиссёр составил план" in system
         assert "вертикальными" in system and "веб-чат 7" in system
-        assert "bug control" in system  # Bruce knows his departments
-        for k in range(6):  # after six messages Bruce writes down what is worth remembering
+        assert "bug control" in system  # KARA knows his departments
+        for k in range(6):  # after six messages KARA writes down what is worth remembering
             q = s.tasks.create(f"вопрос {k}", kind="chat", chat_id=OWNER)
             for _ in range(200):
                 if s.tasks.get(q)["status"] == "completed":

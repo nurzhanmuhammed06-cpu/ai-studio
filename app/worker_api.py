@@ -9,9 +9,9 @@ POST /worker/progress   {name, job_id, text}               → {ok}  (ok=false: 
 PUT  /worker/file/{job_id}/{filename}?name=…   raw bytes   → {ok}
 GET  /worker/input/{job_id}/{filename}?name=…               → the job's input file (only for its worker)
 POST /worker/complete   {name, job_id, ok, result, error}  → {ok}
-GET  /worker/agent                                          → worker/agent.py of this Bruce (self-update)
+GET  /worker/agent                                          → worker/agent.py of this KARA (self-update)
 Every /worker/… answer carries X-Bruce-Core (the address workers should use now) and X-Bruce-Agent (the agent
-version this Bruce ships): an agent from version 5 moves to a new address and updates itself on its own, so
+version this KARA ships): an agent from version 5 moves to a new address and updates itself on its own, so
 moving the core to another server needs no work on the workers.
 GET  /health                                               → ok (no token)
 

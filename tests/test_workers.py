@@ -217,7 +217,7 @@ async def test_unity_game_vm_autostart_fix_round_and_autostop(make_services, tmp
     assert t["status"] == "completed", t["error"]
     assert "Шар" in t["result"] and "BallRun/BallRun.exe" in t["result"] and "сборок: 2" in t["result"]
     assert Path(t["checkpoint"]["zip"]).exists() and Path(t["checkpoint"]["screenshot"]).exists()
-    # nothing more to do → after the idle time Wayne switches the VM off, once
+    # nothing more to do → after the idle time KARA switches the VM off, once
     assert await idle_vm_check(s, now=time.time() + 60) is None
     msg = await idle_vm_check(s, now=time.time() + IDLE_STOP_S + 5)
     assert msg and "выключил" in msg and vm.calls == ["start", "stop"]

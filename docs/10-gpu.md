@@ -1,8 +1,8 @@
 # Бесплатная видеокарта Kaggle: картинки, музыка, увеличение фото, субтитры
 
-Kaggle даёт бесплатно 30 часов в неделю видеокарты NVIDIA T4. Wayne **сам запускает** приватный блокнот
+Kaggle даёт бесплатно 30 часов в неделю видеокарты NVIDIA T4. KARA **сам запускает** приватный блокнот
 Kaggle, когда приходит задача для видеокарты, и блокнот **сам выключается** через 15 минут без заданий.
-Блокнот подключается к Wayne через Tailscale (как Windows-машина), наружу ничего не открывается.
+Блокнот подключается к KARA через Tailscale (как Windows-машина), наружу ничего не открывается.
 
 Что умеет:
 - `/gen описание` — картинки нейросетью Stable Diffusion XL (2 варианта, до 4);
@@ -20,7 +20,7 @@ Kaggle, когда приходит задача для видеокарты, и
    `kaggle.json`, в нём `username` и `key`.
 2. **Tailscale**: login.tailscale.com → Settings → Keys → **Generate auth key**, включите **Reusable** и
    **Ephemeral** (блокнот будет исчезать из сети сам). Срок — 90 дней, потом создать новый.
-3. На сервере Wayne (AWS) допишите в `.env`:
+3. На сервере KARA (AWS) допишите в `.env`:
    ```bash
    cd ~/ai-studio && sudo tee -a .env >/dev/null <<'X'
    KAGGLE_USERNAME=ваш_логин
@@ -28,9 +28,9 @@ Kaggle, когда приходит задача для видеокарты, и
    TAILSCALE_AUTHKEY=tskey-auth-...
    X
    ```
-   и обновите Wayne: `/update` в Telegram (или `sudo docker compose up -d --build studio`).
+   и обновите KARA: `/update` в Telegram (или `sudo docker compose up -d --build studio`).
 
-Адрес Wayne для блокнота берётся из `WORKER_API_BIND` (Tailscale-адрес сервера, уже настроен для
+Адрес KARA для блокнота берётся из `WORKER_API_BIND` (Tailscale-адрес сервера, уже настроен для
 Windows-машины).
 
 ## Безопасность
@@ -40,4 +40,4 @@ Windows-машины).
 ## DaVinci Resolve
 На Kaggle и Colab его не запустить: Resolve — программа с окнами, которой нужен рабочий стол и драйвер
 видеокарты с OpenGL; бесплатная версия для Linux не открывает и не сохраняет H.264/H.265, а управление
-скриптами извне есть только в платной Studio. Монтаж Wayne делает через ffmpeg (`/video`).
+скриптами извне есть только в платной Studio. Монтаж KARA делает через ffmpeg (`/video`).

@@ -1,4 +1,4 @@
-"""The morning report (plan 6.1): once a day, at REPORT_HOUR in the owner's time zone, Bruce tells what happened
+"""The morning report (plan 6.1): once a day, at REPORT_HOUR in the owner's time zone, KARA tells what happened
 in the last day without being asked: what got done, what failed, what he changed in himself, the bugs, the models
 that let him down, the workers, and what waits for the owner's «Да». /report gives it at any moment.
 It only reads the database; nothing is sent anywhere but to the owner.
@@ -104,5 +104,5 @@ def build(s, now: float | None = None) -> str:
     if bad:
         lines.append("\n🩺 Самопроверка: не в порядке — " + ", ".join(bad) + " (/selftest).")
     if not done and not failed and not ups:
-        lines.append("\nЗа сутки задач не было — Bruce отдыхал и следил за собой.")
+        lines.append("\nЗа сутки задач не было — KARA отдыхала и следила за собой.")
     return "\n".join(lines)

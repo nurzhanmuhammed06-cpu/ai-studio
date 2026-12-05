@@ -1,4 +1,4 @@
-"""Bug control: every error Bruce runs into is caught, grouped and fixed by upgrade control on its own.
+"""Bug control: every error KARA runs into is caught, grouped and fixed by upgrade control on its own.
 
 Sources of errors:
 - a task that failed or was retried after an exception (the executor reports it with its traceback);
@@ -8,7 +8,7 @@ Sources of errors:
 
 Errors are grouped by a signature (exception type + the deepest frame in app/, or the message without numbers,
 ids and paths), so one bug seen 40 times is one entry with count 40. Each bug is classified:
-- code     — a Python exception in Bruce's own code or a failing test: fixed automatically;
+- code     — a Python exception in KARA's own code or a failing test: fixed automatically;
 - task     — a task failed with its own message: fixed when it repeats (REPEAT_TO_FIX times);
 - external — limits, network, a service or machine that is off, the owner's cancel: not a code bug, only counted.
 
@@ -487,7 +487,7 @@ def command(s, rest: str, *, chat: int | None = None, tell=None) -> str:
 
 # --- errors from the log --------------------------------------------------------------------------------------
 class BugLogHandler(logging.Handler):
-    """Exceptions logged by Bruce's own modules (log.exception …) become bugs too."""
+    """Exceptions logged by KARA's own modules (log.exception …) become bugs too."""
 
     def __init__(self, db):
         super().__init__(level=logging.ERROR)

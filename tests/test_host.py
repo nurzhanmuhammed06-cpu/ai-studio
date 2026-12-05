@@ -1,4 +1,4 @@
-"""Bruce's hands on the server: the owner's keys into .env after «Да», the coding agents' tools (server, Windows,
+"""KARA's hands on the server: the owner's keys into .env after «Да», the coding agents' tools (server, Windows,
 GPU, live chat), and questions shown in Telegram and the web app that disappear from both once answered."""
 import asyncio
 import datetime as dt
@@ -236,7 +236,7 @@ async def test_mcp_server_offers_bruce_tools_over_localhost(make_services):
         wrong = {**cfg, "bruce": {"url": tools.url, "token": "nope"}}
         res = (await asyncio.to_thread(sandbox_mcp.handle, wrong, msg))["result"]
         assert res["isError"]
-        plain = {"url": "x", "token": "x", "cwd": "p"}  # without Bruce's part only the terminal
+        plain = {"url": "x", "token": "x", "cwd": "p"}  # without KARA's part only the terminal
         assert [t["name"] for t in sandbox_mcp.tools(plain)] == ["run"]
     finally:
         await tools.stop()

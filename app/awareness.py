@@ -1,4 +1,4 @@
-"""Situational awareness for plain chat: what Wayne is doing right now.
+"""Situational awareness for plain chat: what KARA is doing right now.
 
 Without this the chat model only saw memory notes and the last few messages, so "что с игрой?",
 "что сейчас происходит?" or "добавь туда звук" after a finished project were answered by guessing.
@@ -63,7 +63,7 @@ def system_state(s, *, exclude_task: int | None = None, now: float | None = None
                  f"моделей настроено: {len(s.router.models)}")
     brain = getattr(s.manager, "brain", None)
     if brain is not None:
-        lines.append(f"Мозг Wayne (кто сейчас отвечает и планирует): {brain.status()}")
+        lines.append(f"Мозг KARA (кто сейчас отвечает и планирует): {brain.status()}")
     heavy = getattr(s.manager, "heavy_brain", None)
     if heavy is not None:
         lines.append(f"Тяжёлые задачи (дизайн игр, код Unity, планы): {heavy.status()}")
@@ -126,7 +126,7 @@ def system_state(s, *, exclude_task: int | None = None, now: float | None = None
 
 
 STATE_RULES = (
-    "Ниже — «Состояние системы»: это факты из базы Wayne на текущий момент. Если пользователь спрашивает, "
+    "Ниже — «Состояние системы»: это факты из базы KARA на текущий момент. Если пользователь спрашивает, "
     "что происходит, как дела с задачей, готово ли что-то, включена ли машина, — отвечай строго по этим "
     "данным и называй номера задач. Если там нет нужного, честно скажи, что не знаешь, и предложи команду "
     "(/task ID, /tasks, /vm). Если пользователь говорит «туда», «это», «его» — сначала ищи, о чём речь, в "

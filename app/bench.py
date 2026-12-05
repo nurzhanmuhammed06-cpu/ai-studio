@@ -1,8 +1,8 @@
-"""Bruce Bench (plan 4.1), first version: a fixed set of short tasks with automatic checks, asked of every free
+"""KARA Bench (plan 4.1), first version: a fixed set of short tasks with automatic checks, asked of every free
 model directly (not through the fallback chain). The share each model passes goes into the rating by facts
 (router.effective_quality, plan 4.2): a model that answers right climbs the queue, one that does not goes down.
 
-It runs once a week when Bruce is idle, and on /bench. It only spends free-model calls within their limits
+It runs once a week when KARA is idle, and on /bench. It only spends free-model calls within their limits
 (paid models are skipped) and sends nothing anywhere; model code is never executed.
 """
 from __future__ import annotations
@@ -135,9 +135,9 @@ def bonus(db, model_id: str) -> int:
 
 def report(res: dict[str, dict[str, Any]]) -> str:
     if not res:
-        return "📏 Bruce Bench: ни одна бесплатная модель сейчас не доступна — попробую позже."
+        return "📏 KARA Bench: ни одна бесплатная модель сейчас не доступна — попробую позже."
     rows = sorted(res.items(), key=lambda kv: -kv[1]["share"])
-    return "📏 Bruce Bench — сколько задач решила каждая модель:\n" + "\n".join(
+    return "📏 KARA Bench — сколько задач решила каждая модель:\n" + "\n".join(
         f"{'🥇' if i == 0 else '•'} {mid}: {r['passed']}/{r['total']} ({r['share']:.0%})"
         for i, (mid, r) in enumerate(rows)) + "\n\nЭто учитывается в очереди моделей (рейтинг по фактам)."
 

@@ -45,7 +45,7 @@ PY
   : > "$LOG"
   local ID; ID="$(date +%s)-$$"
   git_() { runuser -u "$OWNER" -- git -C "$REPO" "$@"; }
-  gitw() { git_ -c user.name="Bruce (upgrade control)" -c user.email="bruce@localhost" "$@"; }
+  gitw() { git_ -c user.name="KARA (upgrade control)" -c user.email="bruce@localhost" "$@"; }
   SHARED=0; CONFLICT=0
   share() {  # the server's own commits → GitHub (bruce/self-upgrades); never asks for a password, never hangs
     if runuser -u "$OWNER" -- env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" \

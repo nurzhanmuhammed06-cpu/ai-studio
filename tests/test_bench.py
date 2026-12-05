@@ -1,4 +1,4 @@
-"""Plan 4.1: Bruce Bench — the same checked tasks for every free model; the result moves it in the queue."""
+"""Plan 4.1: KARA Bench — the same checked tasks for every free model; the result moves it in the queue."""
 from app import bench
 from app.router import ModelRouter
 

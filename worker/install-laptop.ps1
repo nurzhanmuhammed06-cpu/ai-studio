@@ -1,9 +1,9 @@
-# Bruce worker for the owner's own laptop: it helps only when you allow it.
-# - It runs only while you have started it (desktop shortcut "Bruce - allow laptop"); "Bruce - stop laptop"
+# KARA worker for the owner's own laptop: it helps only when you allow it.
+# - It runs only while you have started it (desktop shortcut "KARA - allow laptop"); "KARA - stop laptop"
 #   stops it. It does not start with Windows unless you pass -AutoStart.
-# - Bruce asks in Telegram before giving it each task (/laptop on = without asking, /laptop off = never).
+# - KARA asks in Telegram before giving it each task (/laptop on = without asking, /laptop off = never).
 # - It runs at low priority and pauses while the laptop is on battery.
-# - A second process can see and control this screen for /pc tasks that mention the laptop: Bruce asks first,
+# - A second process can see and control this screen for /pc tasks that mention the laptop: KARA asks first,
 #   risky steps (buying, deleting, sending, installing, passwords) need your "Da" in Telegram.
 #
 # Run in PowerShell (no Administrator needed if Tailscale is already installed and logged in):
@@ -22,7 +22,7 @@ $ProgressPreference = "SilentlyContinue"
 $dir = "$env:LOCALAPPDATA\bruce-laptop"
 New-Item -ItemType Directory -Force $dir | Out-Null
 
-# 1. Tailscale: the private network to the Bruce server (install the app and log in with the server's account)
+# 1. Tailscale: the private network to the KARA server (install the app and log in with the server's account)
 $ts = "C:\Program Files\Tailscale\tailscale.exe"
 if (-not (Test-Path $ts)) {
     Write-Host "Tailscale is not installed. Install it from https://tailscale.com/download/windows,"
@@ -65,7 +65,7 @@ Start-Process -FilePath '$dir\python\pythonw.exe' -ArgumentList '"$dir\agent.py"
 
 $shell = New-Object -ComObject WScript.Shell
 $desk = [Environment]::GetFolderPath("Desktop")
-foreach ($item in @(@("Bruce - allow laptop", "start.ps1"), @("Bruce - stop laptop", "stop.ps1"))) {
+foreach ($item in @(@("KARA - allow laptop", "start.ps1"), @("KARA - stop laptop", "stop.ps1"))) {
     $lnk = $shell.CreateShortcut("$desk\$($item[0]).lnk")
     $lnk.TargetPath = "powershell.exe"
     $lnk.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\$($item[1])`""
@@ -73,7 +73,7 @@ foreach ($item in @(@("Bruce - allow laptop", "start.ps1"), @("Bruce - stop lapt
     $lnk.Save()
 }
 if ($AutoStart) {
-    $lnk = $shell.CreateShortcut("$([Environment]::GetFolderPath('Startup'))\Bruce - allow laptop.lnk")
+    $lnk = $shell.CreateShortcut("$([Environment]::GetFolderPath('Startup'))\KARA - allow laptop.lnk")
     $lnk.TargetPath = "powershell.exe"
     $lnk.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\start.ps1`""
     $lnk.Save()
@@ -82,6 +82,6 @@ if ($AutoStart) {
 & "$dir\start.ps1"
 Write-Host ""
 Write-Host "DONE. The laptop workers '$Name' (jobs; low priority, pauses on battery) and '$Name-desktop' (screen) are running."
-Write-Host "Desktop shortcuts: 'Bruce - allow laptop' starts it, 'Bruce - stop laptop' stops it."
-Write-Host "In Telegram: /workers shows it; /laptop on | ask | off decides how Bruce may use it."
-Write-Host "Optional: install Blender, GIMP 3 or Unity here and press 'Bruce - allow laptop' again - Bruce finds them."
+Write-Host "Desktop shortcuts: 'KARA - allow laptop' starts it, 'KARA - stop laptop' stops it."
+Write-Host "In Telegram: /workers shows it; /laptop on | ask | off decides how KARA may use it."
+Write-Host "Optional: install Blender, GIMP 3 or Unity here and press 'KARA - allow laptop' again - KARA finds them."

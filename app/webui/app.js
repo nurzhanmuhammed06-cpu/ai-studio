@@ -1,8 +1,8 @@
 "use strict";
-// Bruce web app: chat, tasks, live monitoring of machines and models, settings. No build step, no libraries.
+// KARA web app: chat, tasks, live monitoring of machines and models, settings. No build step, no libraries.
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-// a JavaScript error here goes to Bruce's bug control (at most 5 per page load)
+// a JavaScript error here goes to KARA's bug control (at most 5 per page load)
 let errSent = 0;
 function reportError(message, stack) {
   if (errSent++ >= 5 || !message) return;
@@ -146,7 +146,7 @@ const SUGGEST = [
   ["Экран ноутбука", "/pc на ноутбуке открой блокнот и напиши привет"],
 ];
 function renderEmpty() {
-  $("#messages").innerHTML = `<div class="empty-chat"><img src="/static/icon.svg" alt=""><h2>Чем займёмся?</h2><p class="muted">Пишите как в ChatGPT или Claude. Bruce сам поймёт, ответить словами или запустить работу: игру, сайт, ролик, монтаж, задачу на компьютере.</p><div class="suggest">${SUGGEST.map(([t, q]) => `<button data-q="${esc(q)}"><b>${esc(t)}</b><span>${esc(q)}</span></button>`).join("")}</div></div>`;
+  $("#messages").innerHTML = `<div class="empty-chat"><img src="/static/icon.svg" alt=""><h2>Чем займёмся?</h2><p class="muted">Пишите как в ChatGPT или Claude. KARA сама поймёт, ответить словами или запустить работу: игру, сайт, ролик, монтаж, задачу на компьютере.</p><div class="suggest">${SUGGEST.map(([t, q]) => `<button data-q="${esc(q)}"><b>${esc(t)}</b><span>${esc(q)}</span></button>`).join("")}</div></div>`;
 }
 $("#messages").addEventListener("click", (e) => { const b = e.target.closest("[data-q]"); if (b) { $("#input").value = b.dataset.q; autosize(); $("#input").focus(); } });
 
@@ -174,9 +174,9 @@ function renderMsg(m) {
     body = t.status === "completed" ? `<div class="md">${md(String(t.result || "").replace(/\n+— [^\n]+$/, ""))}</div>`
       : ["failed", "cancelled"].includes(t.status) ? `<div class="md" style="color:var(--bad)">${esc(t.error || STATUS[t.status])}</div>`
         : `<div class="typing"><i></i><i></i><i></i></div>${t.deferred_reason ? `<div class="muted small">${esc(t.deferred_reason)}</div>` : ""}`;
-    return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">Bruce${t.model ? " · " + esc(t.model) : ""}</div>${body}${askBox(t)}</div>`;
+    return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">KARA${t.model ? " · " + esc(t.model) : ""}</div>${body}${askBox(t)}</div>`;
   }
-  return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">Bruce</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
+  return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">KARA</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
 }
 function pill(st) { return `<span class="pill ${st}">${STATUS[st] || st}</span>`; }
 function taskCard(t) {
@@ -467,13 +467,13 @@ function renderSettings() {
     ${row("Как часто", "цикл раз в N часов, когда нет ваших задач", sel("upgrade_every_h", String(up.every_h), [["6", "6 ч"], ["12", "12 ч"], ["24", "24 ч"], ["48", "48 ч"]].map(([v, l]) => [v, l])))}
     ${row("Бюджет агентов", `запусков сильных агентов в сутки на самоулучшение (сегодня ${up.agent_runs ?? 0}); остальное — вашим задачам`, sel("upgrade_agent_daily", String(up.agent_daily ?? 15), [["5", "5"], ["15", "15"], ["30", "30"], ["60", "60"]]))}
   </div>
-  ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли Bruce брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}
+  ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли KARA брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}
   <div class="set-group"><h3>Этот браузер</h3>
     ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">🔔 включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
   </div>
   <div class="set-group"><h3>Система</h3>
     ${row("Брать новые задачи", s.mode === "FULL_AUTONOMY" ? "работает" : "пауза: " + esc(s.mode), sw("mode", s.mode === "FULL_AUTONOMY"))}
-    ${row("Обновить Bruce с GitHub", "соберёт новую версию и перезапустится (2–5 мин)", '<button class="btn small" id="doUpdate">Обновить</button>')}
+    ${row("Обновить KARA с GitHub", "соберёт новую версию и перезапустится (2–5 мин)", '<button class="btn small" id="doUpdate">Обновить</button>')}
     ${row("Тема", "светлая, тёмная или как в системе", `<select id="themeSel">${[["auto", "Как в системе"], ["dark", "Тёмная"], ["light", "Светлая"]].map(([v, l]) => `<option value="${v}" ${v === theme ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
     ${row("Выйти", "на этом устройстве", '<button class="btn small danger" id="logout">Выйти</button>')}
   </div>`;
@@ -491,7 +491,7 @@ $("#settingsBox").addEventListener("change", async (e) => {
 $("#settingsBox").addEventListener("click", async (e) => {
   if (e.target.id === "logout") { await api("/api/logout", { method: "POST" }); showLogin(); }
   if (e.target.id === "doUpdate") {
-    if (!confirm("Обновить Bruce сейчас? Он перезапустится на пару минут.")) return;
+    if (!confirm("Обновить KARA сейчас? Он перезапустится на пару минут.")) return;
     if (!S.conv) await ensureConv("Система");
     await api(`/api/convs/${S.conv}/send`, { method: "POST", body: { text: "/update" } }); toast("Обновление запущено, результат придёт в Telegram");
   }
@@ -513,10 +513,10 @@ async function loadPlan() {
   $("#upStatus").innerHTML = `${u.enabled ? "🟢 Самоулучшение включено" : "⚪ Самоулучшение выключено (включить — Настройки)"}${u.enabled && u.next_cycle_at ? ` · следующий цикл ≈ ${fmtDT(Math.max(u.next_cycle_at, d.now))}` : ""}${u.cycle ? ` · сейчас идёт цикл <a data-open-task="${u.cycle.id}">#${u.cycle.id}</a>` : ""}<br>${esc(u.agent_line)}`;
   $("#planList").innerHTML = u.queue.map((i, k) => `<div class="pitem ${i.status}" draggable="${i.status === "queued"}" data-n="${i.n}">
       <span class="handle" title="перетащите">${i.status === "queued" ? "⋮⋮" : "⚙️"}</span>
-      <div class="txt"><b>${k + 1}.</b> ${esc(i.text)}<div class="meta">${i.source === "bruce" ? '<span class="pill bruce">предложил Bruce</span>' : i.source !== "владелец" ? `<span class="pill">${esc(i.source)}</span>` : ""}${PRIO_RU[i.priority] ? `<span class="pill ${i.priority}">${PRIO_RU[i.priority]}</span>` : ""}${i.not_before ? `<span class="pill">не раньше ${fmtDT(i.not_before)}</span>` : ""}<span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status]}</span>${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}</div></div>
-      <div class="acts">${i.status === "queued" ? `<button data-pa="up" title="выше">↑</button><button data-pa="down" title="ниже">↓</button><button data-pa="now" title="сделать сейчас">▶</button><button data-pa="edit" title="изменить">✎</button><button data-pa="drop" title="убрать">✕</button>` : ""}</div></div>`).join("") || '<div class="muted card">План пуст. Добавьте, что улучшить, — или Bruce сам выберет по журналу качества.</div>';
+      <div class="txt"><b>${k + 1}.</b> ${esc(i.text)}<div class="meta">${i.source === "bruce" ? '<span class="pill bruce">предложил KARA</span>' : i.source !== "владелец" ? `<span class="pill">${esc(i.source)}</span>` : ""}${PRIO_RU[i.priority] ? `<span class="pill ${i.priority}">${PRIO_RU[i.priority]}</span>` : ""}${i.not_before ? `<span class="pill">не раньше ${fmtDT(i.not_before)}</span>` : ""}<span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status]}</span>${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}</div></div>
+      <div class="acts">${i.status === "queued" ? `<button data-pa="up" title="выше">↑</button><button data-pa="down" title="ниже">↓</button><button data-pa="now" title="сделать сейчас">▶</button><button data-pa="edit" title="изменить">✎</button><button data-pa="drop" title="убрать">✕</button>` : ""}</div></div>`).join("") || '<div class="muted card">План пуст. Добавьте, что улучшить, — или KARA сама выберет по журналу качества.</div>';
   $("#planHist").innerHTML = u.history.map((i) => `<div class="pitem"><span class="handle">${{ deployed: "✅", kept: "🟢", reverted: "↩️", rejected: "🚫", failed: "⚠️", idle: "💤", dismissed: "✕" }[i.status] || "•"}</span>
-      <div class="txt">${esc(i.text)}<div class="meta"><span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status] || i.status}</span>${i.source === "bruce" ? '<span class="pill bruce">Bruce</span>' : ""}${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}<span class="small muted">${fmtDT(i.finished_at || i.at)}</span></div>${i.result ? `<div class="small muted">${esc(i.result)}</div>` : ""}</div>
+      <div class="txt">${esc(i.text)}<div class="meta"><span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status] || i.status}</span>${i.source === "bruce" ? '<span class="pill bruce">KARA</span>' : ""}${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}<span class="small muted">${fmtDT(i.finished_at || i.at)}</span></div>${i.result ? `<div class="small muted">${esc(i.result)}</div>` : ""}</div>
       <div class="acts"><button data-pa="again" data-n="${i.n}" title="в план снова">↻</button></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
   renderBugs(d.bugs);
   const opts = d.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
@@ -563,7 +563,7 @@ $("#bugList").addEventListener("click", async (e) => {
   const id = b.closest("[data-bug]").dataset.bug, act = b.dataset.ba;
   try {
     if (act === "info") { const r = await api("/api/bugs/" + id); modal(`<h3>Ошибка B${id}</h3><pre class="pre">${esc(r.report)}</pre>`); return; }
-    if (act === "fix" && !confirm("Исправить эту ошибку сейчас? Bruce найдёт причину, исправит код, проверит тестами и выкатит.")) return;
+    if (act === "fix" && !confirm("Исправить эту ошибку сейчас? KARA найдёт причину, исправит код, проверит тестами и выкатит.")) return;
     const r = await api(`/api/bugs/${id}/${act}`, { method: "POST" }); toast(r.message.split("\n")[0]);
   } catch (err) { toast(err.message); }
   loadPlan();
@@ -686,7 +686,7 @@ async function pollFeed(first) {
 function notifyAbout(events) {
   if (!document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
   for (const e of events.filter((x) => ["completed", "failed", "waiting", "approval"].includes(x.event) && !["step", "reflect"].includes(x.kind)).slice(0, 3)) {
-    const n = new Notification(`Bruce · #${e.task_id} ${EV_RU[e.event] || e.event}`, { body: (e.goal || e.detail || "").slice(0, 200), icon: "/static/icon.svg", tag: "task-" + e.task_id });
+    const n = new Notification(`KARA · #${e.task_id} ${EV_RU[e.event] || e.event}`, { body: (e.goal || e.detail || "").slice(0, 200), icon: "/static/icon.svg", tag: "task-" + e.task_id });
     n.onclick = () => { window.focus(); openTask(e.task_id); n.close(); };
   }
 }
@@ -726,7 +726,7 @@ async function loadLive() {
         <div class="small">${taskLine(e.task)}</div>${tried}
         <details data-live="${e.id}" ${open ? "open" : ""}><summary class="small">Что ему поручили</summary><pre class="stream">${esc(e.prompt.slice(-4000))}</pre></details>
         ${think}${out}</div>`;
-    }).join("") || '<div class="muted">Сейчас никто не работает — Bruce свободен.</div>';
+    }).join("") || '<div class="muted">Сейчас никто не работает — KARA свободна.</div>';
     $$("#liveBusy pre[data-stream]").forEach((p) => (p.scrollTop = p.scrollHeight));
     $("#badgeLive").textContent = busy.length; $("#badgeLive").classList.toggle("hidden", !busy.length);
     $("#liveTasks").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top">${taskLine(t)} ${pill(t.status)}</div>${t.last_event ? `<div class="sub">${esc(t.last_event.event)}${t.last_event.detail ? ": " + esc(t.last_event.detail.slice(0, 200)) : ""} · ${ago(t.last_event.at)}</div>` : ""}</div>`).join("") || '<div class="muted">Нет задач в работе.</div>';

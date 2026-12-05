@@ -10,7 +10,7 @@ model continues where it stopped:
 3. footage — each scene gets a stock clip found by its English search words (or a 1280×720 slide);
 4. montage — ffmpeg joins slides and voice into an MP4 (with short fades) and a thumbnail.
 
-The result is a file for the owner to check and upload; Wayne does not publish to YouTube itself.
+The result is a file for the owner to check and upload; KARA does not publish to YouTube itself.
 """
 from __future__ import annotations
 

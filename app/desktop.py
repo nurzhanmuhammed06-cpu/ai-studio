@@ -1,4 +1,4 @@
-"""Computer use on the Windows VM (/pc): Wayne looks at the screen and works the mouse and keyboard.
+"""Computer use on the Windows VM (/pc): KARA looks at the screen and works the mouse and keyboard.
 
 Each step is one job for the worker's desktop copy (worker/agent.py --desktop, running in the visible Windows
 session): do a few actions → wait → screenshot. The core shows the screenshot (with a coordinate grid) to a
@@ -154,7 +154,7 @@ class DesktopRunner:
                              f"🖱 Управлять экраном {where}: {task['request'][:300]}\n\nБуду смотреть на экран, "
                              "кликать и печатать. Важные шаги (покупки, удаление, отправка, установка) спрошу "
                              "отдельно. Если это ноутбук — не трогайте мышь, пока я работаю; остановить — ярлык "
-                             "«Bruce - stop laptop» или /stop."):
+                             "«KARA - stop laptop» или /stop."):
             return "Хорошо, не трогаю экран."
         while True:
             step = int(cp.get("step", 0))
@@ -205,7 +205,7 @@ class DesktopRunner:
                 key = approvals.short_key(f"{step}|{json.dumps(step_d['actions'], sort_keys=True)}")
                 self.tasks.update_checkpoint(tid, screenshot=str(shot),
                                              pending={"step": step, "decision": step_d, "scale": scale})
-                if not approvals.ask(self.tasks, task, key, f"🖱 Wayne на Windows-машине хочет: {ask}\n"
+                if not approvals.ask(self.tasks, task, key, f"🖱 KARA на Windows-машине хочет: {ask}\n"
                                      f"({describe(step_d['actions'])})"):
                     history.append(f"владелец ответил «Нет» на: {ask[:150]}")
                     cp = self.tasks.update_checkpoint(tid, step=step + 1, next_actions=[{"action": "wait",

@@ -1,6 +1,6 @@
 # Временный сервер на AWS (Free plan)
 
-Пока охотник на Oracle ловит бесплатный A1 (deploy/ORACLE.md), Wayne живёт на AWS.
+Пока охотник на Oracle ловит бесплатный A1 (deploy/ORACLE.md), KARA живёт на AWS.
 
 ## Сколько это стоит
 Новый аккаунт AWS получает **Free plan**: $100 сразу + до $100 за простые задания в консоли, на 6 месяцев.
@@ -50,8 +50,8 @@ sudo tar czf - --exclude=var/oci .env var | ssh -i ~/.ssh/aws_wayne -o StrictHos
 ```bash
 cd ~/ai-studio && sed -i 's/^MAX_PARALLEL_TASKS=.*/MAX_PARALLEL_TASKS=2/' .env && sudo docker compose up -d --build
 ```
-Первая сборка ~10–15 минут. Потом в Telegram придёт «🟢 Wayne запущен». Логи: `sudo docker compose logs -f studio`.
+Первая сборка ~10–15 минут. Потом в Telegram придёт «🟢 KARA запущен». Логи: `sudo docker compose logs -f studio`.
 
 ## 6. Бюджет
-AWS → Billing → **Free plan / Credits** — сколько осталось. Когда охотник напишет «✅ Нашёл!», переносим Wayne на A1
+AWS → Billing → **Free plan / Credits** — сколько осталось. Когда охотник напишет «✅ Нашёл!», переносим KARA на A1
 тем же шагом 4 и удаляем сервер AWS (EC2 → Instance state → Terminate).

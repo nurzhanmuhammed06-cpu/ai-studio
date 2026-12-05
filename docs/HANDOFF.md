@@ -1,6 +1,6 @@
-# Передача проекта Wayne другому ИИ-ассистенту (03.12.2026)
+# Передача проекта KARA другому ИИ-ассистенту (03.12.2026)
 
-Ты продолжаешь разработку **Wayne** — автономной ИИ-студии, которой владелец управляет из Telegram.
+Ты продолжаешь разработку **KARA** — автономной ИИ-студии, которой владелец управляет из Telegram.
 Репозиторий: `github.com/nurzhanmuhammed06-cpu/ai-studio`, рабочая ветка **`claude/fervent-cerf-3az1e7`**
 (пушить только в неё, PR не создавать без просьбы). Владелец — студент, говорит по-русски и плохо понимает
 английский: **все ответы ему — только по-русски**, команды давать готовыми к вставке, по одной в блоке.
@@ -109,11 +109,11 @@
   HEAD (иначе отказ с подсказкой `git stash`), и make_room(): при < WAYNE_MIN_FREE_GB (4) чистит `docker builder
   prune -af` + `image prune -f`, если всё равно мало — не начинает. rollback(): reset --keep, при неудаче --hard,
   при полной неудаче — пометка в результате. Причина: 03.12 на AWS сборка упала на полном диске, откат не смог
-  переписать файлы, и Bruce остался на старом коде под новым HEAD.
+  переписать файлы, и KARA остался на старом коде под новым HEAD.
 - **GitHub Copilot** (`cli_agents.CopilotAgent`, /copilot, setting copilot_on): третий в SUCCESSION
   (claude-code → antigravity → copilot → codex). HOME=var/copilot-home; COPILOT_GITHUB_TOKEN передаётся только ему.
   Сборка: INSTALL_COPILOT=1 (npm @github/copilot).
-- **Руки Bruce** (docs/19-hands.md): `app/host.py` + `scripts/bruce_host.sh` (служба wayne-host на сервере)
+- **Руки KARA** (docs/19-hands.md): `app/host.py` + `scripts/bruce_host.sh` (служба wayne-host на сервере)
   выполняют команды агентов на сервере (`/agents server ask|trust|off`) и пишут ключи владельца в .env после «Да»
   (`/setenv`, строка `ИМЯ=значение`; значение не попадает в историю). `app/agent_tools.py` — HTTP на 127.0.0.1:8790
   с инструментами server/windows/gpu_python/bruce_chat/wait для MCP-сервера агентов. Вопросы «Да/Нет» приходят
@@ -126,7 +126,7 @@
 - **Bug finder** (`app/bug_finder.py`, main.bugfinder_watch): patrol через aiohttp TestServer с кодом WebApp (GET API,
   SAFE_COMMANDS в тестовом веб-чате, upload/file, расписание), Playwright по вкладкам (компьютер и телефон),
   check_data; находки → bugs.record(source="finder", kind=…). Отчёт — web-чат «🔎 Bug finder» (setting bugfinder_conv).
-  Уведомления: web.broadcast → чат «🔔 Уведомления Bruce» (setting web_system_conv); main.tell_owner = Telegram + веб.
+  Уведомления: web.broadcast → чат «🔔 Уведомления KARA» (setting web_system_conv); main.tell_owner = Telegram + веб.
 - **Bug control** (`app/bugs.py`, таблица bugs): Executor.on_error и BugLogHandler (корневой логгер) → record()
   (сигнатура: исключение + глубочайший кадр app/ или нормализованный текст); классы code/task/external;
   scan_history при первом tick; tick (в main.upgrade_watch) → queue_fix: пункт плана с полем bug и приоритетом high
@@ -147,7 +147,7 @@
 - Тесты: `.venv/bin/python -m pytest -q` (194 проходят). Перед коммитом — все тесты зелёные.
 
 ## Инфраструктура сейчас
-- **Bruce работает на Oracle A1** (с 04.12.2026; бесплатно навсегда, Франкфурт): VM.Standard.A1.Flex 4 OCPU /
+- **KARA работает на Oracle A1** (с 04.12.2026; бесплатно навсегда, Франкфурт): VM.Standard.A1.Flex 4 OCPU /
   24 ГБ, aarch64, IP 130.61.170.124, Tailscale 100.118.221.5, пользователь ubuntu, вход
   `ssh -i a1_ssh ubuntu@130.61.170.124`. Docker Compose (`studio`, `sandbox`), репозиторий на ветке
   `claude/quirky-thompson-kfy9b6`, службы `wayne-update.path` и `wayne-host.path` установлены.
@@ -166,7 +166,7 @@
 - **Мост Claude Code → серверы**: ops/README.md (GitHub Actions, окружение `servers`, секрет SSH_KEY).
 - **Старый Oracle** (E2.1.Micro, 1 ГБ, ubuntu@wayne, 92.6.134.216): бот там остановлен; крутится `a1hunter`
   (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (лесенка размеров 4/24 → 3/18 → 2/12 → 1/6 в каждой зоне, берёт самый большой свободный) и пишет в
-  Telegram. Когда найдёт — перенести Wayne туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
+  Telegram. Когда найдёт — перенести KARA туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
 - **Azure Windows-ВМ** (университетский тенант, без GPU, x64) — для Unity/Blender/GIMP. Рабочий установлен
   (`C:\wayne-worker`, задача WayneWorker; с 05.12 агент v5 и ядро A1 100.118.221.5:8787 напрямую), умеет blender, gimp, shell, unity.
   Идут живые проверки /win, /image, /blender, /unity.
@@ -192,7 +192,7 @@
 5. ✅ Computer use на ВМ сделан (/pc). Нужна живая проверка: перезапустить install.ps1 на ВМ.
 6. (в самом конце, по просьбе владельца) Фриланс: поиск заказов на биржах (Kwork, FL.ru и др.) с оценкой,
    подборкой в Telegram и черновиком отклика; отклики и переписка — только после «Да»; аккаунты владелец
-   регистрирует сам (проверка личности, правила бирж), Wayne помогает заполнить профиль и портфолио.
+   регистрирует сам (проверка личности, правила бирж), KARA помогает заполнить профиль и портфолио.
 7. Самоулучшение (свой веб-интерфейс, правка своего кода через PR и «Да» владельца) — владелец отложил.
 
 ## Известные факты (проверено в декабре 2026)

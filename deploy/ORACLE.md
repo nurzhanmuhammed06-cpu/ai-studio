@@ -20,13 +20,13 @@
 
 ### Автоповтор A1 24/7 (если «Out of capacity»)
 
-Пока A1 не даётся, Wayne живёт на маленьком сервере, а там же в Docker круглосуточно крутится охотник за A1.
+Пока A1 не даётся, KARA живёт на маленьком сервере, а там же в Docker круглосуточно крутится охотник за A1.
 Как только Oracle даст место — создаёт сервер: в каждой зоне пробует 4/24, 3/18, 2/12, 1/6 (OCPU/ГБ) и берёт самый большой из свободных (границы — `A1_OCPUS` / `A1_MEMORY` / `A1_MIN_OCPUS` в `.env`), **пишет в Telegram** (IP и команда входа) и
 останавливается. Всё в пределах Always Free: больше лимита он создать не может.
 
 1. Консоль Oracle → профиль → **My profile → API keys → Add API key → Generate** → скачайте приватный ключ.
    Скопируйте «Configuration file preview».
-2. На сервере Wayne:
+2. На сервере KARA:
    ```bash
    mkdir -p ~/ai-studio/var/oci && cd ~/ai-studio/var/oci
    nano oci_api_key.pem     # вставить содержимое скачанного ключа
@@ -37,7 +37,7 @@
    sudo docker compose logs -f a1hunter      # Ctrl+C — выйти из логов, охотник продолжит
    ```
    В Telegram сразу придёт «🔎 Ищу свободный Oracle A1…», а при успехе — «✅ Нашёл!» с IP.
-   Войти на новый сервер: `ssh -i ~/ai-studio/var/oci/a1_ssh ubuntu@IP` (ключ лежит на сервере Wayne).
+   Войти на новый сервер: `ssh -i ~/ai-studio/var/oci/a1_ssh ubuntu@IP` (ключ лежит на сервере KARA).
 
 ## 3. Сервер
 

@@ -28,7 +28,7 @@ def answer(messages):
     last = messages[-1]["content"]
     if "JSON" in (messages[0]["content"] if messages[0]["role"] == "system" else ""):
         return '{"kind": "chat"}'
-    return f"Ответ Bruce: {last[:60]}\n\n**жирный** и список:\n- раз\n- два"
+    return f"Ответ KARA: {last[:60]}\n\n**жирный** и список:\n- раз\n- два"
 
 
 @pytest.fixture
@@ -97,17 +97,17 @@ async def test_chat_answers_renders_markdown_and_remembers_the_conversation(app)
     await send(page, "привет, как дела?")
     await page.wait_for_selector(".msg.bruce .md li")  # the answer, with markdown rendered
     text = await page.inner_text("#messages")
-    assert "Ответ Bruce" in text and "**" not in text
+    assert "Ответ KARA" in text and "**" not in text
     assert await page.inner_text("#title") == "привет, как дела?"  # the chat got its title
     assert await page.locator("#convs .conv").count() == 1
     # a second chat, then back to the first: its history is still there
     await page.click("#newChat")
     await page.wait_for_selector(".empty-chat")
     await send(page, "второй чат")
-    await page.wait_for_selector("text=Ответ Bruce: второй чат")
+    await page.wait_for_selector("text=Ответ KARA: второй чат")
     assert await page.locator("#convs .conv").count() == 2
     await page.click("#convs .conv >> text=привет, как дела?")
-    await page.wait_for_selector("text=Ответ Bruce: привет, как дела?")
+    await page.wait_for_selector("text=Ответ KARA: привет, как дела?")
     # delete a chat
     await page.click("#convs .conv:has-text('второй чат') .x")
     await page.wait_for_function("document.querySelectorAll('#convs .conv').length === 1")
@@ -156,7 +156,7 @@ async def test_approval_in_the_chat_and_its_copy_disappears(app):
         await notify_owner(None, s, task)
     s.executor.notify = notify
     await send(page, "привет")
-    await page.wait_for_selector("text=Ответ Bruce")
+    await page.wait_for_selector("text=Ответ KARA")
     cid = s.db.one("SELECT id FROM web_convs ORDER BY id DESC LIMIT 1")["id"]
     tid = s.tasks.create("форма", kind="needs_ok", goal="Отправить форму", chat_id=web.chat_of(cid))
     web.say_in_chat(s.db, web.chat_of(cid), "Задача принята", tid)
@@ -177,7 +177,7 @@ async def test_task_card_shows_live_progress_and_details(app):
         return "сделано"
     s.executor.handlers["slow"] = slow
     await send(page, "привет")
-    await page.wait_for_selector("text=Ответ Bruce")
+    await page.wait_for_selector("text=Ответ KARA")
     cid = s.db.one("SELECT id FROM web_convs ORDER BY id DESC LIMIT 1")["id"]
     tid = s.tasks.create("долгая", kind="slow", goal="Долгая работа", chat_id=web.chat_of(cid))
     web.say_in_chat(s.db, web.chat_of(cid), "Начал", tid)
@@ -200,7 +200,7 @@ async def test_cancel_a_task_and_answer_an_input_request(app):
         return "x"
     s.executor.handlers["slow"] = wait_forever
     await send(page, "привет")
-    await page.wait_for_selector("text=Ответ Bruce")
+    await page.wait_for_selector("text=Ответ KARA")
     cid = s.db.one("SELECT id FROM web_convs ORDER BY id DESC LIMIT 1")["id"]
     tid = s.tasks.create("долгая", kind="slow", goal="Отменяемая", chat_id=web.chat_of(cid))
     web.say_in_chat(s.db, web.chat_of(cid), "Начал", tid)
@@ -257,7 +257,7 @@ async def test_plan_items_and_schedules(app):
 async def test_monitor_models_and_settings(app):
     page, s, _ = app
     await send(page, "привет")  # one model call to show
-    await page.wait_for_selector("text=Ответ Bruce")
+    await page.wait_for_selector("text=Ответ KARA")
     await go(page, "monitor")
     await page.wait_for_selector("#stats .stat")
     assert "память" in await page.inner_text("#stats")
@@ -298,7 +298,7 @@ async def test_phone_layout_menu_and_send_button(app):
     await page.click("#scrim", position={"x": 370, "y": 400})
     await page.fill("#input", "с телефона")
     await page.click("#sendBtn")
-    await page.wait_for_selector("text=Ответ Bruce: с телефона")
+    await page.wait_for_selector("text=Ответ KARA: с телефона")
     width = await page.evaluate("document.documentElement.scrollWidth")
     assert width <= 392  # no sideways scrolling
 
@@ -365,7 +365,7 @@ async def test_live_view_shows_what_each_model_does_right_now(app):
         assert s.tasks.get(tid)["status"] == "cancelled"
     finally:
         monitor.live_end(lid)
-    await page.wait_for_selector("#liveBusy >> text=Bruce свободен")
+    await page.wait_for_selector("#liveBusy >> text=KARA свободна")
     bad = [e for e in errors if "401" not in e]  # the first /api/me before login answers 401 by design
     assert not bad, bad
 

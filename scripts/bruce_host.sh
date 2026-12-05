@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bruce's hands on the server (outside Docker). Started by systemd (wayne-host.path) when the bot writes a
+# KARA's hands on the server (outside Docker). Started by systemd (wayne-host.path) when the bot writes a
 # request into var/host/<id>.req.json; answers in var/host/<id>.out.json. Installed by scripts/install_updater.sh.
 #   cmd    — run a command as the server's user in the repository folder (the bot already asked the owner's «Да»
 #            where it is needed and masks keys in the output);

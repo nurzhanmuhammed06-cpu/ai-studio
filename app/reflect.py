@@ -1,12 +1,12 @@
-"""Self-reflection (stage 5 of docs/20-freedom-plan.md): Bruce learns from his own results.
+"""Self-reflection (stage 5 of docs/20-freedom-plan.md): KARA learns from his own results.
 
 - The owner rates a finished task with 👍 / 👎 (Telegram buttons, the web app); the rating is kept with the task.
-- Once a day (or on /reflect) Bruce looks at what went wrong — failed tasks, 👎 — and writes short LESSONS
+- Once a day (or on /reflect) KARA looks at what went wrong — failed tasks, 👎 — and writes short LESSONS
   for a kind of task ("video: проверь, что браузер есть, до того как рисовать слайды").
 - Lessons are put into the prompts of the same kind of task. Every lesson has counters: how often it was used and
   how often the task then succeeded or failed. A lesson that keeps coming with failures is switched off by itself —
   bad advice does not live forever.
-- `portrait()` is Bruce's honest picture of himself from facts (success by kind, ratings, top failure reasons):
+- `portrait()` is KARA's honest picture of himself from facts (success by kind, ratings, top failure reasons):
   written to var/SELF.md and given to the agents that improve him, so they work on real weaknesses.
 Secrets never become lessons (memory.looks_secret).
 """
@@ -173,7 +173,7 @@ def troubles(db, since: float, limit: int = 25) -> list[dict[str, Any]]:
 
 
 REVIEW_PROMPT = (
-    "Ты — Bruce, ИИ-студия, которая сама себя улучшает. Ниже твои задачи за последние сутки, которые не удались "
+    "Ты — KARA, ИИ-студия, которая сама себя улучшает. Ниже твои задачи за последние сутки, которые не удались "
     "или не понравились владельцу. Найди ПРИЧИНЫ и запиши короткие практические уроки на будущее: что делать "
     "иначе в такой же задаче. Урок — одно предложение по-русски, конкретное (что проверить, что сделать), не "
     "общие слова. Не повторяй уже известные уроки. Если причина во внешнем мире (кончились лимиты, сеть) и "
@@ -212,7 +212,7 @@ def parse_review(raw: str, kinds: set[str]) -> dict[str, Any]:
 
 # ---- the self-portrait -----------------------------------------------------------------------------------------
 def portrait(db, days: int = 7, now: float | None = None) -> str:
-    """Facts about how Bruce works (markdown): success by kind, ratings, why tasks fail, active lessons."""
+    """Facts about how KARA works (markdown): success by kind, ratings, why tasks fail, active lessons."""
     ensure(db)
     now = now or time.time()
     since = now - days * 86400
@@ -220,7 +220,7 @@ def portrait(db, days: int = 7, now: float | None = None) -> str:
                    "FROM tasks WHERE updated_at>=? AND status IN ('completed','failed') AND parent_id IS NULL "
                    "GROUP BY kind ORDER BY n DESC", (since,))
     fb = db.one("SELECT SUM(good=1) AS up, SUM(good=0) AS down FROM feedback WHERE at>=?", (since,)) or {}
-    lines = [f"# Bruce о себе (факты за {days} дн., {time.strftime('%d.%m.%Y', time.localtime(now))})", ""]
+    lines = [f"# KARA о себе (факты за {days} дн., {time.strftime('%d.%m.%Y', time.localtime(now))})", ""]
     if stats:
         lines.append("## Как получаются задачи")
         for r in stats:
@@ -320,7 +320,7 @@ RATE_HELP = "Формат: /rate ID + (понравилось) или /rate ID -
 
 
 def command(s, word: str, rest: str, chat: int | None, actor: str = "") -> str:
-    """/self — Bruce's portrait, /reflect — the review now, /rate ID +|- [note] — rate a task."""
+    """/self — KARA's portrait, /reflect — the review now, /rate ID +|- [note] — rate a task."""
     if word == "self":
         return portrait(s.db)[:3900]
     if word == "reflect":

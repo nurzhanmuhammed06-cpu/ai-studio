@@ -1,7 +1,7 @@
 """Bug finder: a service that goes looking for bugs on its own and hands them to bug control (app/bugs.py).
 
 Bug control learns about errors when something already broke in front of the owner. Bug finder looks for them
-first, like a tester: it uses Bruce the way the owner does and checks every answer.
+first, like a tester: it uses KARA the way the owner does and checks every answer.
 1. web app API — logs in with the owner's password and calls every page of the API (GET), with real ids;
    anything 5xx, a broken JSON or a slow answer is a bug;
 2. web chat — in its own test chat it sends commands as the owner would (/help, /status, /tasks …, every
@@ -231,7 +231,7 @@ class BugFinder:
                         await self._ui_once(browser, url, name, opts)
                 finally:
                     await browser.close()
-        except Exception as e:  # noqa: BLE001 — no browser here is not Bruce's bug
+        except Exception as e:  # noqa: BLE001 — no browser here is not KARA's bug
             self.notes.append(f"браузер не запустился: {type(e).__name__}: {str(e)[:200]}")
 
     async def _ui_once(self, browser, url: str, name: str, opts: dict[str, Any]) -> None:

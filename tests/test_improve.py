@@ -1,4 +1,4 @@
-"""The owner changes Bruce from the chat: «добавь себе …» starts a self-improvement cycle at once (even when
+"""The owner changes KARA from the chat: «добавь себе …» starts a self-improvement cycle at once (even when
 scheduled self-improvement is off), and a request too big for one change becomes steps that run one by one."""
 import json
 import types
@@ -15,7 +15,7 @@ from .test_upgrade import FakeSandbox, fake_src, wait
 
 def test_owner_requests_to_change_bruce_are_recognised():
     for text in ("Добавь себе команду /weather", "улучши себя: отвечай короче", "Научись монтировать в DaVinci",
-                 "сделай, чтобы ты сам проверял свои ответы", "добавь в Bruce вкладку статистики"):
+                 "сделай, чтобы ты сам проверял свои ответы", "добавь в KARA вкладку статистики"):
         assert quick_intent(text) == "improve", text
     assert quick_intent("улучши мою игру Космос") == "project_edit"
     assert quick_intent("исправь эту ошибку") == "fix"
@@ -97,7 +97,7 @@ async def test_owner_item_the_model_refuses_is_reported_with_a_reason(make_servi
 
 
 def test_proposal_is_found_inside_wrappers_and_garbage_is_not_nothing_to_improve():
-    """Antigravity wraps its answer ({"response": "...json..."}): Bruce used to read the wrapper, find no title
+    """Antigravity wraps its answer ({"response": "...json..."}): KARA used to read the wrapper, find no title
     and end every cycle — owner's tasks and bug fixes too — with «нечего улучшать» and no reason."""
     inner = {"title": "Починить X", "plan": "…"}
     wrapped = json.dumps({"response": "Вот план:\n```json\n" + json.dumps(inner, ensure_ascii=False) + "\n```",

@@ -153,7 +153,7 @@ def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_s
                             capture_output=True, text=True).stdout.strip()
     assert res["shared"] and shared == mine
     log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%an %s"], capture_output=True, text=True).stdout
-    assert mine != before and "Bruce (upgrade control) upgrade: лучше" in log
+    assert mine != before and "KARA (upgrade control) upgrade: лучше" in log
 
     # GitHub moves on while the server has its own commit: /update merges both
     push("с гитхаба")
@@ -177,7 +177,7 @@ def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_s
     assert not res["ok"] and res["conflict"] and res["shared"] and head() == srv
     assert subprocess.run(["git", "-C", str(tmp / "origin"), "rev-parse", "bruce/self-upgrades"],
                           capture_output=True, text=True).stdout.strip() == srv
-    assert "слей самоулучшения Bruce" in su.format_result(res)
+    assert "слей самоулучшения KARA" in su.format_result(res)
 
 
 def test_updater_refuses_a_full_disk_and_a_half_rolled_back_tree(server):

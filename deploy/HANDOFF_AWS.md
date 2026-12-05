@@ -1,6 +1,6 @@
-# Задание для локального Claude Code: создать временный сервер Wayne на AWS
+# Задание для локального Claude Code: создать временный сервер KARA на AWS
 
-Контекст. Wayne — мой Telegram-бот (репозиторий github.com/nurzhanmuhammed06-cpu/ai-studio, ветка
+Контекст. KARA — мой Telegram-бот (репозиторий github.com/nurzhanmuhammed06-cpu/ai-studio, ветка
 `claude/fervent-cerf-3az1e7`). Сейчас он работает на слабом сервере Oracle (ubuntu@92.6.134.216, 1 ГБ памяти).
 Переносим его на AWS, пока охотник за бесплатным Oracle A1 ищет большой сервер. Аккаунт AWS у меня уже есть:
 бесплатный план Free, $100 кредитов, карта не списывается. Я в нём уже вошёл в браузере.
@@ -36,4 +36,4 @@ sudo tar czf - --exclude=var/oci .env var | ssh -i ~/.ssh/aws_wayne -o StrictHos
 ```bash
 ssh -i ~/.ssh/aws_wayne ubuntu@IP 'cd ~/ai-studio && sudo docker compose up -d --build'
 ```
-Через 10–15 минут в Telegram должно прийти «🟢 Wayne запущен». `.env` содержит секреты — не показывай его содержимое.
+Через 10–15 минут в Telegram должно прийти «🟢 KARA запущен». `.env` содержит секреты — не показывай его содержимое.

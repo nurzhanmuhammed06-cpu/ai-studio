@@ -1,10 +1,10 @@
-# Wayne worker for the Azure Windows VM: installs Tailscale (private network to the Wayne server),
+# KARA worker for the Azure Windows VM: installs Tailscale (private network to the KARA server),
 # a portable Python and worker/agent.py, and starts the worker at every boot, before anyone logs in.
 #
 # Run in PowerShell as Administrator on the VM (the server prints the exact line: see docs/09-worker.md):
 #   irm https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/worker/install.ps1 -OutFile $env:TEMP\wayne.ps1
 # powershell -ExecutionPolicy Bypass -File $env:TEMP\wayne.ps1 -Core http://100.x.y.z:8787 -Token
-# or, simpler: /workers add <name> in Bruce's chat prints the whole line with a one-time -Enroll code.
+# or, simpler: /workers add <name> in KARA's chat prints the whole line with a one-time -Enroll code.
 param(
     [Parameter(Mandatory = $true)][string]$Core,
     [string]$Token = "",
@@ -18,7 +18,7 @@ $ProgressPreference = "SilentlyContinue"
 $dir = "C:\wayne-worker"
 New-Item -ItemType Directory -Force $dir | Out-Null
 
-# 1. Tailscale: the worker reaches the Wayne server over it; no ports are opened anywhere
+# 1. Tailscale: the worker reaches the KARA server over it; no ports are opened anywhere
 $ts = "C:\Program Files\Tailscale\tailscale.exe"
 if (-not (Test-Path $ts)) {
     Write-Host "== Installing Tailscale"
@@ -63,7 +63,7 @@ icacls "$dir\worker.env" /inheritance:r /grant:r "${env:USERNAME}:F" "SYSTEM:F" 
 
 # 4. Start at boot as this user (Unity's licence lives in this user's profile), and at logon
 Write-Host "== Enter this Windows user's password: the worker will start every time the VM boots"
-$cred = Get-Credential -UserName "$env:USERDOMAIN\$env:USERNAME" -Message "Windows password (to start the Wayne worker at boot)"
+$cred = Get-Credential -UserName "$env:USERDOMAIN\$env:USERNAME" -Message "Windows password (to start the KARA worker at boot)"
 $run = "`"$dir\agent.py`" --env `"$dir\worker.env`""
 $action = New-ScheduledTaskAction -Execute $py -Argument $run -WorkingDirectory $dir
 $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME))
@@ -75,7 +75,7 @@ Register-ScheduledTask -TaskName "WayneWorker" -Action $action -Trigger $trigger
 Start-ScheduledTask -TaskName "WayneWorker"
 
 # 5. Computer use (/pc): a second copy of the worker in the visible Windows session. Windows logs this user in
-#    automatically at boot (Sysinternals Autologon keeps the password encrypted as an LSA secret), so when Wayne
+#    automatically at boot (Sysinternals Autologon keeps the password encrypted as an LSA secret), so when KARA
 #    switches the VM on, the desktop is there without RDP.
 Write-Host "== Desktop control: automatic logon + desktop worker"
 $al = "$dir\Autologon64.exe"
@@ -90,12 +90,12 @@ $deskPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNA
 Register-ScheduledTask -TaskName "WayneDesktop" -Action $deskAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) `
     -Principal $deskPrincipal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName "WayneDesktop"
-# Closing RDP with the X locks the screen and Wayne cannot see it; this shortcut leaves RDP but keeps the desktop.
+# Closing RDP with the X locks the screen and KARA cannot see it; this shortcut leaves RDP but keeps the desktop.
 @"
 @echo off
 for /f "skip=1 tokens=3" %%s in ('query user %USERNAME%') do (%windir%\System32\tscon.exe %%s /dest:console)
 "@ | Set-Content "$dir\keep-desktop.cmd" -Encoding ASCII
-$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:PUBLIC\Desktop\Wayne - disconnect, keep screen.lnk")
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:PUBLIC\Desktop\KARA - disconnect, keep screen.lnk")
 $lnk.TargetPath = "powershell.exe"
 $lnk.Arguments = "-WindowStyle Hidden -Command `"Start-Process '$dir\keep-desktop.cmd' -Verb RunAs`""
 $lnk.Save()
@@ -105,4 +105,4 @@ Write-Host "DONE. Worker '$Name' is running and will start at every boot."
 Write-Host "Check in Telegram: /workers (it should be green)."
 Write-Host "Next: install Unity Hub + Unity 6 (with WebGL Build Support), Blender, GIMP 3."
 Write-Host "After installing programs: Stop-ScheduledTask WayneWorker; Start-ScheduledTask WayneWorker"
-Write-Host "Leave RDP with the desktop shortcut 'Wayne - disconnect, keep screen' (not the X), so /pc can see the screen."
+Write-Host "Leave RDP with the desktop shortcut 'KARA - disconnect, keep screen' (not the X), so /pc can see the screen."

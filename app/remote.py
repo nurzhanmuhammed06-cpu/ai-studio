@@ -243,10 +243,10 @@ class RemoteRunner:
         pinned = next((w for w in self.hub.list() if w["name"] == only), None) if only else None
         if pinned is not None and self.hub.personal(pinned):  # the owner's computer: never swap it for the VM
             if self.hub.policy(only) == "off":
-                raise PermanentError(f"«{only}» выключен для Bruce (/laptop off). /laptop ask или on — и повторите.")
+                raise PermanentError(f"«{only}» выключен для KARA (/laptop off). /laptop ask или on — и повторите.")
             if self.hub.grants(only).get(str(task["id"])) == "no":
                 raise PermanentError(f"Вы ответили «Нет» на использование «{only}».")
-            raise Deferred(f"жду, пока «{only}» выйдет на связь (на ноутбуке: ярлык «Bruce - allow laptop»)",
+            raise Deferred(f"жду, пока «{only}» выйдет на связь (на ноутбуке: ярлык «KARA - allow laptop»)",
                            time.time() + 60)
         cp = (self.tasks.get(task["id"]) or task).get("checkpoint") or {}
         if self.vm is None or capability not in VM_CAPS:
@@ -765,7 +765,7 @@ async def encode_frames(frames_zip: Path, out_dir: Path, fps: int = 30) -> Path:
 
 
 async def idle_vm_check(s, now: float | None = None) -> str | None:
-    """Switch the VM off when Wayne switched it on and no remote job has run for IDLE_STOP_S."""
+    """Switch the VM off when KARA switched it on and no remote job has run for IDLE_STOP_S."""
     now = now or time.time()
     started = float(s.db.get_setting("vm_auto_started_at", 0) or 0)
     hub = getattr(s, "workers", None)

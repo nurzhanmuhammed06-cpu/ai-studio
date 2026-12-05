@@ -1,10 +1,10 @@
-# Bruce — guide for coding agents (Claude Code, Antigravity, GitHub Copilot, ChatGPT/Codex)
+# KARA — guide for coding agents (Claude Code, Antigravity, GitHub Copilot, ChatGPT/Codex)
 
 Read this first, then `docs/HANDOFF.md` (architecture and history, in Russian). In a self-improvement cycle you
-work in a copy of Bruce's sources; the change you leave there becomes a patch that is examined, reviewed,
+work in a copy of KARA's sources; the change you leave there becomes a patch that is examined, reviewed,
 deployed and watched, and rolled back if it makes things worse.
 
-## What Bruce is
+## What KARA is
 An autonomous AI studio the owner drives from Telegram and a web app: Python 3.13, asyncio, aiogram 3, aiohttp,
 SQLite (WAL). One process (`app/main.py`) runs the bot, the web app, the task executor and background loops.
 The owner speaks Russian: every text the owner sees (bot replies, web UI, notifications) is in Russian.
@@ -31,12 +31,12 @@ The owner speaks Russian: every text the owner sees (bot replies, web UI, notifi
    `bash .upgrade/exam.sh tests/test_x.py` for the tests you touched, then `bash .upgrade/exam.sh` for all.
    Fix and repeat until everything passes. Never claim tests passed if you did not run them.
 5. Keep the change focused: one improvement, not a rewrite. Do not touch `.upgrade/`.
-6. Bruce's tools (same MCP server): `server` runs a command on the real server (looking is free, changes ask
+6. KARA's tools (same MCP server): `server` runs a command on the real server (looking is free, changes ask
    the owner «Да»), `windows` (PowerShell), `gpu_python` (Python on a GPU), `bruce_chat` (talk to the live bot
    to check your change), `wait` (wait for a task they started). Use `run` (sandbox) for code and tests;
    use `server` only for what needs the real server, and never read or print `.env` or keys (docs/19-hands.md).
 
-## Working as the main developer (the owner talks to you through Bruce's chat)
+## Working as the main developer (the owner talks to you through KARA's chat)
 - The owner writes in the web chat or Telegram («добавь себе …», «исправь …», `/upgrade now текст`); each request
   becomes a plan item and a cycle where you are the developer. Read the request literally; if it is unclear, do the
   smallest useful part and say in the report what you need from the owner.

@@ -109,4 +109,4 @@ def test_commands_and_buttons(make_services):
     assert not wants_feedback({"status": "completed", "kind": "video", "deferred": True})
     from app.web import service_command
     reply, _ = service_command(s, 5, "self", "", "web")
-    assert "Bruce о себе" in reply
+    assert "KARA о себе" in reply

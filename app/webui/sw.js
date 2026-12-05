@@ -1,4 +1,4 @@
-// Bruce service worker: makes the web app installable as an app (Android, Windows, macOS).
+// KARA service worker: makes the web app installable as an app (Android, Windows, macOS).
 // It caches only the app's own shell (page, styles, script, icon); all data always comes from the server live.
 const SHELL = "bruce-shell-v1";
 const FILES = ["/", "/static/app.css", "/static/app.js", "/static/icon.svg", "/static/manifest.webmanifest"];

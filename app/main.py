@@ -72,7 +72,7 @@ async def mode_watch(s, bot: Bot, interval_s: float = 60) -> None:
 
 
 async def vm_watch(s, bot: Bot, interval_s: float = 300) -> None:
-    """Every 5 min: switch the Azure VM off when Wayne switched it on and remote work has stopped."""
+    """Every 5 min: switch the Azure VM off when KARA switched it on and remote work has stopped."""
     from .remote import idle_vm_check
     owner = s.settings.owner_telegram_ids[0]
     while True:
@@ -194,7 +194,7 @@ async def digest_watch(s, bot: Bot, interval_s: float = 300) -> None:
 
 
 async def bench_watch(s, bot: Bot, interval_s: float = 1800) -> None:
-    """Bruce Bench once a week when idle (plan 4.1, app/bench.py): the models' scores feed the queue order."""
+    """KARA Bench once a week when idle (plan 4.1, app/bench.py): the models' scores feed the queue order."""
     from . import bench
     await asyncio.sleep(3600)
     while True:
@@ -208,7 +208,7 @@ async def bench_watch(s, bot: Bot, interval_s: float = 1800) -> None:
 
 
 async def reflect_watch(s, interval_s: float = 600) -> None:
-    """Self-reflection (app/reflect.py): once a day Bruce reviews what went wrong and writes lessons."""
+    """Self-reflection (app/reflect.py): once a day KARA reviews what went wrong and writes lessons."""
     from . import reflect
     await asyncio.sleep(interval_s)
     while True:
@@ -248,7 +248,7 @@ async def run() -> None:
 
     s = build_services(settings)
     from .bugs import BugLogHandler
-    logging.getLogger().addHandler(BugLogHandler(s.db))  # exceptions anywhere in Bruce → bug control
+    logging.getLogger().addHandler(BugLogHandler(s.db))  # exceptions anywhere in KARA → bug control
     requeued = s.tasks.recover()
     if requeued:
         log.info("recovered %d interrupted tasks: %s", len(requeued), requeued)
@@ -284,7 +284,7 @@ async def run() -> None:
         try:
             await set_commands(bot)
             await bot.send_message(settings.owner_telegram_ids[0],
-                                   f"🟢 Wayne запущен. Моделей: {len(s.router.models)}. "
+                                   f"🟢 KARA запущена. Моделей: {len(s.router.models)}. "
                                    f"Режим: {s.modes.mode.value}. "
                                    f"Восстановлено задач: {len(requeued)}.", parse_mode=None)
         except Exception as e:  # noqa: BLE001 — e.g. owner has not pressed /start yet
@@ -318,7 +318,7 @@ async def supervise(main=run, *, base_delay_s: float = 5, max_delay_s: float = 3
         except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
             raise
         except Exception:  # noqa: BLE001
-            log.exception("Wayne crashed; restarting in %.0f s", delay)
+            log.exception("KARA crashed; restarting in %.0f s", delay)
         if asyncio.get_running_loop().time() - started > 600:
             delay = base_delay_s  # it ran fine for a while: start the backoff over
         await sleep(delay)

@@ -195,7 +195,7 @@ class WorkerHub:
             if p == "off":  # nothing of the owner's work; only updating the worker program itself
                 only += " AND json_extract(payload, '$.maintenance') = 1"
             elif p == "ask":  # only the tasks the owner said «Да» to for this computer
-                # plus Bruce's own maintenance of the worker program (updating it after a move of the core)
+                # plus KARA's own maintenance of the worker program (updating it after a move of the core)
                 ok = [int(k) for k, v in self.grants(worker).items() if v == "yes"]
                 only += (f" AND (task_id IN ({','.join('?' * len(ok))}) OR json_extract(payload, '$.maintenance') = 1)"
                          if ok else " AND json_extract(payload, '$.maintenance') = 1")
@@ -302,7 +302,7 @@ Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -Exec
 
 
 def agent_update_job(hub: WorkerHub, name: str, capabilities: list[str], info: dict, version: str) -> int | None:
-    """An old Windows agent (no self-update) gets one job that installs this Bruce's agent and restarts it.
+    """An old Windows agent (no self-update) gets one job that installs this KARA's agent and restarts it.
     The desktop worker of the same machine shares the file, so only the shell worker gets the job."""
     mine = str((info or {}).get("version") or "0")
     if not (version.isdigit() and mine.isdigit() and int(mine) < int(version) < 100):

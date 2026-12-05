@@ -1,7 +1,7 @@
-"""Upgrade control: Bruce improves his own code, on his own, with full freedom over it.
+"""Upgrade control: KARA improves his own code, on his own, with full freedom over it.
 
 One cycle (a task of kind "upgrade", started by the schedule, /upgrade now, or an idea in the backlog):
-0. sync     — first the server takes the newest code from GitHub (/update), so Bruce improves the same code the
+0. sync     — first the server takes the newest code from GitHub (/update), so KARA improves the same code the
               owner develops elsewhere (Claude Code); a conflict pauses self-improvement until they are merged;
 1. observe  — quality control's numbers: which kinds of tasks fail, retry, get low review scores or /recut,
               the owner's ideas (/upgrade idea …), what earlier cycles tried and how it ended;
@@ -67,9 +67,9 @@ RULES = (
     "не выводи ключи и личные данные в код, логи и наружу, не отправляй исходники и данные на сторонние сервисы.")
 
 PROPOSE_PROMPT = (
-    "Ты — upgrade control, отдел самоулучшения ИИ-студии Bruce (Telegram-бот на Python 3.13, aiogram, SQLite, "
+    "Ты — upgrade control, отдел самоулучшения ИИ-студии KARA (Telegram-бот на Python 3.13, aiogram, SQLite, "
     "задачи через executor, модели через router; папки: app — код, tests — тесты pytest, data — настройки "
-    "моделей). Твоя цель — чтобы Bruce со временем работал всё лучше: меньше ошибок и повторов, качественнее "
+    "моделей). Твоя цель — чтобы KARA со временем работал всё лучше: меньше ошибок и повторов, качественнее "
     "результаты, проще код, новые полезные возможности. Выбери ОДНО улучшение на этот цикл, самое полезное и "
     "реально выполнимое за одну правку (до нескольких сотен строк). Порядок важности: то, что чаще ломается или "
     "плохо оценивается; идеи владельца и отдела качества; упрощение; новые возможности. Не повторяй то, что "
@@ -132,14 +132,14 @@ NO_REGRESSION_TEST = ("НЕТ РЕГРЕССИОННОГО ТЕСТА: испр�
 PLAN_TASK = ("\n\nЗАДАНИЕ ЭТОГО ЦИКЛА ИЗ ПЛАНА ВЛАДЕЛЬЦА (пункт {n}): {text}\n"
              "Составь предложение именно для этого пункта (в idea укажи {n}). Если оно слишком большое для одной "
              "правки — верни title пустым и в \"parts\" — 2–6 шагов по порядку, каждый выполним и проверяем тестом "
-             "отдельно (Bruce сделает их циклами подряд). Если его нельзя сделать безопасно — верни title пустым, "
+             "отдельно (KARA сделает их циклами подряд). Если его нельзя сделать безопасно — верни title пустым, "
              "parts пустым и объясни в why, что мешает.")
 
 CODE_PROMPT = (
-    "Ты улучшаешь собственный код ИИ-студии Bruce. В этой папке — копия его исходников: app (код), tests "
+    "Ты улучшаешь собственный код ИИ-студии KARA. В этой папке — копия его исходников: app (код), tests "
     "(pytest), scripts, data. Задача этого цикла:\n{proposal}\n\n"
     "Сделай изменение полностью и аккуратно, в стиле существующего кода. Добавь или обнови тесты в tests/, "
-    "которые доказывают улучшение. Сначала прочитай AGENTS.md (устройство Bruce, правила, как проверять) и "
+    "которые доказывают улучшение. Сначала прочитай AGENTS.md (устройство KARA, правила, как проверять) и "
     "docs/HANDOFF.md. Проверяй сам в терминале (инструмент run): `bash .upgrade/exam.sh install` "
     "(один раз ставит зависимости), затем `bash .upgrade/exam.sh` или только нужные тесты `bash .upgrade/exam.sh "
     "tests/test_x.py`; исправляй и запускай снова, пока все тесты не пройдут. Не удаляй и не ослабляй существующие тесты, "
@@ -150,7 +150,7 @@ FIX_PROMPT = (
     "тесты прошли. Запусти `bash .upgrade/exam.sh` в терминале (инструмент run), исправляй и повторяй, пока всё не пройдёт.\n\nИтог экзамена:\n{exam}")
 
 REVIEW_PROMPT = (
-    "Ты — строгий ревьюер изменений, которые ИИ-студия Bruce сделала в своём коде сама. Изменение уже прошло "
+    "Ты — строгий ревьюер изменений, которые ИИ-студия KARA сделалаа в своём коде сама. Изменение уже прошло "
     "все тесты. Проверь: делает ли оно то, что заявлено; не ломает ли работу бота (запуск, задачи, Telegram); "
     "нет ли ключей и личных данных; не ослаблены ли тесты; не нарушает ли правила: " + RULES + "\n"
     'Ответь ТОЛЬКО JSON: {"verdict":"ship|reject","notes":"коротко, по-русски, что хорошо и что плохо"}.')
@@ -238,7 +238,7 @@ def log_entry(db, task_id: int, title: str, status: str, detail: str = "") -> No
 #         not_before, task (the cycle that took it), result}. Status: queued → working → deployed → kept | reverted,
 #         or failed | rejected | idle (could not be done), or dismissed (the owner removed it).
 # Cycles take the owner's plan first, in its order (priority, then position); with nothing due they choose
-# themselves and add what they took (and up to NEXT_MAX ideas for later) as Bruce's items the owner can dismiss.
+# themselves and add what they took (and up to NEXT_MAX ideas for later) as KARA's items the owner can dismiss.
 PLAN_KEY = "upgrade_plan"
 PRIORITIES = {"high": 0, "normal": 1, "low": 2}
 OPEN = ("queued", "working")
@@ -349,7 +349,7 @@ def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
 
 
 def add_bruce_ideas(db, texts: Any) -> list[int]:
-    """Ideas the cycle found for later: queued at the end, marked as Bruce's (the owner sees and may dismiss them)."""
+    """Ideas the cycle found for later: queued at the end, marked as KARA's (the owner sees and may dismiss them)."""
     if not isinstance(texts, list):
         return []
     have = {i["text"].strip().lower() for i in plan(db)}
@@ -411,7 +411,7 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
                  + (" — исчерпан, следующий плановый цикл подождёт" if used >= agent_budget(db) else ""))
     if blocked(db):
         lines.append("⏸ На паузе: код на GitHub и самоулучшения на сервере конфликтуют. Попросите Claude Code «слей "
-                     "самоулучшения Bruce», затем /update — пауза снимется сама.")
+                     "самоулучшения KARA», затем /update — пауза снимется сама.")
     can = db.get_setting("upgrade_canary")
     if can:
         left = max(0, float(can.get("len") or CANARY_S) - (time.time() - float(can["since"])))
@@ -427,7 +427,7 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
     if ii:
         lines.append("\nПлан улучшений (по порядку):")
         lines += [f"{i['n']}. {'❗' if i.get('priority') == 'high' else ''}{i['text'][:80]}"
-                  + (" (Bruce)" if i.get("source") == "bruce" else "") for i in ii[:8]]
+                  + (" (KARA)" if i.get("source") == "bruce" else "") for i in ii[:8]]
     lines.append("\n/upgrade on|off · /upgrade now [N или текст] · /upgrade idea текст · /upgrade drop N · "
                  "/upgrade top N · /upgrade every 12 · /upgrade agent auto|claude|agy|copilot|gpt|free")
     return "\n".join(lines)
@@ -698,7 +698,7 @@ class UpgradeControl:
                                     "prefer_agent": who, "skip_agents": skip})
         self.tasks.note(tid, "handoff", f"код пишет: {AGENT_LABELS.get(who, who)}")
         if self.claude is not None and who == "claude-code":
-            self.claude.approve(cid)  # the owner's Claude Code is worth spending on making Bruce better
+            self.claude.approve(cid)  # the owner's Claude Code is worth spending on making KARA better
         return cid
 
     def _end(self, task: dict[str, Any], title: str, status: str, detail: str) -> str:
@@ -769,7 +769,7 @@ class UpgradeControl:
                     extra += PLAN_TASK.format(n=planned["n"], text=planned["text"])
             else:
                 planned = None
-            from . import reflect  # Bruce's picture of himself from facts: improve the real weak spots
+            from . import reflect  # KARA's picture of himself from facts: improve the real weak spots
             try:
                 extra += "\n\nМой портрет из фактов (app/reflect.py):\n" + reflect.portrait(self.db)[:3000]
             except Exception:  # noqa: BLE001
@@ -810,7 +810,7 @@ class UpgradeControl:
             took = planned["n"] if planned else (prop.get("idea") if item(self.db, prop.get("idea") or "") else None)
             if took:
                 update_item(self.db, took, status="working", task=tid)
-            else:  # Bruce's own choice: it goes into the plan too, so the owner sees what is being done
+            else:  # KARA's own choice: it goes into the plan too, so the owner sees what is being done
                 update_item(self.db, add_idea(self.db, title, source="bruce"), status="working", task=tid)
             cp = self.tasks.update_checkpoint(tid, proposal=prop, stage="prepare")
             stage = "prepare"
@@ -960,7 +960,7 @@ def improve_from_text(s, chat_id: int, text: str) -> str:
     if not s.upgrade.sandbox.enabled:
         return "Чтобы менять свой код, мне нужна песочница для тестов (SANDBOX_TOKEN в .env)."
     if blocked(s.db):
-        return ("Самоулучшение на паузе: конфликт с изменениями на GitHub. Сначала «слей самоулучшения Bruce» "
+        return ("Самоулучшение на паузе: конфликт с изменениями на GitHub. Сначала «слей самоулучшения KARA» "
                 "в Claude Code или /update.")
     n = add_idea(s.db, text, source="владелец", priority="high")
     update_item(s.db, n, now=True)
@@ -1037,7 +1037,7 @@ PROBE_CHECKS = ("база данных", "песочница", "модели", "
 
 
 async def probe(s) -> list[str]:
-    """Synthetic traffic for the canary: the live self-checks that depend on Bruce's code (not on the weather:
+    """Synthetic traffic for the canary: the live self-checks that depend on KARA's code (not on the weather:
     workers, disk, installed agents). Returns the names of the checks that failed."""
     from . import selftest
     skip = tuple(name for name, _ in selftest.CHECKS if name not in PROBE_CHECKS)

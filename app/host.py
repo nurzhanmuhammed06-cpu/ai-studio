@@ -1,4 +1,4 @@
-"""Bruce on the server itself (the host, outside Docker), through the host service scripts/bruce_host.sh.
+"""KARA on the server itself (the host, outside Docker), through the host service scripts/bruce_host.sh.
 
 The bot (in its container) writes a request into var/host/<id>.req.json; a systemd path unit on the host runs
 the service, which answers in var/host/<id>.out.json. Two kinds of request:
@@ -151,7 +151,7 @@ def parse_env(text: str) -> tuple[str, str] | None:
     return None
 
 
-# an agent may ask for a key, never for what decides who the owner is or how Bruce's own doors are locked
+# an agent may ask for a key, never for what decides who the owner is or how KARA's own doors are locked
 AGENT_ENV_BLOCKED = re.compile(r"^(OWNER|ADMIN|WEB_PASSWORD|WORKER_TOKEN|SANDBOX_TOKEN|TELEGRAM|BOT_TOKEN|AGENT_|HOST_)")
 ENV_NAMES_CMD = "sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\\1/p' .env | sort"
 ENV_VALUES_CMD = "sed -nE '/^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/p' .env | sort"
@@ -211,7 +211,7 @@ class HostTasks:
                 raise Deferred("жду службу сервера", time.time() + 3)
             if not got.get("ok"):
                 raise PermanentError(f"не удалось записать {name}: {got.get('output') or 'ошибка'}")
-            return f"✅ {name} записан в .env. Bruce перезапускается, чтобы его увидеть (около минуты)."
+            return f"✅ {name} записан в .env. KARA перезапускается, чтобы его увидеть (около минуты)."
         if not (host_dir(d) / "pending" / f"{tid}.secret").exists():
             raise PermanentError("значение ключа не найдено (бот перезапускался до «Да»?) — пришлите его ещё раз")
         if not available(d):
@@ -219,8 +219,8 @@ class HostTasks:
             raise PermanentError("служба сервера не установлена: на сервере один раз выполните "
                                  "sudo bash scripts/install_updater.sh, потом пришлите ключ снова")
         who = cp.get("agent")
-        q = (f"{who} просит записать ключ {name} в .env на сервере и перезапустить Bruce. Значение вы не видите. Разрешить?"
-             if who else f"Записать {name} в .env на сервере и перезапустить Bruce?")
+        q = (f"{who} просит записать ключ {name} в .env на сервере и перезапустить KARA. Значение вы не видите. Разрешить?"
+             if who else f"Записать {name} в .env на сервере и перезапустить KARA?")
         if not approvals.ask(s.tasks, task, "setenv", q):
             drop_secret(d, tid)
             return f"Отменено: {name} не записан, значение удалено."

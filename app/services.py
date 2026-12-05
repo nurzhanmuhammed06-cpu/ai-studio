@@ -54,7 +54,7 @@ class Services:
     upgrade: Any = None  # UpgradeControl
     bot: Any = None  # the Telegram bot (set in main): approvals delete their messages in both places
     terminal: Any = None  # the agents' terminal (app/cli_agents.Terminal)
-    agent_tools: Any = None  # Bruce's tools for the agents (app/agent_tools.py; its server starts in main)
+    agent_tools: Any = None  # KARA's tools for the agents (app/agent_tools.py; its server starts in main)
 
 
 def merge_handlers(*groups: dict[str, Any]) -> dict[str, Any]:
@@ -138,7 +138,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     async def _probe():
         return await _upgrade_mod.probe(svc)
     upgrade.probe = _probe  # the synthetic canary (plan 2.5): live self-checks before and after a change
-    # Bruce's hands for the agents and the owner: commands on the server, keys into .env (app/host.py),
+    # KARA's hands for the agents and the owner: commands on the server, keys into .env (app/host.py),
     # Windows / GPU / live chat tools for the coding agents (app/agent_tools.py)
     from .agent_tools import AgentGpu, AgentTools
     from .host import HostTasks

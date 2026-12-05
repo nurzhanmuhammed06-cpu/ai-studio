@@ -1,4 +1,4 @@
-"""/update: Wayne updates itself from GitHub without SSH.
+"""/update: KARA updates itself from GitHub without SSH.
 
 The bot cannot rebuild its own container, so a small host service does it (scripts/wayne_updater.sh, run by
 systemd when var/update/request.json appears; installed once with `sudo bash scripts/install_updater.sh`):
@@ -105,7 +105,7 @@ def format_result(res: dict[str, Any]) -> str:
         return ("⚠️ Обновление с GitHub не встало: самоулучшения на сервере и новый код с GitHub меняют одни и те же "
                 "места. Работаю на прежней версии, самоулучшения на паузе до слияния.\n"
                 + ("Версия сервера отправлена на GitHub (ветка bruce/self-upgrades). Попросите Claude Code: "
-                   "«слей самоулучшения Bruce» — он объединит обе версии и проверит тестами, затем /update."
+                   "«слей самоулучшения KARA» — он объединит обе версии и проверит тестами, затем /update."
                    if res.get("shared") else
                    "Сервер не может отправить свою версию на GitHub (нет ключа с правом записи) — см. "
                    "docs/17-parallel.md, или отключите самоулучшение (/upgrade off) и пришлите вывод "
@@ -124,4 +124,4 @@ INSTALL_HELP = (
     "Чтобы /update заработал, один раз включите службу обновления на сервере (Oracle A1):\n"
     "ssh -t -i a1_ssh ubuntu@130.61.170.124 'cd ~/ai-studio && git pull && "
     "sudo bash scripts/install_updater.sh'\n"
-    "После этого обновлять Bruce можно одной командой /update.")
+    "После этого обновлять KARA можно одной командой /update.")

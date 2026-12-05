@@ -1,4 +1,4 @@
-"""Browser agent (`/web задача`): Wayne opens sites in headless Chromium on the server and works step by step.
+"""Browser agent (`/web задача`): KARA opens sites in headless Chromium on the server and works step by step.
 
 Each step the page is described to a free model (URL, title, visible text, numbered clickable elements)
 and the model answers with one JSON action: goto, click, type, press, scroll, back or done. Safety:
@@ -7,7 +7,7 @@ and the model answers with one JSON action: goto, click, type, press, scroll, ba
   first asks the owner "Да / Нет" in Telegram (approvals.py); a "Нет" is told to the model, which continues
   another way;
 - at most MAX_STEPS steps per task; the final page is sent as a screenshot;
-- captchas are never solved or bypassed by Wayne. A captcha picture with letters is sent to the owner, who
+- captchas are never solved or bypassed by KARA. A captcha picture with letters is sent to the owner, who
   types the answer in Telegram (the page stays open meanwhile, so the answer still fits); an interactive
   captcha (reCAPTCHA, hCaptcha, Cloudflare) stops the task with a link and the remaining steps for the owner.
 Progress (actions so far, current URL, pending action) is kept in the checkpoint, so after an approval or
@@ -100,7 +100,7 @@ def is_risky(action: dict[str, Any], el: dict[str, Any] | None) -> bool:
 def describe(action: dict[str, Any], el: dict[str, Any] | None, url: str) -> str:
     target = f"«{el['text']}»" if el and el.get("text") else "элемент"
     what = {"click": f"нажать {target}", "press": "нажать Enter", "type": f"ввести текст в {target} и отправить"}
-    return f"Wayne хочет {what.get(action['action'], action['action'])} на странице\n{url}" + \
+    return f"KARA хочет {what.get(action['action'], action['action'])} на странице\n{url}" + \
         (f"\nЗачем: {action['why']}" if action.get("why") else "")
 
 
@@ -142,7 +142,7 @@ class WebAgent:
         try:
             from playwright.async_api import async_playwright
         except ImportError as e:
-            raise PermanentError("В контейнере нет браузера (Playwright). Обновите Wayne с INSTALL_BROWSER=1.") from e
+            raise PermanentError("В контейнере нет браузера (Playwright). Обновите KARA с INSTALL_BROWSER=1.") from e
         task = self.tasks.get(task["id"]) or task
         tid = task["id"]
         cp = task.get("checkpoint") or {}

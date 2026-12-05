@@ -7,7 +7,7 @@
 The coding agent hands a task to the first enabled CLI; if it fails or hits a limit, the next one takes over,
 and the free-model agent always finishes by running and checking the result in the sandbox.
 
-Every agent works like a developer at a terminal: besides its file tools it gets Bruce's terminal, the MCP
+Every agent works like a developer at a terminal: besides its file tools it gets KARA's terminal, the MCP
 server app/sandbox_mcp.py, whose `run` tool executes bash in the isolated sandbox container (no secrets, only
 the project folders) in the agent's own project folder. So agents run tests, install packages, read errors and
 fix them until the tests pass. The CLIs themselves get an environment without the bot's secrets.
@@ -36,10 +36,10 @@ TERMINAL_HINT = (
     "Не запускай интерактивные программы; серверы — только с `timeout N` или в фоне. Не говори, что проверил, "
     "если не запускал.")
 BRUCE_HINT = (
-    "\n\nЕщё у тебя есть инструменты Bruce (тот же MCP-сервер `sandbox`): `server` — команда на самом сервере "
-    "Bruce (docker compose, логи, диск, git; всё, что меняет сервер, сначала спрашивает «Да» у владельца), "
+    "\n\nЕщё у тебя есть инструменты KARA (тот же MCP-сервер `sandbox`): `server` — команда на самом сервере "
+    "KARA (docker compose, логи, диск, git; всё, что меняет сервер, сначала спрашивает «Да» у владельца), "
     "`windows` — PowerShell на Windows-машине, `gpu_python` — Python на видеокарте, `bruce_chat` — написать "
-    "живому Bruce как владелец и проверить ответ, `wait` — дождаться долгой задачи. Ключи и .env не читай и не "
+    "живому KARA как владелец и проверить ответ, `wait` — дождаться долгой задачи. Ключи и .env не читай и не "
     "печатай. Если «Да» не дали — сделай иначе или напиши в отчёте, что нужно от владельца.")
 BRUCE_TOOL_NAMES = ("server", "env", "windows", "gpu_python", "bruce_chat", "wait")
 SECRETS_HIDDEN = ("`env` — имена ключей из .env (list) и просьба владельцу записать ключ (set, он ответит «Да»). "
@@ -80,7 +80,7 @@ async def communicate_live(proc, lid: int, timeout_s: float) -> tuple[bytes, byt
     return bytes(out), bytes(err)
 
 class Terminal:
-    """Bruce's terminal for the CLI agents: per-run MCP config pointing at the sandbox container.
+    """KARA's terminal for the CLI agents: per-run MCP config pointing at the sandbox container.
 
     The sandbox sees the projects folder as its root, so a project folder is addressed relative to it; work
     outside it (the brains' empty scratch folders) gets a scratch folder in the sandbox instead."""
@@ -334,7 +334,7 @@ class AntigravityAgent(CLIAgent):
     """Google Antigravity CLI (`agy`, successor of Gemini CLI) under the owner's Google AI plan (Google One).
 
     Headless `agy -p` is allowed by Google's terms and uses the plan's quota. Runs in --mode accept-edits:
-    it edits files in the project folder and runs commands through Bruce's terminal (the `sandbox` MCP server
+    it edits files in the project folder and runs commands through KARA's terminal (the `sandbox` MCP server
     in the project's .agents/mcp_config.json, written for the run and removed afterwards). /agy on|off."""
     name = "antigravity"
     setting = "agy_on"
@@ -352,7 +352,7 @@ class AntigravityAgent(CLIAgent):
 
     def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
         cmd = [self.path, "-p", prompt, "--output-format", "json", "--mode", "accept-edits"]
-        if term:  # headless agy auto-denies MCP tools unless allowed; only Bruce's own server, its own shell stays denied
+        if term:  # headless agy auto-denies MCP tools unless allowed; only KARA's own server, its own shell stays denied
             cmd += ["--settings", json.dumps({"permissions": {"allow": ["mcp(sandbox/*)"]}})]
         return cmd
 
@@ -402,7 +402,7 @@ class AntigravityAgent(CLIAgent):
 class CopilotAgent(CLIAgent):
     """GitHub Copilot CLI (`copilot -p`) under the owner's Copilot plan (Copilot Student from the GitHub Student
     Pack). The plan's monthly AI credits are small, so it stands third: after Claude Code and Antigravity, before
-    ChatGPT/Codex. Its own shell is denied: commands go through Bruce's terminal (`--additional-mcp-config`).
+    ChatGPT/Codex. Its own shell is denied: commands go through KARA's terminal (`--additional-mcp-config`).
     Login once on the server (`copilot`, then /login) with HOME=var/copilot-home, or put the owner's own
     fine-grained token with the "Copilot Requests" permission into COPILOT_GITHUB_TOKEN. /copilot on|off."""
     name = "copilot"
@@ -434,11 +434,11 @@ BRAIN_COOLDOWN_S = 30 * 60
 
 
 class GPTBrain:
-    """ChatGPT as Wayne's "brain": understanding requests, chat answers, plans, summaries and reviews.
+    """ChatGPT as KARA's "brain": understanding requests, chat answers, plans, summaries and reviews.
 
     Runs `codex exec` read-only in an empty folder under the owner's own ChatGPT login (no API key, no
     extra cost beyond the plan). Bulk work (writing files, plan steps) stays on the free models. If ChatGPT
-    hits its plan limit or fails, Wayne falls back to the free models and leaves ChatGPT alone for 30 minutes.
+    hits its plan limit or fails, KARA falls back to the free models and leaves ChatGPT alone for 30 minutes.
     Switched with /brain gpt|free (default: gpt whenever the Codex CLI is installed and /gpt is on).
     """
 
@@ -548,12 +548,12 @@ def denied_without_answer(out: str) -> bool:
 
 
 class AgyBrain:
-    """Antigravity (Google One) for Wayne's heaviest thinking: game design documents, the code of Unity games
+    """Antigravity (Google One) for KARA's heaviest thinking: game design documents, the code of Unity games
     and its fixes, Blender/GIMP scripts, plans of big tasks (calls marked heavy=True).
 
     Everyday calls (chat, routing, judges) stay on the fast free models so they do not eat the plan's quota,
     and at most AGY_BRAIN_DAILY heavy calls a day go here, leaving the rest for coding in /deep and /code.
-    On a limit or an error Wayne falls back to the free models and leaves Antigravity alone for 30 minutes.
+    On a limit or an error KARA falls back to the free models and leaves Antigravity alone for 30 minutes.
     /brain agy on|off (default on whenever Antigravity is installed and /agy is on).
     """
     USAGE_NAME = "antigravity-brain"

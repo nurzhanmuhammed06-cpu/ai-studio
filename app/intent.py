@@ -50,17 +50,17 @@ ROUTER_PROMPT = (
     "video — сделать ролик/видео; "
     "code — написать, запустить, протестировать или отладить программу, скрипт, бота, API (код надо запускать); "
     "web — найти что-то в интернете или выполнить действия на сайте; "
-    "fix — исправить ошибку или баг в самом Bruce (в его задаче, системе, приложении, самоулучшении), о которой "
+    "fix — исправить ошибку или баг в самой KARA (в её задаче, системе, приложении, самоулучшении), о которой "
     "шла речь (например «можешь сам исправить?» после сообщения об ошибке); "
-    "improve — изменить, улучшить или дополнить самого Bruce (его код, команды, веб-приложение, отделы, "
+    "improve — изменить, улучшить или дополнить саму KARA (её код, команды, веб-приложение, отделы, "
     "возможности), например «добавь себе …», «научись …», «сделай, чтобы ты сам …». "
     'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code|fix|improve","project":"название проекта или null"}'
 )
 
 
-# «добавь в себя …», «улучши себя», «научись …», «сделай, чтобы ты умел …», «измени Bruce: …»: a change to Bruce
+# «добавь в себя …», «улучши себя», «научись …», «сделай, чтобы ты умел …», «измени KARA: …»: a change to KARA
 SELF_IMPROVE = re.compile(r"((добав|улучш|измен|передела|доработ|допиш|встро|подключ|научи)\w*\s+(в\s+)?"
-                          r"(себ[яе]|сам\w*\s+себя|bruce|брюс\w*)\b|"
+                          r"(себ[яе]|сам\w*\s+себя|kara|кар[аеуы]|bruce|брюс\w*)\b|"
                           r"(научись|самоулучш\w*|улучши\s+свой\s+код|сделай,?\s+чтобы\s+ты\s+(умел|мог|сам))|"
                           r"(в\s+себя|себе)\s+(функци|возможност|команд|инструмент|умени))", re.S)
 SELF_FIX = re.compile(r"((исправ|почин|пофикс|устрани|fix)\w*.{0,40}(баг|ошибк|сбой|bug)|"
@@ -71,9 +71,9 @@ SELF_FIX = re.compile(r"((исправ|почин|пофикс|устрани|fi
 def quick_intent(text: str) -> str | None:
     t = text.lower()
     if SELF_FIX.search(t) and not re.search(CODE_THING, t) and not re.search(MY_THING, t):
-        return "fix"  # a bug in Bruce himself: bug control
+        return "fix"  # a bug in KARA herself: bug control
     if SELF_IMPROVE.search(t) and not re.search(MY_THING, t):
-        return "improve"  # a change to Bruce himself: upgrade control
+        return "improve"  # a change to KARA herself: upgrade control
     if re.search(EDIT, t) and re.search(MY_THING, t):
         return "project_edit"
     if re.search(CREATE, t) and re.search(VIDEO, t) or re.search(r"озвуч", t):

@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Bruce</title>
+<title>KARA</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icon.svg">
@@ -17,7 +17,7 @@
 <div id="login" class="login hidden">
   <form class="login-card" id="loginForm">
     <img src="/static/icon.svg" alt="" class="login-logo">
-    <h1>Bruce</h1>
+    <h1>KARA</h1>
     <p class="muted">Ваша AI-студия</p>
     <input type="password" id="password" placeholder="Пароль (WEB_PASSWORD)" autocomplete="current-password" required>
     <button class="btn primary" type="submit">Войти</button>
@@ -27,7 +27,7 @@
 
 <div id="app" class="app hidden">
   <aside class="sidebar" id="sidebar">
-    <div class="brand"><img src="/static/icon.svg" alt=""><span>Bruce</span><span class="live" id="liveDot" title="связь"></span></div>
+    <div class="brand"><img src="/static/icon.svg" alt=""><span>KARA</span><span class="live" id="liveDot" title="связь"></span></div>
     <button class="btn primary wide" id="newChat">＋ Новый чат</button>
     <nav class="nav" id="nav">
       <a data-view="chat" class="active">💬<span>Чат</span></a>
@@ -59,7 +59,7 @@
         <div class="attached" id="attached"></div>
         <form class="composer" id="composer">
           <label class="icon-btn" title="Прикрепить файлы">📎<input type="file" id="fileInput" multiple hidden></label>
-          <textarea id="input" rows="1" placeholder="Сообщение для Bruce · / — команды"></textarea>
+          <textarea id="input" rows="1" placeholder="Сообщение для KARA · / — команды"></textarea>
           <button class="send" id="sendBtn" type="submit" aria-label="Отправить">➤</button>
         </form>
       </div>
@@ -79,20 +79,20 @@
     <section class="view hidden" id="view-plan">
       <div class="plan-cols">
         <div>
-          <h2>🧬 План улучшений Bruce</h2>
+          <h2>🧬 План улучшений KARA</h2>
           <div class="card small" id="upStatus"></div>
           <form class="card addform" id="ideaForm">
-            <textarea id="ideaText" rows="2" placeholder="Что улучшить в Bruce? Например: монтаж быстрее, лучше шутки в роликах…" required></textarea>
+            <textarea id="ideaText" rows="2" placeholder="Что улучшить в KARA? Например: монтаж быстрее, лучше шутки в роликах…" required></textarea>
             <div class="row">
               <select id="ideaPrio"><option value="high">❗ Срочно</option><option value="normal" selected>Обычно</option><option value="low">Потом</option></select>
               <label class="small muted">не раньше <input type="datetime-local" id="ideaWhen"></label>
               <button class="btn primary">Добавить в план</button>
             </div>
           </form>
-          <div class="muted small hint">Перетаскивайте пункты (или ↑↓), чтобы задать порядок. Bruce берёт их сверху вниз; свои находки добавляет в конец с пометкой «Bruce».</div>
+          <div class="muted small hint">Перетаскивайте пункты (или ↑↓), чтобы задать порядок. KARA берёт их сверху вниз; свои находки добавляет в конец с пометкой «KARA».</div>
           <div class="list" id="planList"></div>
           <details class="hist"><summary>История улучшений</summary><div class="list" id="planHist"></div></details>
-          <h2>🐞 Ошибки <span class="muted small">Bruce сам находит и исправляет</span></h2>
+          <h2>🐞 Ошибки <span class="muted small">KARA сама находит и исправляет</span></h2>
           <div class="card small" id="bugStatus"></div>
           <div class="list" id="bugList"></div>
         </div>

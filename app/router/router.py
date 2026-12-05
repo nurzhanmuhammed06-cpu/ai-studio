@@ -218,7 +218,7 @@ class ModelRouter:
         return 3 if r["fail"] > 0.5 else 1 if r["fail"] > 0.25 else 0
 
     def effective_quality(self, m: ModelSpec) -> int:
-        """Configured quality, minus today's failures, plus the weekly Bruce Bench result (plan 4.1/4.2)."""
+        """Configured quality, minus today's failures, plus the weekly KARA Bench result (plan 4.1/4.2)."""
         from .. import bench
         try:
             b = bench.bonus(self.db, m.id)

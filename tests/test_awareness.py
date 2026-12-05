@@ -1,4 +1,4 @@
-"""Chat answers see what Wayne is doing: active tasks, finished results, approvals, the VM."""
+"""Chat answers see what KARA is doing: active tasks, finished results, approvals, the VM."""
 import pytest
 
 from app.azure_vm import remember_power

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare a fresh Ubuntu server for Wayne (AWS, Oracle, anything): swap, Docker, the code.
+# Prepare a fresh Ubuntu server for KARA (AWS, Oracle, anything): swap, Docker, the code.
 # Run as the normal user (ubuntu):
 #   curl -fsSL https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/scripts/bootstrap_server.sh | bash
 set -euo pipefail

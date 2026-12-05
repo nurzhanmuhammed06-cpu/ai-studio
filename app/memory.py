@@ -134,7 +134,7 @@ class Memory:
         return out
 
     def elsewhere(self, chat_id: int, *, hours: float = 48, limit: int = 12, now: float | None = None) -> str:
-        """The owner's other chats (Telegram and every web chat are one Bruce): their latest turns, so a question in
+        """The owner's other chats (Telegram and every web chat are one KARA): their latest turns, so a question in
         one place knows what was said in another."""
         since = (now or time.time()) - hours * 3600
         rows = self.db.all("SELECT chat_id, role, content, at FROM dialog WHERE chat_id<>? AND at>? "
@@ -142,7 +142,7 @@ class Memory:
         lines = []
         for r in reversed(rows):
             where = f"веб-чат {-9_000_000 - r['chat_id']}" if r["chat_id"] <= -9_000_000 else "Telegram"
-            who = "владелец" if r["role"] == "user" else "Bruce"
+            who = "владелец" if r["role"] == "user" else "KARA"
             text = " ".join(r["content"].split())
             lines.append(f"[{time.strftime('%d.%m %H:%M', time.localtime(r['at']))}, {where}] {who}: "
                          f"{text[:300] + ('…' if len(text) > 300 else '')}")

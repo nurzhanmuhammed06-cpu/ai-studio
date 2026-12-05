@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create Wayne's temporary AWS server from AWS CloudShell (no clicking through the EC2 wizard).
+# Create KARA's temporary AWS server from AWS CloudShell (no clicking through the EC2 wizard).
 # In the AWS console (any region; the server goes to Frankfurt) open CloudShell and run:
 #   curl -fsSL https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/scripts/aws_create_server.sh | bash -s -- "ssh-ed25519 AAAA... "
 # The argument is the public key from the old server (cat ~/.ssh/aws_wayne.pub). The new server installs
@@ -8,7 +8,7 @@ set -euo pipefail
 # A new free-plan account may be locked to the region it opened in (e.g. ap-southeast-2): then pass REGION=that.
 PUBKEY="${1:?usage: aws_create_server.sh \"ssh-ed25519 AAAA...\"}"
 TYPE="${TYPE:-c7i-flex.large}"
-# CloudShell sets the region of the console page (it may be Sydney); Wayne lives in Frankfurt unless REGION is given.
+# CloudShell sets the region of the console page (it may be Sydney); KARA lives in Frankfurt unless REGION is given.
 export AWS_DEFAULT_REGION="${REGION:-eu-central-1}" AWS_REGION="${REGION:-eu-central-1}"
 BOOT="https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/claude/fervent-cerf-3az1e7/scripts/bootstrap_server.sh"
 
@@ -28,7 +28,7 @@ VPC=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[
 SG=$(aws ec2 describe-security-groups --filters Name=group-name,Values=wayne-ssh Name=vpc-id,Values="$VPC" \
        --query 'SecurityGroups[0].GroupId' --output text)
 if [ "$SG" = "None" ]; then
-  SG=$(aws ec2 create-security-group --group-name wayne-ssh --description "SSH for Wayne" --vpc-id "$VPC" \
+  SG=$(aws ec2 create-security-group --group-name wayne-ssh --description "SSH for KARA" --vpc-id "$VPC" \
          --query GroupId --output text)
   aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 22 --cidr 0.0.0.0/0 >/dev/null
 fi

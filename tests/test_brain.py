@@ -1,4 +1,4 @@
-"""ChatGPT (Codex CLI under the owner's plan) as Wayne's brain, with fallback to the free models."""
+"""ChatGPT (Codex CLI under the owner's plan) as KARA's brain, with fallback to the free models."""
 import os
 import stat
 import time

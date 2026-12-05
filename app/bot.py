@@ -42,12 +42,12 @@ VIDEO_ACCEPTED = (" Без Claude: напишу сценарий, озвучу, 
 STATUS_ICON = {"pending": "🕓", "running": "⚙️", "paused": "⏸", "waiting": "⏳",
                "failed": "❌", "completed": "✅", "cancelled": "🚫"}
 
-HELP = """<b>Wayne</b> · Autonomous AI Studio
+HELP = """<b>KARA</b> · Autonomous AI Studio
 Просто напишите, что нужно сделать — я создам задачу и пришлю результат.
 
-<b>Система</b>: /ping · /status /health /stop /resume /emergency_stop · /update (обновить Wayne с GitHub) · /upgrade — самоулучшение (on/off, now, idea) · /bugs — ошибки: Bruce сам их находит и исправляет
+<b>Система</b>: /ping · /status /health /stop /resume /emergency_stop · /update (обновить KARA с GitHub) · /upgrade — самоулучшение (on/off, now, idea) · /bugs — ошибки: KARA сама их находит и исправляет
 <b>Задачи</b>: /tasks /queue /task ID /cancel ID /pause ID /resume_task ID · /schedule — по расписанию (каждый день 9:00 …)
-<b>Мозг Wayne</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
+<b>Мозг KARA</b>: /brain gpt · /brain free (кто понимает запросы, отвечает и планирует) · /brain agy on|off (Antigravity для тяжёлых задач)
 <b>Модели</b>: /model (выбрать кнопкой) /models /providers /model_mode [режим] /usage
 <b>Сильные агенты</b> (ваши подписки): /agy on|off (Antigravity, Google One) · /copilot on|off (GitHub Copilot) · /gpt on|off (ChatGPT/Codex) · /claude on|off (Claude Code)
 Кто пишет код при самоулучшении: /upgrade agent auto|claude|agy|copilot|gpt|free
@@ -61,11 +61,11 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 <b>Браузер</b>: /web задача (сайты, клики, формы; важное — только после вашего «Да»)
 <b>Подтверждения</b>: /approvals (вопросы с кнопками «Да / Нет») · /answer ID текст (например, капча)
 <b>Свои проекты</b>: /import (список архивов на сервере) · /import имя
-<b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (Wayne и сам включает её под задачу и выключает после)
+<b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (KARA и сам включает её под задачу и выключает после)
 <b>Монтаж</b>: пришлите видео/фото/музыку (попадут в корзину /bin) → /edit что сделать · /recut ID правки · /trailer ID_игры — трейлер Unity-игры
 Стоки (Pixabay) монтажёр ищет сам; мемы (GIPHY) — если попросите: «/edit … с мемами»
 <b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu
-<b>Рабочие</b>: /workers · /laptop (ваш ноутбук: on/ask/off) · /win команда (PowerShell на Windows-машине) · /pc задача (Wayne сам кликает и печатает на экране Windows-машины)
+<b>Рабочие</b>: /workers · /laptop (ваш ноутбук: on/ask/off) · /win команда (PowerShell на Windows-машине) · /pc задача (KARA сама кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
 
@@ -74,8 +74,8 @@ HELP = """<b>Wayne</b> · Autonomous AI Studio
 
 BOT_COMMANDS = [
     ("ping", "Проверить доступность"), ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
-    ("health", "Здоровье сервера"), ("update", "Обновить Wayne"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "Bruce о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (Bruce Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("health", "Здоровье сервера"), ("update", "Обновить KARA"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "KARA о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (KARA Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"),
     ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -254,7 +254,7 @@ def build_router(s: Services) -> Router:
             await m.answer("Ни один провайдер не настроен.")
             return
         await m.answer("Какой моделью работать? Выбранная пробуется первой; если у неё кончился лимит, "
-                       "Wayne сам переходит на следующую.", reply_markup=model_keyboard())
+                       "KARA сама переходит на следующую.", reply_markup=model_keyboard())
 
     @r.callback_query(F.data.startswith("md:"))
     async def model_chosen(c: CallbackQuery):
@@ -466,7 +466,7 @@ def build_router(s: Services) -> Router:
                  for w in mine]
         await m.answer("💻 Ваш компьютер\n" + "\n".join(lines)
                        + "\n\n/laptop on — без вопросов · /laptop ask — спрашивать · /laptop off — не трогать.\n"
-                       "На самом ноутбуке: ярлык «Bruce - stop laptop» выключает рабочего совсем.", parse_mode=None)
+                       "На самом ноутбуке: ярлык «KARA - stop laptop» выключает рабочего совсем.", parse_mode=None)
 
     @r.message(Command("project"))
     async def project(m: Message, command: CommandObject):
@@ -707,7 +707,7 @@ def build_router(s: Services) -> Router:
             hint = ("\n\nЧтобы ChatGPT заработал, на сервере один раз: в .env INSTALL_CODEX=1 и "
                     "CODEX_ENABLED=true, затем\ndocker compose build studio && docker compose up -d\n"
                     "docker compose exec studio codex login --device-auth")
-        await m.answer(f"Мозг Wayne: {b.status()}\nТяжёлые задачи (дизайн игр, код Unity, планы): "
+        await m.answer(f"Мозг KARA: {b.status()}\nТяжёлые задачи (дизайн игр, код Unity, планы): "
                        f"{heavy.status()}{hint}\n\n/brain agy on|off — Antigravity для тяжёлых задач", parse_mode=None)
 
     @r.message(Command("update"))
@@ -1189,7 +1189,7 @@ def build_dispatcher(s: Services) -> Dispatcher:
     return dp
 
 
-BOT_NAME = "Wayne"
+BOT_NAME = "KARA"
 
 
 async def set_commands(bot: Bot) -> None:

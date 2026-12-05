@@ -2,7 +2,7 @@
 
 Two ways in:
 - AZURE_VM_RELAY_URL (works for university tenants that forbid app registrations): a tiny Azure Function
-  (azure/vm_relay) runs with its own managed identity that may only start/stop/read this VM; Wayne calls its
+  (azure/vm_relay) runs with its own managed identity that may only start/stop/read this VM; KARA calls its
   URL (with the function key). See azure/vm_relay/setup.sh.
 - A service principal, as below.
 

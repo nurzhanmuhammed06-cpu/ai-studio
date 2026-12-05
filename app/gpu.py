@@ -1,4 +1,4 @@
-"""Free GPU on Kaggle (30 h a week of a T4): Wayne starts a private Kaggle notebook when a GPU task comes in.
+"""Free GPU on Kaggle (30 h a week of a T4): KARA starts a private Kaggle notebook when a GPU task comes in.
 
 The notebook joins the owner's Tailscale network (userspace mode, ephemeral auth key), downloads
 worker/agent.py and runs it with --gpu: the same pull model as the Windows VM, capability "gpu". It exits
@@ -34,7 +34,7 @@ GPU_HELP = ("Видеокарта Kaggle не настроена. Нужны в 
             "Settings → Keys → Generate auth key: Reusable + Ephemeral). Подробно: docs/10-gpu.md.")
 AGENT_URL = "https://raw.githubusercontent.com/nurzhanmuhammed06-cpu/ai-studio/{branch}/worker/agent.py"
 
-BOOT = r'''# Wayne GPU worker. Started by Wayne; private. It connects to Wayne over Tailscale, does GPU jobs
+BOOT = r'''# KARA GPU worker. Started by KARA; private. It connects to KARA over Tailscale, does GPU jobs
 # (pictures, upscaling, subtitles, music) and stops by itself when there is no work.
 import json, os, subprocess, sys, tarfile, time, urllib.request
 CFG = json.loads(%(cfg)r)

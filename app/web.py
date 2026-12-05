@@ -1,4 +1,4 @@
-"""Bruce web app: chat like ChatGPT/Claude, commands, tasks and live monitoring of the VM, workers and models.
+"""KARA web app: chat like ChatGPT/Claude, commands, tasks and live monitoring of the VM, workers and models.
 
 Served by the same aiohttp server as the worker API (WORKER_API_PORT, 8787), reached over Tailscale from the
 owner's phone and laptop. It is on only when WEB_PASSWORD is set in .env.
@@ -7,7 +7,7 @@ Security: one owner password (WEB_PASSWORD) → an HMAC-signed session cookie (H
 30 days); five wrong passwords from one address lock it for 10 minutes; every state-changing call must carry
 the X-Bruce header (a cross-site form cannot set it); files are served only from inside the data folder.
 
-Each web conversation is its own chat for Bruce (chat_id = WEB_CHAT_BASE - conv_id): its own dialogue memory and
+Each web conversation is its own chat for KARA (chat_id = WEB_CHAT_BASE - conv_id): its own dialogue memory and
 its own editing bin. Answers are the tasks' results; approvals and questions of web tasks also go to Telegram.
 """
 from __future__ import annotations
@@ -80,7 +80,7 @@ COMMANDS = [  # shown in the command palette of the web app
     ("pc", "Управлять экраном (VM или ноутбук)"), ("win", "Команда PowerShell на Windows"),
     ("plan", "Разбить на план и выполнить"), ("schedule", "По расписанию: /schedule каждый день 9:00 …"), ("cancel", "Отменить задачу: /cancel ID"),
     ("answer", "Ответить задаче: /answer ID текст"), ("bin", "Монтажная корзина (/bin clear)"),
-    ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить Bruce с GitHub"),
+    ("upgrade", "Самоулучшение: on|off|now|idea|agent"), ("update", "Обновить KARA с GitHub"),
     ("laptop", "Ноутбук: on|ask|off"), ("claude", "Claude Code: on|off"), ("agy", "Antigravity: on|off"), ("copilot", "GitHub Copilot: on|off"),
     ("agents", "Агенты на сервере: server ask|trust|off, secrets on|off"), ("setenv", "Ключ в .env: /setenv ИМЯ значение"),
     ("gpt", "ChatGPT: on|off"), ("stop", "Не брать новые задачи"), ("resume", "Снова работать"),
@@ -113,7 +113,7 @@ def init(db) -> None:
         db.conn.executescript(SCHEMA)
 
 
-SYSTEM_CONV_TITLE = "🔔 Уведомления Bruce"
+SYSTEM_CONV_TITLE = "🔔 Уведомления KARA"
 
 
 def system_conv(db) -> int:
@@ -153,7 +153,7 @@ def say_as(db, cid: int, role: str, text: str, task_id: int | None = None) -> in
 
 
 def say_in_chat(db, chat_id: int, text: str, task_id: int | None = None) -> int | None:
-    """A message from Bruce into a web conversation (e.g. a scheduled task started)."""
+    """A message from KARA into a web conversation (e.g. a scheduled task started)."""
     init(db)
     cid, now = conv_of(chat_id), time.time()
     if not db.one("SELECT id FROM web_convs WHERE id=?", (cid,)):
@@ -354,7 +354,7 @@ class WebApp:
 
     # ---- conversations ----
     async def me(self, _request: web.Request):
-        return web.json_response({"ok": True, "name": "Bruce", "commands": all_commands()})
+        return web.json_response({"ok": True, "name": "KARA", "commands": all_commands()})
 
     async def convs(self, request: web.Request):
         q = request.query.get("q", "").strip()[:200].replace("%", "").replace("_", "")
@@ -563,7 +563,7 @@ class WebApp:
         return web.json_response({"ok": True})
 
     async def client_error(self, request: web.Request):
-        """A JavaScript error in the owner's browser: into bug control, like any other error of Bruce."""
+        """A JavaScript error in the owner's browser: into bug control, like any other error of KARA."""
         from . import bugs
         data = await _json(request)
         msg = str(data.get("message") or "")[:1000]
@@ -982,7 +982,7 @@ def agents_command(s, rest: str, actor: str) -> str:
             "/agents server ask — спрашивать «Да» · /agents server trust — без вопросов · /agents server off — запретить\n"
             f"Значения ключей агентам: {'ВИДНЫ' if host.secrets_on(s.db) else 'скрыты'} "
             "(/agents secrets on|off). Ключи через инструмент env: имена видны, запись — после «Да».\n"
-            "Ещё у агентов: Windows-машина (PowerShell), видеокарта (Python на Kaggle), живой чат с Bruce.")
+            "Ещё у агентов: Windows-машина (PowerShell), видеокарта (Python на Kaggle), живой чат с KARA.")
 
 
 def telegram_commands() -> set[str]:
@@ -1143,7 +1143,7 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
         if ok and is_web_chat(chat):
             s.db.set_setting("update_reply_chat", chat)  # main.update_watch answers here too
         s.db.audit(actor, "update", "ADMIN", None, "requested")
-        return ("🔄 Проверяю обновления. Результат пришлю сюда, в «Уведомления» и в Telegram (Bruce может "
+        return ("🔄 Проверяю обновления. Результат пришлю сюда, в «Уведомления» и в Telegram (KARA может "
                 "перезапуститься на пару минут)." if ok else "Обновление уже идёт.", None)
     if word == "upgrade":
         w, r = (rest.split(None, 1) + ["", ""])[:2]  # a new line after "now" separates too

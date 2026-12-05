@@ -1,13 +1,13 @@
 """The coding agents' terminal: a tiny MCP server (stdio, standard library only) with one tool, `run`.
 
-Claude Code, ChatGPT (Codex) and Antigravity start it as their MCP server. Every command goes to Bruce's
+Claude Code, ChatGPT (Codex) and Antigravity start it as their MCP server. Every command goes to KARA's
 isolated sandbox container (no secrets, only the project folders), in the agent's own project folder, so
 the agents can run tests, install packages and read errors like a developer at a terminal, while the bot's
 keys stay out of reach.
 
     python sandbox_mcp.py <config.json>     # {"url": ..., "token": ..., "cwd": "<folder under projects>"}
 
-With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers Bruce's own tools
+With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers KARA's own tools
 (app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `bruce_chat` and `wait`.
 
 The config file is written per run with mode 0600 and deleted afterwards (app/cli_agents.Terminal).
@@ -44,7 +44,7 @@ TOOL = {
 
 BRUCE_TOOLS = [
     {"name": "server", "description": (
-        "Run a bash command on Bruce's SERVER itself (outside Docker, as the server's user, in the repository "
+        "Run a bash command on KARA's SERVER itself (outside Docker, as the server's user, in the repository "
         "folder): docker compose ps/logs/restart, disk, git, systemctl, apt via sudo. Looking (logs, status, disk) "
         "runs at once; anything that changes the server first asks the owner «Да» in Telegram and the web app "
         "(may take minutes; if it is not answered in time you get a task id for `wait`). Keys in the output are "
@@ -55,7 +55,7 @@ BRUCE_TOOLS = [
     {"name": "env", "description": (
         "Keys in the server's .env. action=list: the NAMES of the variables (values are hidden unless the owner "
         "switched on /agents secrets). action=set with name and value: asks the owner «Да» and writes the key into "
-        ".env, then Bruce restarts (a minute). Never print a key value into reports, commits or logs."),
+        ".env, then KARA restarts (a minute). Never print a key value into reports, commits or logs."),
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["list", "set"]}, "name": {"type": "string"},
          "value": {"type": "string"}}, "required": ["action"]}},
@@ -70,9 +70,9 @@ BRUCE_TOOLS = [
          "code": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 1800"}},
          "required": ["code"]}},
     {"name": "bruce_chat", "description": (
-        "Write a message to the LIVE running Bruce, as the owner would in chat (commands like /status, /tasks, "
+        "Write a message to the LIVE running KARA, as the owner would in chat (commands like /status, /tasks, "
         "/help or a normal request), and get his answer: use it to check that a change works in the real bot. "
-        "Tasks it starts really run. Commands that change permissions, keys or Bruce's settings are refused. "
+        "Tasks it starts really run. Commands that change permissions, keys or KARA's settings are refused. "
         "`wait` (seconds) waits for the task it started."),
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string"}, "wait": {"type": "number"}}, "required": ["text"]}},
@@ -94,15 +94,15 @@ def call_bruce(cfg: dict, name: str, args: dict) -> tuple[str, bool]:
     req = urllib.request.Request(b["url"].rstrip("/") + "/tool/" + name, data=body, method="POST",
                                  headers={"Content-Type": "application/json", "X-Token": b["token"]})
     try:
-        with urllib.request.urlopen(req, timeout=3600) as r:  # noqa: S310 — Bruce's own localhost URL
+        with urllib.request.urlopen(req, timeout=3600) as r:  # noqa: S310 — KARA's own localhost URL
             res = json.loads(r.read() or b"{}")
     except (urllib.error.URLError, OSError, ValueError) as e:
-        return f"Bruce недоступен: {e}", True
+        return f"KARA недоступен: {e}", True
     return str(res.get("text") or ""), bool(res.get("failed"))
 
 
 def report(cfg: dict, text: str) -> None:
-    """Tell Bruce what the agent just did (shown live in the task's progress). Never fails the tool."""
+    """Tell KARA what the agent just did (shown live in the task's progress). Never fails the tool."""
     b, task = cfg.get("bruce"), cfg.get("task")
     if not b or not task:
         return
@@ -110,7 +110,7 @@ def report(cfg: dict, text: str) -> None:
     req = urllib.request.Request(b["url"].rstrip("/") + "/tool/note", data=body.encode(), method="POST",
                                  headers={"Content-Type": "application/json", "X-Token": b["token"]})
     try:
-        urllib.request.urlopen(req, timeout=3).close()  # noqa: S310 — Bruce's own localhost URL
+        urllib.request.urlopen(req, timeout=3).close()  # noqa: S310 — KARA's own localhost URL
     except (urllib.error.URLError, OSError, ValueError):
         pass
 

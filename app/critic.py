@@ -1,4 +1,4 @@
-"""Second opinion before a result goes to the owner (making Wayne smarter without paid models).
+"""Second opinion before a result goes to the owner (making KARA smarter without paid models).
 
 - `ask_strong`: planning and reviewing go to the strongest model that is free right now (quality ≥ 8);
   if none is, the normal pick is used, so a busy strong model never blocks the task.
@@ -30,7 +30,7 @@ CRITIC_PROMPT = (
 async def ask_strong(manager, task, messages, **kw) -> str:
     """Strongest available model first, the usual choice if none of them is free now."""
     floor = kw.pop("min_quality", 0)
-    kw.setdefault("strong", True)  # ChatGPT first when it is Wayne's brain
+    kw.setdefault("strong", True)  # ChatGPT first when it is KARA's brain
     try:
         text, _ = await manager._ask(task, messages, min_quality=max(STRONG_QUALITY, floor), **kw)
     except (Deferred, PermanentError):

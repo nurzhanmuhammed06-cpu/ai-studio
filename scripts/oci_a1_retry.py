@@ -17,7 +17,7 @@ Setup (once, on the machine that runs it):
 
 Run:
     python scripts/oci_a1_retry.py --ocpus 4 --memory 24 --min-ocpus 1
-On the Wayne server it runs 24/7 in Docker instead (see deploy/ORACLE.md, profile "a1"):
+On the KARA server it runs 24/7 in Docker instead (see deploy/ORACLE.md, profile "a1"):
     sudo docker compose --profile a1 up -d a1hunter
 Optional: --env path/to/.env sends a Telegram message (TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_IDS) on success.
 """
@@ -32,7 +32,7 @@ from pathlib import Path
 
 SHAPE = "VM.Standard.A1.Flex"
 FREE_OCPUS, FREE_MEM_GB, FREE_BOOT_GB = 4, 24, 200
-DEFAULT_NAME = "wayne-a1"  # not "wayne": that is the name of the small server Wayne runs on now
+DEFAULT_NAME = "wayne-a1"  # not "wayne": that is the name of the small server KARA runs on now
 
 
 def log(msg: str) -> None:
@@ -250,7 +250,7 @@ def main() -> int:
                     "увеличить этот сервер (Edit shape) или поймать второй." if ocpus < FREE_OCPUS - used_ocpu else "")
             telegram(env, f"✅ Нашёл! Сервер Oracle A1 создан ({ocpus:g} OCPU / {mem:g} GB RAM) "
                           f"после {attempt} попыток.\nIP: {ip}\nВход: ssh -i a1_ssh ubuntu@{ip}\n"
-                          "Автоповтор остановлен. Дальше — перенос Bruce на новый сервер (deploy/ORACLE.md)." + more)
+                          "Автоповтор остановлен. Дальше — перенос KARA на новый сервер (deploy/ORACLE.md)." + more)
             return 0
         time.sleep(args.interval + random.randint(-30, 30))
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup of /update on the Wayne server: a systemd service that rebuilds and restarts Wayne when the
+# One-time setup of /update on the KARA server: a systemd service that rebuilds and restarts KARA when the
 # bot asks for it (var/update/request.json). Run from the repository:  sudo bash scripts/install_updater.sh
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,7 +18,7 @@ chmod 0700 "$REPO/var/host/pending"
 
 cat > /etc/systemd/system/wayne-update.service <<EOF
 [Unit]
-Description=Bruce self-update and upgrade control watchdog
+Description=KARA self-update and upgrade control watchdog
 After=docker.service
 
 [Service]
@@ -29,7 +29,7 @@ EOF
 
 cat > /etc/systemd/system/wayne-update.path <<EOF
 [Unit]
-Description=Watch for Wayne update requests
+Description=Watch for KARA update requests
 
 [Path]
 PathExists=$REPO/var/update/request.json
@@ -38,11 +38,11 @@ PathExists=$REPO/var/update/request.json
 WantedBy=multi-user.target
 EOF
 
-# Bruce's hands on the server: commands of the coding agents (after the owner's «Да» where needed) and the
+# KARA's hands on the server: commands of the coding agents (after the owner's «Да» where needed) and the
 # owner's keys into .env (scripts/bruce_host.sh, app/host.py)
 cat > /etc/systemd/system/wayne-host.service <<EOF
 [Unit]
-Description=Bruce host requests (agent commands, owner's keys)
+Description=KARA host requests (agent commands, owner's keys)
 After=docker.service
 
 [Service]
@@ -53,7 +53,7 @@ EOF
 
 cat > /etc/systemd/system/wayne-host.path <<EOF
 [Unit]
-Description=Watch for Bruce host requests
+Description=Watch for KARA host requests
 
 [Path]
 PathExistsGlob=$REPO/var/host/*.req.json

@@ -184,7 +184,7 @@ async def test_full_cycle_exam_fix_review_deploy_and_canary(make_services, tmp_p
     assert "выкачено" in t["result"] and "Умножение" in t["result"]
     assert codes == [("claude-code", True), ("claude-code", True)]  # exam failed once → one fix round
     assert sum("exam.sh install" in c for c in sandbox.calls) == 1
-    assert [i["text"] for i in up.ideas(s.db)] == ["деление в калькуляторе"]  # Bruce's idea for later
+    assert [i["text"] for i in up.ideas(s.db)] == ["деление в калькуляторе"]  # KARA's idea for later
     assert up.ideas(s.db)[0]["source"] == "bruce" and up.journal(s.db)[-1]["status"] == "deployed"
     assert up.item(s.db, 1)["status"] == "deployed" and up.item(s.db, 1)["task"] == tid
     assert not (projects / f"upgrade-{tid}").exists()
@@ -357,7 +357,7 @@ async def test_sync_conflict_pauses_self_improvement(make_services, tmp_path, mo
         assert await wait(lambda: s.tasks.get(tid)["status"] == "completed")
     finally:
         await s.executor.stop()
-    assert "слей самоулучшения Bruce" in s.tasks.get(tid)["result"]
+    assert "слей самоулучшения KARA" in s.tasks.get(tid)["result"]
     assert up.blocked(s.db) and up.tick(s, now=time.time() + 30 * 86400) is None  # paused: no new cycles
     assert not s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status='pending'")
     assert "На паузе" in up.status_text(s.db, d)

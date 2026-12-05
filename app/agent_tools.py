@@ -1,6 +1,6 @@
-"""Bruce's own tools for the coding agents (Claude Code, Antigravity, Copilot, ChatGPT/Codex).
+"""KARA's own tools for the coding agents (Claude Code, Antigravity, Copilot, ChatGPT/Codex).
 
-Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py) gets tools that reach Bruce:
+Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py) gets tools that reach KARA:
 
 - `server`     — a command on the server itself (outside Docker) through the host service (app/host.py).
                  Looking (logs, disk, status) runs at once; anything else needs the owner's «Да» (asked in Telegram
@@ -9,9 +9,9 @@ Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py
                  asks the owner «Да» and writes the key into .env (the value stays out of tasks, history, logs).
 - `windows`    — PowerShell on the Windows machine (the existing `remote` task: the VM is switched on if needed).
 - `gpu_python` — Python on the GPU (the Kaggle worker): CUDA, torch; files written to ./out come back.
-- `bruce_chat` — write to the live Bruce as the owner would (in the web chat «🤖 Проверки агентов») and get
+- `bruce_chat` — write to the live KARA as the owner would (in the web chat «🤖 Проверки агентов») and get
                  his answer: to check a change on the running bot. Commands that change permissions, keys or
-                 Bruce's settings are refused.
+                 KARA's settings are refused.
 - `wait`       — wait for a task one of the tools above left running (an approval or a long job).
 
 The MCP server runs as the agent's child inside the bot's container and calls this small HTTP server on
@@ -37,7 +37,7 @@ PORT = 8790
 WAIT_S = 240  # how long a tool waits for its task before handing back an id for `wait`
 AGENT_CONV_TITLE = "🤖 Проверки агентов"
 DONE = ("completed", "failed", "cancelled")
-# what an agent may not say to Bruce in the owner's name: permissions, keys, Bruce's own settings and safety
+# what an agent may not say to KARA in the owner's name: permissions, keys, KARA's own settings and safety
 FORBIDDEN = re.compile(
     r"^\s*/(agents|setenv|laptop|update|rollback|upgrade|mode|resume|pause|stop|answer|cancel|approvals|vm|copilot|"
     r"agy|antigravity|claude|codex|gpt|trust|secret|keys?|env|budget|spend|autopilot)\b"
@@ -100,7 +100,7 @@ class AgentTools:
         caller = self.s.tasks.get(int(args.get("task") or 0)) if str(args.get("task") or "").isdigit() else None
         try:
             text, failed = await fn(args, caller)
-        except Exception as e:  # noqa: BLE001 — the agent gets the reason, Bruce keeps running
+        except Exception as e:  # noqa: BLE001 — the agent gets the reason, KARA keeps running
             log.exception("agent tool %s failed", name)
             text, failed = f"ошибка инструмента: {type(e).__name__}: {e}", True
         self.s.db.audit(f"agent:{args.get('agent') or '?'}", f"tool_{name}", "EXECUTE",
@@ -160,7 +160,7 @@ class AgentTools:
         if not host.ENV_NAME.match(name) or not value or any(c.isspace() for c in value):
             return "нужны name (ЗАГЛАВНЫМИ, A-Z0-9_) и value без пробелов", True
         if host.AGENT_ENV_BLOCKED.match(name):
-            return f"ОТКАЗ: {name} агенты не меняют (владелец, пароли и токены доступа к самому Bruce).", True
+            return f"ОТКАЗ: {name} агенты не меняют (владелец, пароли и токены доступа к самому KARA).", True
         if not host.available(self.s.settings.data_dir):
             return "служба сервера не установлена: sudo bash scripts/install_updater.sh", True
         owners = list(getattr(self.s.settings, "owner_telegram_ids", []) or [])
@@ -194,7 +194,7 @@ class AgentTools:
         if not text:
             return "пустое сообщение", True
         if FORBIDDEN.search(text) or host.parse_env(text):
-            return ("ОТКАЗ: агенты не меняют права, ключи и настройки Bruce от имени владельца. "
+            return ("ОТКАЗ: агенты не меняют права, ключи и настройки KARA от имени владельца. "
                     "Опиши в отчёте, что должен сделать владелец."), True
         cid = agent_conv(self.s.db)
         chat = webapp.chat_of(cid)
@@ -209,7 +209,7 @@ class AgentTools:
             done, failed = await self._await(tid, float(a["wait"]))
             reply = f"{reply}\n\n— результат задачи #{tid}:\n{done}"
         webapp.say_as(self.s.db, cid, "bruce", reply or "(пусто)", task_id=tid)
-        return (reply or "(Bruce ничего не ответил)") + (f"\n\n(задача #{tid}; дождаться: wait {tid})" if tid else ""), False
+        return (reply or "(KARA ничего не ответил)") + (f"\n\n(задача #{tid}; дождаться: wait {tid})" if tid else ""), False
 
     async def wait(self, a: dict[str, Any], caller) -> tuple[str, bool]:
         try:
@@ -217,7 +217,7 @@ class AgentTools:
         except (TypeError, ValueError):
             return "нужен id задачи", True
         t = self.s.tasks.get(tid)
-        # only tasks the agents' tools made (or Bruce made for them) — not the owner's private ones
+        # only tasks the agents' tools made (or KARA made for them) — not the owner's private ones
         if not t or (caller and t.get("parent_id") not in (caller["id"], None)):
             return f"нет такой задачи #{tid}", True
         return await self._await(tid, float(a.get("timeout") or 600))

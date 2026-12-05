@@ -1,4 +1,4 @@
-"""Wayne worker: runs jobs from the Wayne core on this machine (the Azure Windows VM, or any Linux box).
+"""KARA worker: runs jobs from the KARA core on this machine (the Azure Windows VM, or any Linux box).
 
 Standard library only, so it runs on the embeddable Python that worker/install.ps1 downloads.
 It polls the core's Worker API (app/worker_api.py) over Tailscale; it needs no open ports.
@@ -199,7 +199,7 @@ def job_shell(job: Job, work: Path, tools: dict) -> dict:
     return {"ok": True, "result": {"exit_code": code, "stdout": out[-8000:], "stderr": ""}}
 
 
-WAYNE_BUILD_CS = r"""// Written by the Wayne worker. Builds the project from code-only games (no hand-made scenes).
+WAYNE_BUILD_CS = r"""// Written by the KARA worker. Builds the project from code-only games (no hand-made scenes).
 using System.IO;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
@@ -222,7 +222,7 @@ public static class WayneBuild
 
     public static void BuildWebGL()
     {
-        // no compression: the Wayne server opens the build from a plain local web server for its playtest
+        // no compression: the KARA server opens the build from a plain local web server for its playtest
         PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
         PlayerSettings.WebGL.decompressionFallback = false;
         var options = new BuildPlayerOptions
@@ -260,7 +260,7 @@ public static class WayneBuild
 }
 """
 
-WAYNE_SHOT_CS = r"""// Written by the Wayne worker.
+WAYNE_SHOT_CS = r"""// Written by the KARA worker.
 // `Game.exe -wayne-shot path.png` saves a screenshot after a few seconds and quits.
 // `Game.exe -wayne-demo -wayne-record DIR -wayne-seconds 25` records gameplay for a trailer: game time runs at
 // exactly 30 frames per second of video however slow the machine is (Time.captureFramerate), every frame with
@@ -389,8 +389,8 @@ def job_unity(job: Job, work: Path, tools: dict) -> dict:
     manifest.write_text(json.dumps(sorted(new)))
     (proj / "Assets/Editor").mkdir(parents=True, exist_ok=True)
     (proj / "Assets/Editor/WayneBuild.cs").write_text(WAYNE_BUILD_CS, encoding="utf-8")
-    (proj / "Assets/Scripts/Wayne").mkdir(parents=True, exist_ok=True)
-    (proj / "Assets/Scripts/Wayne/WayneShot.cs").write_text(WAYNE_SHOT_CS, encoding="utf-8")
+    (proj / "Assets/Scripts/KARA").mkdir(parents=True, exist_ok=True)
+    (proj / "Assets/Scripts/KARA/WayneShot.cs").write_text(WAYNE_SHOT_CS, encoding="utf-8")
 
     build_dir = proj / "Build" / "Windows"
     shutil.rmtree(build_dir, ignore_errors=True)
@@ -625,7 +625,7 @@ class WinDesktop:
         if not ok or lines != h or not any(raw[i] for i in range(0, len(raw), 4093)):
             raise DesktopError("экран недоступен: Windows заблокирована или сеанс RDP отключён. Перезапустите "
                                "машину (/vm stop, затем задача включит её сама) или выйдите из RDP ярлыком "
-                               "«Wayne: отключиться, не закрывая экран»")
+                               "«KARA: отключиться, не закрывая экран»")
         path.write_bytes(png_bytes(w, h, raw))
         return w, h
 
@@ -717,7 +717,7 @@ def do_action(d, a: dict) -> str:
 
 
 def record_game(job: Job, work: Path) -> dict:
-    """Gameplay video for a trailer: runs a Unity game Wayne built on this machine in the visible session (the
+    """Gameplay video for a trailer: runs a Unity game KARA built on this machine in the visible session (the
     background worker has no screen) and sends the frames back; the server encodes them."""
     name = re.sub(r"[^A-Za-z0-9]+", "", str(job.payload.get("project") or ""))
     exe = work / "unity" / name / "Build" / "Windows" / f"{name}.exe"
