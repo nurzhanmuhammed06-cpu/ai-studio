@@ -1,5 +1,5 @@
 # hosts: a1
-# 2026-12-05T00:20:42Z
+# 2026-12-05T00:20:56Z
 cd ~/ai-studio
 cat > /tmp/vm.py <<'P'
 import asyncio, time, json
@@ -25,4 +25,4 @@ for i in range(40):
         print("azure-win on agent 5"); break
 P
 sudo docker cp /tmp/vm.py ai-studio-studio-1:/tmp/vm.py
-sudo docker compose exec -T -e PYTHONPATH=/app -w /app studio python /tmp/vm.py </dev/null 2>&1 | grep -v -i token | tail -25
+sudo docker compose exec -T -e PYTHONPATH=/srv -w /srv studio python /tmp/vm.py </dev/null 2>&1 | grep -v -i token | tail -25
