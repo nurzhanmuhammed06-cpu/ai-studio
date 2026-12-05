@@ -486,9 +486,11 @@ async def test_desktops_view_lists_machines_and_what_they_need(app):
     await go(page, "desktops")
     await page.wait_for_selector('[data-desk="a1"] [data-desk-open]:not([disabled])')
     await page.route("**/desk/**", lambda r: r.fulfill(body="<p>guacamole</p>", content_type="text/html"))
+    await page.evaluate("localStorage.setItem('GUAC_AUTH_TOKEN', '\"old\"')")  # the previous machine's login
     await page.click('[data-desk="a1"] [data-desk-open]')
     await page.wait_for_selector("#deskOverlay:not(.hidden)")
     assert "/desk/#/?data=" in await page.get_attribute("#deskFrame", "src")
+    assert await page.evaluate("localStorage.getItem('GUAC_AUTH_TOKEN')") is None  # forgotten: a fresh login
     await page.click("#deskClose")
     await page.wait_for_selector("#deskOverlay", state="hidden")
     await page.set_viewport_size({"width": 390, "height": 900})

@@ -538,6 +538,8 @@ $("#deskList").addEventListener("click", async (e) => {
   if (e.target.closest("[data-desk-open]")) {
     try {
       const r = await api(`/api/desktops/${id}/open`, { method: "POST" });
+      // Guacamole keeps its last login in this origin's storage and would reopen the previous machine: forget it
+      try { Object.keys(localStorage).filter((k) => k.startsWith("GUAC")).forEach((k) => localStorage.removeItem(k)); } catch { /* private mode */ }
       $("#deskTitle").textContent = card.querySelector("b").textContent;
       $("#deskFrame").src = r.url; $("#deskOverlay").classList.remove("hidden");
     } catch (err) { toast(err.message); }
