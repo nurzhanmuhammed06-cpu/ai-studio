@@ -45,6 +45,28 @@ services:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }
 
+  # The public domain with HTTPS for the web app (deploy/DOMAIN.md). Set KARA_DOMAIN in .env, open ports 80/443,
+  #   sudo docker compose --profile domain up -d caddy
+  caddy:
+    image: caddy:2.10-alpine
+    profiles: ["domain"]
+    restart: unless-stopped
+    environment:
+      KARA_DOMAIN: ${KARA_DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./var/caddy/data:/data
+      - ./var/caddy/config:/config
+    depends_on: [studio]
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
   # Keeps trying to create the Always Free Oracle A1 server until Oracle has capacity: in every zone it tries
   # 4/24, 3/18, 2/12, 1/6 (OCPU/GB) and takes the biggest that is free (A1_OCPUS / A1_MEMORY / A1_MIN_OCPUS), then
   # stops and writes to Telegram. Runs here, 24/7, not on your PC. Setup in deploy/ORACLE.md, then:

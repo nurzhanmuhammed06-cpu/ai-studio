@@ -326,3 +326,20 @@ async def test_search_chats_by_title_and_text(client):
     assert ids(await (await c.get("/api/convs?q=логотип")).json()) == [b]
     assert ids(await (await c.get("/api/convs?q=100%25")).json()) == []
     assert set(ids(await (await c.get("/api/convs")).json())) >= {a, b}
+
+
+def test_client_ip_and_https_behind_the_domain_proxy():
+    """The public domain goes through Caddy: the lockout must count the visitor, not the proxy, and the
+    session cookie must be Secure; a Tailscale device or a direct client cannot fake its address."""
+    from aiohttp.test_utils import make_mocked_request
+    from app.web import client_ip, is_https
+
+    def req(remote, headers):
+        r = make_mocked_request("POST", "/api/login", headers=headers)
+        return r.clone(remote=remote)
+    via_proxy = req("172.18.0.5", {"X-Forwarded-For": "6.6.6.6, 203.0.113.9", "X-Forwarded-Proto": "https"})
+    assert client_ip(via_proxy) == "203.0.113.9" and is_https(via_proxy)
+    tailnet = req("100.64.1.2", {"X-Forwarded-For": "1.2.3.4", "X-Forwarded-Proto": "https"})
+    assert client_ip(tailnet) == "100.64.1.2" and not is_https(tailnet)
+    direct = req("8.8.8.8", {"X-Forwarded-For": "1.2.3.4"})
+    assert client_ip(direct) == "8.8.8.8"

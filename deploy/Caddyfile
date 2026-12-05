@@ -1,0 +1,14 @@
+# The public address of KARA's web app (HTTPS certificates from Let's Encrypt, renewed by Caddy itself).
+# Only the web app goes out: the workers' channel /worker/* stays on Tailscale.
+{$KARA_DOMAIN}, www.{$KARA_DOMAIN} {
+	encode zstd gzip
+	@worker path /worker /worker/*
+	respond @worker 404
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+	reverse_proxy studio:8787
+}

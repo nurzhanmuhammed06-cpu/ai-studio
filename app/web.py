@@ -302,7 +302,7 @@ class WebApp:
         return len(self.fails[ip]) >= LOCK_AFTER
 
     async def login(self, request: web.Request):
-        ip = request.remote or "?"
+        ip = client_ip(request)
         if self._locked(ip):
             return web.json_response({"error": "Слишком много попыток. Подождите 10 минут."}, status=429)
         try:
@@ -318,7 +318,7 @@ class WebApp:
         self.fails.pop(ip, None)
         resp = web.json_response({"ok": True})
         resp.set_cookie(COOKIE, self._sign(int(time.time() + SESSION_S)), max_age=SESSION_S, httponly=True,
-                        samesite="Strict", secure=request.secure, path="/")
+                        samesite="Strict", secure=is_https(request), path="/")
         self.db.audit(f"web:{ip}", "web_login", "ADMIN", None, "ok")
         return resp
 
@@ -1208,6 +1208,31 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
         s.executor.wake()
         return (f"🕓 #{tid}: запишу геймплей и смонтирую трейлер.", tid)
     return None
+
+
+def _from_proxy(request: web.Request) -> bool:
+    """The request came through the HTTPS proxy of the public domain (Caddy in the same Docker network)."""
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(request.remote or "")
+    except ValueError:
+        return False
+    return addr.is_private and not str(addr).startswith("100.")  # a Tailscale device is a client, not the proxy
+
+
+def client_ip(request: web.Request) -> str:
+    """The real visitor behind the domain's proxy (the address Caddy itself appended), else the peer. Used for the
+    password lockout: without it, everyone on the internet would share the proxy's address and lock each other."""
+    if _from_proxy(request):
+        xff = request.headers.get("X-Forwarded-For", "")
+        last = xff.split(",")[-1].strip() if xff else ""
+        if last:
+            return last
+    return request.remote or "?"
+
+
+def is_https(request: web.Request) -> bool:
+    return request.secure or (_from_proxy(request) and request.headers.get("X-Forwarded-Proto") == "https")
 
 
 async def _json(request: web.Request) -> dict[str, Any]:
