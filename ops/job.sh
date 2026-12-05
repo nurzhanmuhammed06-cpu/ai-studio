@@ -1,19 +1,27 @@
 # hosts: a1
-# 2026-12-05T20:19:39Z
+# 2026-12-05T20:20:34Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-git log --format='%h %ad %an | %s' --date=format:'%d.%m %H:%M' -6 | grep -v "ops: job"
 cat > /tmp/q.py <<'PY'
-import time, json
+import time
 from app.db import Database
-from app import upgrade as up, bugs
+from app import bugs, upgrade as up
 db = Database("/srv/var/studio.db")
-for r in db.all("SELECT id, status, substr(COALESCE(result,error,''),1,400) AS out FROM tasks WHERE id IN (110,111,112)"):
-    print(r["id"], r["status"], r["out"].replace(chr(10)," "))
-print("canary:", json.dumps(db.get_setting("upgrade_canary"), ensure_ascii=False)[:300])
-print("blocked:", up.blocked(db), "last_start:", time.time() - float(db.get_setting("upgrade_last_start", 0) or 0))
-print("due:", (up.due_owner_item(db) or {}).get("n"), (up.due_owner_item(db) or {}).get("text", "")[:60])
-print("busy:", db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'"),
-      db.all("SELECT id, kind, substr(request,1,50) AS r FROM tasks WHERE status IN ('running','pending','waiting') LIMIT 5"))
-b2 = bugs.get(db, 2); print("B2:", b2 and {k: str(b2[k])[:150] for k in ("title","status","note")})
+bugs.set_status(db, 2, "fixed", note="уже исправлено: при сбое Edge TTS запасной голос Google, с 05.12 первым идёт голос Gemini (Claude Code, 06.12)", fixed_at=time.time())
+for i in up.plan(db):
+    if i.get("status") == "queued" and str(i.get("bug")) == "2":
+        up.drop_idea(db, i["n"]); print("dropped", i["n"])
+print("ok")
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -12
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -3
+sleep 420
+cat > /tmp/q2.py <<'PY'
+from app.db import Database
+from app import upgrade as up
+db = Database("/srv/var/studio.db")
+for r in db.all("SELECT id, status, substr(request,1,70) AS req, substr(COALESCE(result,error,''),1,200) AS out FROM tasks WHERE kind='upgrade' ORDER BY id DESC LIMIT 3"):
+    print(r)
+for r in db.all("SELECT id, kind, status, substr(request,1,60) AS req FROM tasks WHERE parent_id=(SELECT MAX(id) FROM tasks WHERE kind='upgrade')"):
+    print("  child", r)
+print([(i["n"], i["status"], i.get("task")) for i in up.plan(db) if i.get("series")])
+PY
+sudo docker compose exec -T studio python - < /tmp/q2.py 2>&1 | tail -8
