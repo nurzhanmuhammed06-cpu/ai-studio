@@ -1,5 +1,5 @@
 # hosts: runner
-# 2026-12-05T01:57:48Z
+# 2026-12-05T02:01:18Z
 set -o pipefail
 $S $OLD 'bash -s' <<'IN' 2>&1 | grep -v Warning
 cd ~/ai-studio
@@ -10,11 +10,11 @@ import glob, os, oci
 d = os.path.expanduser("~ubuntu/ai-studio/var/oci")
 cfgf = [f for f in glob.glob(d + "/*") if open(f, errors="ignore").read().lstrip().startswith("[")]
 print("config files:", [os.path.basename(f) for f in cfgf])
-cfg = oci.config.from_file(cfgf[0])
-key = cfg.get("key_file", "")
-if not os.path.exists(key):
-    pem = [f for f in glob.glob(d + "/*") if "PRIVATE KEY" in open(f, errors="ignore").read()]
-    cfg["key_file"] = pem[0]
+import re, tempfile
+pem = [f for f in glob.glob(d + "/*") if "PRIVATE KEY" in open(f, errors="ignore").read()]
+txt = re.sub(r"(?m)^key_file\s*=.*$", "key_file=" + pem[0], open(cfgf[0]).read())
+tf = tempfile.NamedTemporaryFile("w", delete=False); tf.write(txt); tf.close(); os.chmod(tf.name, 0o600)
+cfg = oci.config.from_file(tf.name); os.unlink(tf.name)
 print("region:", cfg["region"])
 comp = cfg["tenancy"]
 cc, vn = oci.core.ComputeClient(cfg), oci.core.VirtualNetworkClient(cfg)
