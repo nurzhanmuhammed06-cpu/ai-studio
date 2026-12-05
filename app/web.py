@@ -793,6 +793,110 @@ class WebApp:
         self.db.audit("web", f"vm_{act}", "ADMIN", None, "ok")
         return web.json_response({"ok": True})
 
+    # ---- remote desktops («Машины», app/desktops.py): Guacamole proxied under /desk/, Tailscale only ----
+    async def desktops(self, request: web.Request):
+        from . import desktops as dk
+        items = dk.machines(self.s.settings)
+        ups = await asyncio.gather(*(dk.reachable(d.host, d.port) for d in items))
+        power = ""
+        if self.s.vm is not None:
+            try:
+                power = (await asyncio.wait_for(self.s.vm.status(), 8)).power
+            except Exception:  # noqa: BLE001 - the list must open even when Azure does not answer
+                power = "unknown"
+        out = [{**d.public(), "online": up, **({"power": power} if d.vm else {})} for d, up in zip(items, ups)]
+        return web.json_response({"desktops": out, "tailnet": dk.from_tailnet(request.remote),
+                                  "gateway": bool(self.s.settings.guac_json_key)})
+
+    async def desktop_open(self, request: web.Request):
+        from urllib.parse import quote
+
+        from . import desktops as dk
+        st = self.s.settings
+        d = dk.find(st, request.match_info["did"])
+        if d is None:
+            raise web.HTTPNotFound(text="нет такой машины")
+        if not dk.from_tailnet(request.remote):
+            return web.json_response({"error": "Рабочие столы открываются только через Tailscale "
+                                      "(адрес 100.x), не через публичный домен."}, status=403)
+        if not st.guac_json_key:
+            return web.json_response({"error": "Шлюз рабочих столов не включён на сервере."}, status=409)
+        if d.missing:
+            return web.json_response({"error": "Не хватает настроек: " + ", ".join(d.missing)
+                                      + " (задаются через /setenv в Telegram)."}, status=409)
+        self.db.audit(f"web:{client_ip(request)}", "desktop_open", "ADMIN", None, d.id)
+        return web.json_response({"url": "/desk/#/?data=" + quote(dk.ticket(d, st.guac_json_key), safe="")})
+
+    _HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
+            "transfer-encoding", "upgrade", "host", "cookie", "authorization", "content-length"}
+
+    def _desk_http(self):
+        import aiohttp
+        if getattr(self, "_desk_sess", None) is None or self._desk_sess.closed:
+            self._desk_sess = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10),
+                                                    auto_decompress=False, cookie_jar=aiohttp.DummyCookieJar())
+        return self._desk_sess
+
+    async def desk(self, request: web.Request):
+        """Reverse proxy to Guacamole (HTTP and its WebSocket tunnel), for the logged-in owner over Tailscale."""
+        from . import desktops as dk
+        if not self.authed(request) or not dk.from_tailnet(request.remote):
+            return web.Response(status=403, text="KARA: войдите в веб-приложение через Tailscale")
+        st = self.s.settings
+        if not st.guac_json_key:
+            raise web.HTTPNotFound(text="шлюз рабочих столов не включён")
+        base = st.guac_url.rstrip("/")
+        target = base + request.rel_url.path_qs
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            return await self._desk_ws(request, "ws" + target[4:] if target.startswith("http") else target)
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in self._HOP}
+        body = await request.read()
+        try:
+            return await self._desk_pass(request, target, base, headers, body)
+        except __import__("aiohttp").ClientConnectorError as e:  # the gateway is down or restarting
+            log.warning("desk: %s", e)
+            return web.Response(status=502, content_type="text/html", text=(
+                "<body style='font:16px sans-serif;background:#0b0d12;color:#e8eaf1;display:grid;place-items:center;"
+                "height:100vh;margin:0'><p>Шлюз рабочих столов не отвечает. Попробуйте через минуту.</p></body>"))
+
+    async def _desk_pass(self, request: web.Request, target: str, base: str, headers: dict, body: bytes):
+        async with self._desk_http().request(request.method, target, headers=headers, data=body or None,
+                                             allow_redirects=False) as r:
+            out = {k: v for k, v in r.headers.items()
+                   if k.lower() not in self._HOP | {"set-cookie", "x-frame-options", "location"}}
+            if "Location" in r.headers:
+                out["Location"] = r.headers["Location"].replace(base, "", 1)
+            resp = web.StreamResponse(status=r.status, headers=out)
+            await resp.prepare(request)
+            async for chunk in r.content.iter_any():
+                await resp.write(chunk)
+            await resp.write_eof()
+            return resp
+
+    async def _desk_ws(self, request: web.Request, target: str):
+        import aiohttp
+        proto = [p.strip() for p in request.headers.get("Sec-WebSocket-Protocol", "").split(",") if p.strip()]
+        server = web.WebSocketResponse(protocols=proto, max_msg_size=0, autoping=True)
+        await server.prepare(request)
+        try:
+            async with self._desk_http().ws_connect(target, protocols=proto, max_msg_size=0) as client:
+                async def pump(src, dst):
+                    async for msg in src:
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            await dst.send_str(msg.data)
+                        elif msg.type == aiohttp.WSMsgType.BINARY:
+                            await dst.send_bytes(msg.data)
+                        else:
+                            break
+                tasks = [asyncio.create_task(pump(server, client)), asyncio.create_task(pump(client, server))]
+                _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for t in pending:
+                    t.cancel()
+        except aiohttp.ClientError as e:
+            log.warning("desk ws: %s", e)
+        await server.close()
+        return server
+
     async def system(self, _request: web.Request):
         from . import self_update as su
         from . import upgrade as up
@@ -1056,6 +1160,8 @@ class WebApp:
             web.get("/api/live", self.live),
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),
+            web.get("/api/desktops", self.desktops), web.post("/api/desktops/{did}/open", self.desktop_open),
+            web.route("*", "/desk{tail:(/.*)?}", self.desk),
             web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
             web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),
             web.post("/api/plan/items/reorder", self.plan_reorder), web.patch("/api/plan/items/{n}", self.plan_edit),

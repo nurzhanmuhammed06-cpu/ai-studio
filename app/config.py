@@ -74,6 +74,18 @@ class Settings(BaseSettings):
     worker_api_port: int = 8787
     agent_tools_port: int = 8790  # KARA's tools for the coding agents (app/agent_tools.py), 127.0.0.1 only
     web_password: str = ""      # the web app (same port, over Tailscale); empty = web app off
+    # remote desktops in the web app (app/desktops.py, Guacamole under /desk/, Tailscale only)
+    guac_json_key: str = ""         # 32 hex chars shared with the guacamole container (JSON_SECRET_KEY)
+    guac_url: str = "http://guacamole:8080"
+    win_rdp_host: str = ""          # the Windows VM's Tailscale address
+    win_rdp_port: int = 3389
+    win_rdp_user: str = ""
+    win_rdp_password: str = ""
+    desktop_host: str = "desktop"   # the Linux desktop container on this server
+    desktop_vnc_password: str = ""
+    aws_desktop_host: str = ""      # the AWS server's Tailscale address (its desktop container listens there)
+    aws_desktop_vnc_password: str = ""
+    deepnote_api_key: str = ""      # Deepnote (GitHub Student Pack): Python jobs on its 5 GB machines
 
     # Free GPU: a private Kaggle notebook joins Tailscale and runs the worker with --gpu (docs/10-gpu.md)
     kaggle_username: str = ""
@@ -111,7 +123,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "lightning_api_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "lightning_api_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password", "guac_json_key", "win_rdp_password", "desktop_vnc_password", "aws_desktop_vnc_password", "deepnote_api_key",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

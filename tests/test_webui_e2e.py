@@ -471,3 +471,27 @@ async def test_limits_view_shows_who_rests_and_until_when(app):
     shots = os.environ.get("KARA_SHOTS")
     if shots:
         await page.screenshot(path=f"{shots}/kara-limits.png", full_page=True)
+
+
+async def test_desktops_view_lists_machines_and_what_they_need(app):
+    """«Экраны»: every machine with its state; what is missing is named (never a value); a ready machine opens
+    the remote screen in a full-window frame and the frame closes again."""
+    page, s, _ = app
+    await go(page, "desktops")
+    await page.wait_for_selector("#deskList .desk >> nth=1")
+    text = await page.inner_text("#deskList")
+    assert "Windows" in text and "WIN_RDP_PASSWORD" in text and "DESKTOP_VNC_PASSWORD" in text
+    assert "шлюз" in (await page.inner_text("#deskNote")).lower()
+    s.settings.guac_json_key, s.settings.desktop_vnc_password = "00112233445566778899aabbccddeeff", "pw"
+    await go(page, "desktops")
+    await page.wait_for_selector('[data-desk="a1"] [data-desk-open]:not([disabled])')
+    await page.route("**/desk/**", lambda r: r.fulfill(body="<p>guacamole</p>", content_type="text/html"))
+    await page.click('[data-desk="a1"] [data-desk-open]')
+    await page.wait_for_selector("#deskOverlay:not(.hidden)")
+    assert "/desk/#/?data=" in await page.get_attribute("#deskFrame", "src")
+    await page.click("#deskClose")
+    await page.wait_for_selector("#deskOverlay", state="hidden")
+    await page.set_viewport_size({"width": 390, "height": 900})
+    await page.click("#tabbar [data-view=desktops]")
+    await page.wait_for_timeout(300)
+    assert await page.evaluate("document.documentElement.scrollWidth") <= 392

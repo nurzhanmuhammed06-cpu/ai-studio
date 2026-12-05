@@ -38,6 +38,7 @@
       <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
       <a data-view="models">🧠<span>Модели</span></a>
       <a data-view="limits">📊<span>Лимиты</span></a>
+      <a data-view="desktops">🖱<span>Экраны</span></a>
       <a data-view="settings">⚙️<span>Настройки</span></a>
     </nav>
     <div class="convs-title muted">Чаты</div>
@@ -178,6 +179,12 @@
       <div class="card table-wrap"><table class="table" id="limitModels"></table></div>
     </section>
 
+    <section class="view hidden" id="view-desktops">
+      <div class="muted small">Рабочие столы машин KARA прямо в браузере: мышь, клавиатура, буфер обмена. Открываются только через Tailscale.</div>
+      <div id="deskNote"></div>
+      <div class="grid desks" id="deskList"></div>
+    </section>
+
     <section class="view hidden" id="view-settings">
       <div class="settings" id="settingsBox"></div>
     </section>
@@ -191,9 +198,15 @@
     <a data-view="live"><i>⚡</i>Работа</a>
     <a data-view="models"><i>🧠</i>Модели</a>
     <a data-view="limits"><i>📊</i>Лимиты</a>
+    <a data-view="desktops"><i>🖱</i>Экраны</a>
   </nav>
 </div>
 
+<div class="desk-overlay hidden" id="deskOverlay">
+  <div class="desk-bar"><b id="deskTitle"></b><span class="muted small" id="deskHint">Ctrl+Alt+Shift — меню (буфер обмена, клавиатура)</span>
+    <button class="btn small" id="deskFull">⛶ Во весь экран</button><button class="btn small" id="deskClose">✕ Закрыть</button></div>
+  <iframe id="deskFrame" title="Удалённый рабочий стол" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+</div>
 <div class="modal hidden" id="modal"><div class="modal-card"><button class="icon-btn close" id="modalClose">✕</button><div id="modalBody"></div></div></div>
 <div class="toast hidden" id="toast"></div>
 <script src="/static/app.js"></script>

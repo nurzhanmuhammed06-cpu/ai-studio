@@ -7,3 +7,4 @@ aiohttp>=3.9  # Worker API (also an aiogram dependency)
 pillow>=10
 kaggle>=1.6
 tzdata>=2024.1  # time zones for the schedule (zoneinfo)
+cryptography>=42  # remote desktops: tickets for Guacamole (app/desktops.py)

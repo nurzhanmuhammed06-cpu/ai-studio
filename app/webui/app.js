@@ -108,8 +108,11 @@ function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* 
 const lookUrl = (k) => (S.look?.[k] ? `/api/look/${k}?v=${S.look[k]}` : "");
 function avatarImg() { const a = lookUrl("avatar"); return `<img src="${a || "/static/icon.svg"}" alt="" class="${a ? "av own" : "av"}">`; }
 async function loadLook() { try { S.look = await api("/api/look"); } catch { S.look = {}; } applyLook(); }
+function look2() { return { show: +(localStorageGet("kara.bgShow") ?? 70), glass: +(localStorageGet("kara.glass") ?? 45) }; }
 function applyLook() {
-  const bg = lookUrl("bg"), root = document.documentElement;
+  const bg = lookUrl("bg"), root = document.documentElement, l = look2();
+  root.style.setProperty("--bg-dim", String((1 - l.show / 100) * 0.85));      // 0 = the picture as is
+  root.style.setProperty("--glass", String(0.92 - l.glass / 100 * 0.6));      // panel opacity 0.92 … 0.32
   if (bg) root.style.setProperty("--user-bg", `url("${bg}")`); else root.style.removeProperty("--user-bg");
   root.classList.toggle("has-bg", !!bg);
   const av = lookUrl("avatar");
@@ -134,7 +137,7 @@ function setLed(state, title) {
 }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", settings: "Настройки" };
+const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", limits: "Лимиты", desktops: "Экраны машин", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -147,7 +150,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, limits: loadLimits, desktops: loadDesktops, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -203,9 +206,9 @@ function renderMsg(m) {
     body = t.status === "completed" ? `<div class="md">${md(String(t.result || "").replace(/\n+— [^\n]+$/, ""))}</div>`
       : ["failed", "cancelled"].includes(t.status) ? `<div class="md" style="color:var(--bad)">${esc(t.error || STATUS[t.status])}</div>`
         : `<div class="typing"><i></i><i></i><i></i></div>${t.deferred_reason ? `<div class="muted small">${esc(t.deferred_reason)}</div>` : ""}`;
-    return `<div class="msg bruce"><div class="who">${avatarImg()}KARA${t.model ? " · " + esc(t.model) : ""}</div>${body}${askBox(t)}</div>`;
+    return `<div class="msg bruce"><div class="who">${avatarImg()}KARA${t.model ? " · " + esc(t.model) : ""}</div><div class="bubble">${body}${askBox(t)}</div></div>`;
   }
-  return `<div class="msg bruce"><div class="who">${avatarImg()}KARA</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
+  return `<div class="msg bruce"><div class="who">${avatarImg()}KARA</div>${body || files ? `<div class="bubble">${body}${files}</div>` : ""}${t ? taskCard(t) : ""}</div>`;
 }
 function pill(st, t) {  // «ждёт вас» only when KARA really needs the owner; a parent waiting for its sub-task is not an error
   let label = STATUS[st] || st;
@@ -342,7 +345,7 @@ async function send() {
   try {
     if (!S.conv) await ensureConv("Новый чат");
     const box = $("#messages"); if ($(".empty-chat", box)) box.innerHTML = "";
-    box.insertAdjacentHTML("beforeend", `<div class="msg user">${esc(text)}</div><div class="msg bruce"><div class="typing"><i></i><i></i><i></i></div></div>`);
+    box.insertAdjacentHTML("beforeend", `<div class="msg user">${esc(text)}</div><div class="msg bruce"><div class="bubble"><div class="typing"><i></i><i></i><i></i></div></div></div>`);
     box.scrollTop = box.scrollHeight;
     input.value = ""; autosize();
     await api(`/api/convs/${S.conv}/send`, { method: "POST", body: { text, files: S.attached } });
@@ -505,6 +508,44 @@ async function openCall(id) {
     <h4>${c.ok ? "Что ответила" : "Ошибка"}</h4><pre class="block">${esc(c.ok ? c.output : c.error)}</pre>`);
 }
 
+// ---------- remote desktops («Экраны»): Guacamole through KARA's /desk/, Tailscale only ----------
+const POWER_RU = { running: "включена", starting: "включается", stopped: "остановлена", deallocated: "выключена", deallocating: "выключается", stopping: "выключается", unknown: "нет ответа Azure" };
+async function loadDesktops() {
+  const d = await api("/api/desktops");
+  $("#deskNote").innerHTML = !d.tailnet ? '<div class="card warnbox">🔒 Вы зашли через публичный адрес. Рабочие столы открываются только через Tailscale: откройте KARA по адресу 100.x (как в приложении Tailscale).</div>'
+    : !d.gateway ? '<div class="card warnbox">Шлюз рабочих столов ещё не включён на сервере.</div>' : "";
+  $("#deskList").innerHTML = d.desktops.map((m) => {
+    const off = m.vm && m.power && !["running", "starting"].includes(m.power);
+    const st = m.online ? ["on", "на связи"] : off ? ["", POWER_RU[m.power] || m.power] : m.vm && m.power === "starting" ? ["warn", "включается…"] : ["bad", "не отвечает"];
+    return `<div class="desk card" data-desk="${m.id}">
+      <div class="desk-ico">${m.os === "windows" ? "🪟" : "🐧"}</div>
+      <div class="desk-body"><div class="h"><b>${esc(m.name)}</b><span class="dot ${st[0]}"></span><span class="muted small">${esc(st[1])}</span></div>
+        <div class="muted small">${esc(m.note)} · ${m.protocol.toUpperCase()}</div>
+        ${m.missing.length ? `<div class="small warn-t">Нужно задать в Telegram: ${m.missing.map((x) => "<code>/setenv " + esc(x) + " …</code>").join(" ")}</div>` : ""}
+        <div class="row">${off ? '<button class="btn small" data-desk-start>⏻ Включить</button>' : ""}<button class="btn small primary" data-desk-open ${!m.ready || !d.tailnet || !d.gateway ? "disabled" : ""}>Открыть экран</button></div>
+      </div></div>`;
+  }).join("") || '<div class="muted">Машин пока нет.</div>';
+}
+$("#deskList").addEventListener("click", async (e) => {
+  const card = e.target.closest("[data-desk]"); if (!card) return;
+  const id = card.dataset.desk;
+  if (e.target.closest("[data-desk-start]")) {
+    e.target.disabled = true;
+    try { await api("/api/vm/start", { method: "POST" }); toast("Включаю Windows — это 1–2 минуты"); setTimeout(loadDesktops, 30000); }
+    catch (err) { toast(err.message); e.target.disabled = false; }
+    return;
+  }
+  if (e.target.closest("[data-desk-open]")) {
+    try {
+      const r = await api(`/api/desktops/${id}/open`, { method: "POST" });
+      $("#deskTitle").textContent = card.querySelector("b").textContent;
+      $("#deskFrame").src = r.url; $("#deskOverlay").classList.remove("hidden");
+    } catch (err) { toast(err.message); }
+  }
+});
+$("#deskClose").addEventListener("click", () => { $("#deskOverlay").classList.add("hidden"); $("#deskFrame").src = "about:blank"; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); });
+$("#deskFull").addEventListener("click", () => { const o = $("#deskOverlay"); (o.requestFullscreen ? o.requestFullscreen() : Promise.reject()).catch(() => toast("Браузер не дал включить полный экран")); });
+
 // ---------- settings ----------
 async function loadSettings() { S.settings = await api("/api/settings"); renderSettings(); }
 function sw(key, on, disabled) { return `<label class="switch"><input type="checkbox" data-set="${key}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><span></span></label>`; }
@@ -535,6 +576,8 @@ function renderSettings() {
   <div class="set-group"><h3>Внешний вид KARA</h3>
     ${row("Лицо KARA", "портрет у её сообщений и в меню; хранится на вашем сервере, видно на всех ваших устройствах", `${S.look?.avatar ? avatarImg() + " " : ""}<label class="btn small">Выбрать<input type="file" accept="image/*" id="avatarFile" hidden></label>${S.look?.avatar ? ' <button class="btn small" id="avatarClear">Убрать</button>' : ""}`)}
     ${row("Фон", "картинка за интерфейсом (например, KARA во весь экран)", `<label class="btn small">Выбрать<input type="file" accept="image/*" id="bgFile" hidden></label>${S.look?.bg ? ' <button class="btn small" id="bgClear">Убрать</button>' : ""}`)}
+    ${S.look?.bg ? row("Насколько виден фон", "в этом браузере; правее — ярче картинка", `<input type="range" id="bgShow" min="0" max="100" value="${look2().show}">`) : ""}
+    ${S.look?.bg ? row("Прозрачность панелей", "правее — сквозь панели виднее фон", `<input type="range" id="glassSel" min="0" max="100" value="${look2().glass}">`) : ""}
     ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">🔔 включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
   </div>
   <div class="set-group"><h3>Система</h3>
@@ -547,6 +590,7 @@ function renderSettings() {
 $("#settingsBox").addEventListener("change", async (e) => {
   const el = e.target;
   if (el.id === "themeSel") { setTheme(el.value); return; }
+  if (el.id === "bgShow" || el.id === "glassSel") { localStorageSet(el.id === "bgShow" ? "kara.bgShow" : "kara.glass", el.value); applyLook(); return; }
   if (el.id === "bgFile" || el.id === "avatarFile") {
     const f = el.files?.[0]; if (!f) return;
     try {
@@ -563,6 +607,9 @@ $("#settingsBox").addEventListener("change", async (e) => {
   if (key === "upgrade_every_h" || key === "upgrade_agent_daily") value = +value;
   try { S.settings = await api("/api/settings", { method: "POST", body: { key, value } }); renderSettings(); toast("Сохранено"); }
   catch (err) { toast(err.message); loadSettings(); }
+});
+$("#settingsBox").addEventListener("input", (e) => {  // the sliders preview live while dragged
+  if (e.target.id === "bgShow" || e.target.id === "glassSel") { localStorageSet(e.target.id === "bgShow" ? "kara.bgShow" : "kara.glass", e.target.value); applyLook(); }
 });
 $("#settingsBox").addEventListener("click", async (e) => {
   if (e.target.id === "bgClear" || e.target.id === "avatarClear") {

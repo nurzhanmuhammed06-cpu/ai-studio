@@ -91,8 +91,8 @@ services:
 
   # Local models on the server's CPU: the last resort when every cloud model rests, and for private data.
   # Enable: COMPOSE_PROFILES=local and OLLAMA_BASE_URL=http://ollama:11434/v1 in .env, then
-  #   docker compose up -d ollama && docker compose exec ollama ollama pull qwen3.5:4b
-  # (A1, 4 ARM cores: ~10 tokens/s; the model stays loaded — loading it takes ~40 s.)
+  #   docker compose up -d ollama && docker compose exec ollama ollama pull qwen3.5:9b
+  # (A1, 4 ARM cores: ~6 tokens/s; the model stays loaded — loading it takes ~55 s.)
   ollama:
     image: ollama/ollama:0.40.21
     profiles: ["local"]
@@ -104,6 +104,47 @@ services:
     volumes:
       - ./var/ollama:/root/.ollama
     mem_limit: 10g
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  # Remote desktops in the web app («Машины», app/desktops.py). Guacamole is reached only through KARA's web
+  # server (/desk/, owner's login, Tailscale only): no published ports. Enable: GUAC_JSON_KEY (32 hex) and
+  # DESKTOP_VNC_PASSWORD in .env, then  docker compose --profile desktop up -d guacd guacamole desktop
+  guacd:
+    image: guacamole/guacd:1.6.0
+    profiles: ["desktop"]
+    restart: unless-stopped
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    profiles: ["desktop"]
+    restart: unless-stopped
+    depends_on: [guacd]
+    environment:
+      GUACD_HOSTNAME: guacd
+      WEBAPP_CONTEXT: desk
+      JSON_SECRET_KEY: ${GUAC_JSON_KEY:-}
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  # KARA's own Linux desktop with a browser (VNC on the internal network only)
+  desktop:
+    build: ./desktop
+    profiles: ["desktop"]
+    restart: unless-stopped
+    environment:
+      DESKTOP_VNC_PASSWORD: ${DESKTOP_VNC_PASSWORD:-}
+    volumes:
+      - ./var/desktop:/home/kara
+    shm_size: 1g
+    mem_limit: 3g
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }

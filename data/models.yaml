@@ -118,11 +118,11 @@ models:
     rpd: 10000
     trains_on_data: true
     cost_per_mtok_usd: 0
-  # On the server's own CPU (Ollama, A1): unlimited and free, slow (~10 tokens/s) — tried after every cloud model.
+  # On the server's own CPU (Ollama, A1): unlimited and free, slow (~6 tokens/s) — tried after every cloud model.
   - id: ollama-local
     provider: ollama
-    model: qwen3.5:4b
-    quality: 4
+    model: qwen3.5:9b
+    quality: 5
     context: 32000
     competencies: [writing, reasoning, coding, private]
     rpm: 1000
