@@ -1,32 +1,17 @@
 # hosts: a1
-# 2026-12-05T20:37:39Z
+# 2026-12-05T21:51:13Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
+git log --oneline -3
 cat > /tmp/q.py <<'PY'
 from app.db import Database
-from app import upgrade as up
+from app import upgrade as up, bugs
 db = Database("/srv/var/studio.db")
-ns = up.add_series(db, [
-    "Видео: проверка готового ролика глазами модели. После монтажа (app/video.py) возьми ffmpeg-ом по кадру из середины "
-    "каждой сцены, отдай кадры сильной модели с картинками (Gemini) и спроси, есть ли чёрные/пустые кадры, нечитаемый "
-    "текст, кадр не по теме сцены. Слабую сцену (не больше двух) пересобери с другим видеокадром и смонтируй заново. "
-    "Итог проверки запиши в checkpoint и в сообщение владельцу. Без модели с картинками — пропускай шаг. Тест с фейковой моделью.",
-    "Видео: подбор стоковых кадров. В одном ролике не повторяй один и тот же клип в разных сценах; из нескольких "
-    "найденных клипов выбирай самый подходящий к тексту сцены (по названию/тегам клипа и, если есть модель с "
-    "картинками, по превью). Тест: две сцены с одинаковым запросом получают разные клипы.",
-    "Видео: точнее субтитры. Сейчас build_srt делит время сцены по числу символов. Найди паузы в голосе каждой сцены "
-    "(ffmpeg silencedetect) и привяжи границы предложений к паузам; если пауз мало — оставь старый способ. Тест на "
-    "сгенерированном звуке с паузами.",
-    "Видео: переходы между сценами. Вместо простой склейки — короткий xfade (0.4–0.6 с, fade/slideleft/smoothleft в "
-    "зависимости от настроения сценария), звук голоса не обрезать и не сдвигать субтитры. Тест: длительность итога "
-    "совпадает с расчётом, субтитры не съехали.",
-    "Исследование: как ещё улучшить видеоролики KARA. Изучи app/video.py, app/native_media.py, docs/ и последние "
-    "задачи kind=video в базе (что жаловался владелец, где падало, сколько шло), если есть интернет — открытую "
-    "документацию ffmpeg и бесплатных генераторов. Запиши в docs/video-ideas.md 10 конкретных улучшений с пользой, "
-    "сложностью и риском, отсортируй. Три лучших, которые бесплатны и не требуют ключей, добавь в план идеями Bruce "
-    "(upgrade.add_idea, source=bruce). Тест: файл существует и в нём есть раздел с 10 пунктами.",
-])
-print("series:", ns)
-print("queue:", [(i["n"], i.get("status"), bool(i.get("now")), i["text"][:40]) for i in up.ideas(db)][:12])
-print("enabled:", up.enabled(db))
+for r in db.all("SELECT id, kind, status, substr(request,1,90) AS req, substr(COALESCE(error,result,''),1,600) AS out, datetime(created_at,'unixepoch') c FROM tasks WHERE kind IN ('upgrade','bugfix') OR parent_id IN (SELECT id FROM tasks WHERE kind='upgrade' ORDER BY id DESC LIMIT 3) ORDER BY id DESC LIMIT 12"):
+    print(dict(r))
+print("PLAN", [(i["n"], i["status"], i.get("task"), (i.get("result") or "")[:150]) for i in up.plan(db) if i["n"]>=20 or i.get("bug")])
+print("BUGS", [(b["id"], b["status"], b["title"][:70]) for b in bugs.all_bugs(db)][:20] if hasattr(bugs,"all_bugs") else "")
+for r in db.all("SELECT id,kind,status,substr(request,1,60) req FROM tasks WHERE status IN ('running','queued','waiting') ORDER BY id DESC LIMIT 10"):
+    print("ACTIVE", dict(r))
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -6
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -40
+sudo tail -c 4000 var/upgrade/journal.md 2>/dev/null
