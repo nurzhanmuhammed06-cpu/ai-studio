@@ -1,14 +1,16 @@
-# hosts: a1 aws
-# 2026-12-05T12:39:45Z
-case "$(hostname)" in
-wayne-a1)
-  cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-  sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-  for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
-  sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
-  sleep 10; curl -s -o /dev/null -w "web %{http_code}\n" http://127.0.0.1:8787/api/mega
-  lscpu | grep -E "Model name|^CPU\(s\)"; free -g | sed -n 2p ;;
-ip-172-31-12-156)
-  curl -s -m 3 http://169.254.169.254/latest/meta-data/instance-type 2>/dev/null || TOKEN=$(curl -s -m 3 -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60") && curl -s -m 3 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-type; echo
-  lscpu | grep -E "Model name|^CPU\(s\)"; free -g | sed -n 2p; df -h / | tail -1 ;;
-esac
+# hosts: a1
+# 2026-12-05T12:51:42Z
+cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
+sudo docker compose exec -T studio python -c "
+import time
+from app.config import get_settings
+from app.services import build_services
+s=build_services(get_settings())
+for r in s.db.all(\"SELECT id,kind,status,attempts,substr(request,1,60) q,substr(coalesce(error,''),1,260) e,substr(coalesce(result,''),1,160) res,created_at,updated_at FROM tasks WHERE kind IN ('gen','music','upscale','subs','gpu_video','agent_gpu') ORDER BY id DESC LIMIT 15\"):
+    d=dict(r); d['min']=round((d.pop('updated_at')-d.pop('created_at'))/60); print(d)
+print()
+for k in ('gpu_launched_at','gpu_launched_on','gpu_rest:kaggle','gpu_rest:lightning'):
+    v=s.db.get_setting(k); print(k, v, (round((time.time()-float(v))/3600,1) if v and str(v).replace('.','',1).isdigit() and float(v)>0 else ''))
+for r in s.db.all(\"SELECT id,task_id,status,substr(coalesce(error,''),1,200) e,substr(coalesce(progress,''),1,80) p,created_at FROM jobs WHERE capability='gpu' ORDER BY id DESC LIMIT 8\"): print(dict(r))
+print(s.workers.online('gpu'))
+" </dev/null 2>&1 | sed -E 's/(sk-|gsk_|AIza|ghp_|github_pat_|csk-|KGAT_)[A-Za-z0-9_-]+/\1***/g' | tail -40
