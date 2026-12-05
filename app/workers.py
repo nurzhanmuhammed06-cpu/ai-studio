@@ -192,13 +192,13 @@ class WorkerHub:
         w = self.db.one("SELECT info FROM workers WHERE name=?", (worker,))
         if w and json.loads(w["info"] or "{}").get("personal"):
             p = self.policy(worker)
-            if p == "off":
-                return None
-            if p == "ask":  # only the tasks the owner said «Да» to for this computer
+            if p == "off":  # nothing of the owner's work; only updating the worker program itself
+                only += " AND json_extract(payload, '$.maintenance') = 1"
+            elif p == "ask":  # only the tasks the owner said «Да» to for this computer
+                # plus Bruce's own maintenance of the worker program (updating it after a move of the core)
                 ok = [int(k) for k, v in self.grants(worker).items() if v == "yes"]
-                if not ok:
-                    return None
-                only += f" AND task_id IN ({','.join('?' * len(ok))})"
+                only += (f" AND (task_id IN ({','.join('?' * len(ok))}) OR json_extract(payload, '$.maintenance') = 1)"
+                         if ok else " AND json_extract(payload, '$.maintenance') = 1")
                 params += ok
         with self.db._lock:  # check-and-set under one lock: two workers never get the same job
             j = self.db.one(f"SELECT id FROM remote_jobs WHERE status='queued' AND capability IN ({marks}) "
@@ -283,3 +283,32 @@ class WorkerHub:
     def is_cancelled(self, job_id: int) -> bool:
         j = self.get(job_id)
         return bool(j and j["status"] == "cancelled")
+
+
+# --- updating old worker programs (agent < 5 does not follow the core by itself) -------------------------------
+UPDATE_AZURE = r"""$d = 'C:\wayne-worker'
+Invoke-WebRequest "$env:CORE_URL/worker/agent" -Headers @{Authorization = "Bearer $env:WORKER_TOKEN"} -OutFile "$d\agent.py.new" -UseBasicParsing
+if ((Get-Content "$d\agent.py.new" -Raw) -notmatch 'VERSION = "{version}"') { throw 'downloaded agent has another version' }
+Move-Item -Force "$d\agent.py.new" "$d\agent.py"
+$a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -Command "Stop-ScheduledTask WayneWorker; Stop-ScheduledTask WayneDesktop; Start-Sleep 3; Start-ScheduledTask WayneWorker; Start-ScheduledTask WayneDesktop; Unregister-ScheduledTask BruceAgentUpdate -Confirm:$false"'
+Register-ScheduledTask BruceAgentUpdate -Action $a -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(40)) -User SYSTEM -RunLevel Highest -Force | Out-Null
+'agent {version} saved, restart in 40 s'"""
+UPDATE_LAPTOP = r"""$d = "$env:LOCALAPPDATA\bruce-laptop"
+Invoke-WebRequest "$env:CORE_URL/worker/agent" -Headers @{Authorization = "Bearer $env:WORKER_TOKEN"} -OutFile "$d\agent.py.new" -UseBasicParsing
+if ((Get-Content "$d\agent.py.new" -Raw) -notmatch 'VERSION = "{version}"') { throw 'downloaded agent has another version' }
+Move-Item -Force "$d\agent.py.new" "$d\agent.py"
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command Start-Sleep 30; & '$d\start.ps1'"
+'agent {version} saved, restart in 30 s'"""
+
+
+def agent_update_job(hub: WorkerHub, name: str, capabilities: list[str], info: dict, version: str) -> int | None:
+    """An old Windows agent (no self-update) gets one job that installs this Bruce's agent and restarts it.
+    The desktop worker of the same machine shares the file, so only the shell worker gets the job."""
+    mine = str((info or {}).get("version") or "0")
+    if not (version.isdigit() and mine.isdigit() and int(mine) < int(version) < 100):
+        return None
+    if int(mine) >= 5 or "shell" not in capabilities or "windows" not in str(info.get("os", "")).lower():
+        return None  # agent 5+ updates itself (X-Bruce-Agent)
+    script = (UPDATE_LAPTOP if info.get("personal") else UPDATE_AZURE).replace("{version}", version)
+    return hub.enqueue(None, "shell", {"cmd": script, "only": name, "maintenance": True, "timeout": 300},
+                       f"agent-update:{name}:{version}")

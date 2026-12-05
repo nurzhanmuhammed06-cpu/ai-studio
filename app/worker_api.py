@@ -99,7 +99,13 @@ def make_app(hub: WorkerHub, token: str, on_change: Callable[[], None] | None = 
 
     async def lease(request: web.Request):
         d = await body(request)
-        hub.heartbeat(d["name"], caps(d), d.get("info") if isinstance(d.get("info"), dict) else {})
+        info = d.get("info") if isinstance(d.get("info"), dict) else {}
+        hub.heartbeat(d["name"], caps(d), info)
+        try:
+            from .workers import agent_update_job
+            agent_update_job(hub, d["name"], caps(d), info, version)
+        except Exception:  # noqa: BLE001 — an update offer must never break leasing
+            log.exception("agent update job failed")
         job = hub.lease(d["name"], caps(d))
         if job:
             changed()

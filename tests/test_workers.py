@@ -628,3 +628,27 @@ def test_agent_refuses_a_broken_update(tmp_path):
     worker_agent._update_failed_at = 0.0
     worker_agent.set_env_value(str(tmp_path / "w.env"), "CORE_URL", "http://x:1")
     assert (tmp_path / "w.env").read_text() == "CORE_URL=http://x:1\n"
+
+
+def test_old_windows_agents_get_one_update_job(db, tmp_path):
+    from app.workers import agent_update_job
+    hub = WorkerHub(db, tmp_path / "w")
+    win = {"os": "Windows-10-10.0.20348-SP0", "version": "4"}
+    hub.heartbeat("azure-win", ["shell", "unity"], win)
+    jid = agent_update_job(hub, "azure-win", ["shell", "unity"], win, "5")
+    assert jid and agent_update_job(hub, "azure-win", ["shell"], win, "5") == jid  # once
+    job = hub.get(jid)
+    assert "C:\\wayne-worker" in job["payload"]["cmd"] and 'VERSION = "5"' in job["payload"]["cmd"]
+    assert agent_update_job(hub, "azure-win-desktop", ["desktop"], win, "5") is None   # shares the file
+    assert agent_update_job(hub, "kaggle", ["gpu"], {"os": "Linux", "version": "4"}, "5") is None
+    assert agent_update_job(hub, "azure-win", ["shell"], {**win, "version": "5"}, "5") is None
+    assert hub.lease("azure-win", ["shell"])["id"] == jid
+    # the owner's laptop: even with "off" only the update of the worker program itself reaches it
+    lap = {"os": "Windows-11", "version": "4", "personal": True}
+    hub.heartbeat("laptop", ["shell"], lap)
+    hub.set_policy("laptop", "off")
+    hub.enqueue(7, "shell", {"cmd": "work"}, "owner-work")
+    lj = agent_update_job(hub, "laptop", ["shell"], lap, "5")
+    assert "bruce-laptop" in hub.get(lj)["payload"]["cmd"]
+    assert hub.lease("laptop", ["shell"])["id"] == lj
+    assert hub.lease("laptop", ["shell"]) is None  # the owner's work still waits for permission
