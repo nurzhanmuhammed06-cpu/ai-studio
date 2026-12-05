@@ -215,6 +215,12 @@ def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
     v["deferred_reason"] = cp.get("deferred_reason")
     v["media"] = _media(s, cp)
     v["stage"] = cp.get("stage") or cp.get("step")
+    if t.get("status") == "completed":
+        from . import reflect
+        try:
+            v["rating"] = reflect.rating(s.db, t["id"])
+        except Exception:  # noqa: BLE001
+            v["rating"] = None
     if t.get("status") in ("pending", "running", "waiting", "paused"):  # what it is doing right now
         last = s.db.one("SELECT event, detail, at FROM task_events WHERE task_id=? AND detail IS NOT NULL "
                         "AND detail != '' ORDER BY id DESC LIMIT 1", (t["id"],))
@@ -493,6 +499,10 @@ class WebApp:
             params += st
         if q.get("top"):
             where.append("parent_id IS NULL")
+        if q.get("q"):
+            needle = "%" + q["q"].strip()[:200].replace("%", "").replace("_", "") + "%"
+            where.append("(goal LIKE ? OR request LIKE ? OR result LIKE ? OR CAST(id AS TEXT)=?)")
+            params += [needle, needle, needle, q["q"].strip().lstrip("#")]
         sql = "SELECT * FROM tasks" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
         rows = self.db.all(sql, (*params, min(300, int(q.get("limit", 80)))))
         return web.json_response({"tasks": [task_view(self.s, r) for r in rows], "counts": self.s.tasks.counts(),
@@ -514,6 +524,36 @@ class WebApp:
             self.s.workers.cancel_task_jobs(t["id"])
         self.db.audit("web", "task_cancel", "EXECUTE", str(t["id"]), "ok" if ok else "noop")
         return web.json_response({"ok": ok})
+
+    async def task_retry(self, request: web.Request):
+        """«Повторить» / «сделай иначе»: the same request again as a new task, with the owner's remark if any."""
+        t = self._task(request)
+        data = await _json(request)
+        note = str(data.get("note") or "").strip()[:2000]
+        req = t["request"] + (f"\n\nВ прошлый раз (задача #{t['id']}) вышло не так. Сделай иначе: {note}" if note else "")
+        tid = self.s.tasks.create(req, kind=t["kind"], goal=t.get("goal"), priority=t.get("priority") or 2,
+                                  department=t.get("department") or "general", chat_id=t.get("chat_id"))
+        self.db.audit("web", "task_retry", "EXECUTE", str(t["id"]), f"new #{tid}")
+        self.s.executor.wake()
+        return web.json_response({"ok": True, "id": tid})
+
+    async def task_rate(self, request: web.Request):
+        from . import reflect
+        t = self._task(request)
+        data = await _json(request)
+        reflect.rate(self.db, t["id"], bool(data.get("good")), str(data.get("note") or "")[:1000], "web")
+        return web.json_response({"ok": True})
+
+    async def client_error(self, request: web.Request):
+        """A JavaScript error in the owner's browser: into bug control, like any other error of Bruce."""
+        from . import bugs
+        data = await _json(request)
+        msg = str(data.get("message") or "")[:1000]
+        where = str(data.get("where") or "")[:300]
+        if msg:
+            bugs.record(self.db, f"веб-приложение (браузер): {msg}", trace=str(data.get("stack") or "")[:3000],
+                        where=f"web/{where}", source="web", kind="code")
+        return web.json_response({"ok": True})
 
     async def task_approve(self, request: web.Request):
         t = self._task(request)
@@ -877,6 +917,8 @@ class WebApp:
             web.post("/api/upload", self.upload), web.get("/api/file", self.file),
             web.get("/api/tasks", self.tasks), web.get("/api/tasks/{tid}", self.task),
             web.post("/api/tasks/{tid}/cancel", self.task_cancel), web.post("/api/tasks/{tid}/approve", self.task_approve),
+            web.post("/api/tasks/{tid}/rate", self.task_rate),
+            web.post("/api/tasks/{tid}/retry", self.task_retry), web.post("/api/client-error", self.client_error),
             web.post("/api/tasks/{tid}/answer", self.task_answer),
             web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/calls", self.calls),
             web.get("/api/live", self.live),

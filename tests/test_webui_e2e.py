@@ -361,3 +361,58 @@ async def test_live_view_shows_what_each_model_does_right_now(app):
     await page.wait_for_selector("#liveBusy >> text=Bruce свободен")
     bad = [e for e in errors if "401" not in e]  # the first /api/me before login answers 401 by design
     assert not bad, bad
+
+
+async def test_rate_a_finished_task_and_browser_errors_reach_bug_control(app):
+    """👍/👎 under a finished task feed self-reflection; a JavaScript error in the page becomes a bug by itself."""
+    from app import bugs, reflect
+    from app.tasks import Status
+    page, s, errors = app
+    tid = s.tasks.create("сделай видео про кота", kind="video", goal="Видео про кота")
+    s.tasks.set_status(tid, Status.COMPLETED, result="готово")
+    await go(page, "tasks")
+    await page.click('#taskFilter [data-f="all"]')
+    await page.click(f'#taskList [data-open-task="{tid}"]')
+    await page.wait_for_selector(f'#modal [data-rate="{tid}"][data-good="1"]')
+    await page.click(f'#modal [data-rate="{tid}"][data-good="1"]')
+    await page.wait_for_selector(f'#modal [data-rate="{tid}"][data-good="1"].on')
+    assert reflect.rating(s.db, tid) is True
+    # the fixture answers the "what was wrong?" prompt with an empty «OK»
+    await page.click(f'#modal [data-rate="{tid}"][data-good="0"]')
+    await page.wait_for_selector(f'#modal [data-rate="{tid}"][data-good="0"].on')
+    assert reflect.rating(s.db, tid) is False
+    await page.evaluate("setTimeout(() => { throw new Error('проверка: сломалось в браузере') }, 0)")
+    for _ in range(100):
+        if any("сломалось в браузере" in b["title"] + b["sample"] for b in bugs.all_(s.db)):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError("the browser error did not reach bug control")
+    for _ in range(100):  # the page's own error event may come a moment after the bug
+        if any("сломалось в браузере" in e for e in errors):
+            break
+        await asyncio.sleep(0.05)
+    errors[:] = [e for e in errors if "сломалось в браузере" not in e]  # that one was thrown on purpose
+
+
+async def test_task_search_retry_and_notification_setting(app):
+    page, s, errors = app
+    from app.tasks import Status
+    a = s.tasks.create("сделай логотип для кафе", kind="design", goal="Логотип кафе")
+    b = s.tasks.create("переведи письмо", kind="writing", goal="Перевод письма")
+    for t in (a, b):
+        s.tasks.set_status(t, Status.FAILED, error="модель не ответила")
+    await go(page, "tasks")
+    await page.fill("#taskSearch", "логотип")
+    await page.wait_for_selector(f'#taskList [data-open-task="{a}"]')
+    assert await page.locator(f'#taskList [data-open-task="{b}"]').count() == 0
+    await page.click(f'#taskList [data-open-task="{a}"]')
+    await page.click(f'#modal [data-retry="{a}"]:not([data-other])')
+    await page.wait_for_selector("#modal >> text=Логотип кафе")
+    new = s.db.one("SELECT MAX(id) AS m FROM tasks")["m"]
+    assert new > b and s.tasks.get(new)["request"] == "сделай логотип для кафе"
+    await page.click("#modalClose")
+    await go(page, "settings")
+    await page.wait_for_selector("#settingsBox >> text=Уведомления")
+    bad = [e for e in errors if "401" not in e]  # the first /api/me before login answers 401 by design
+    assert not bad, bad

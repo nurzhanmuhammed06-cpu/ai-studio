@@ -2,6 +2,15 @@
 // Bruce web app: chat, tasks, live monitoring of machines and models, settings. No build step, no libraries.
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+// a JavaScript error here goes to Bruce's bug control (at most 5 per page load)
+let errSent = 0;
+function reportError(message, stack) {
+  if (errSent++ >= 5 || !message) return;
+  fetch("/api/client-error", { method: "POST", headers: { "Content-Type": "application/json", "X-Bruce": "1" }, credentials: "same-origin",
+    body: JSON.stringify({ message: String(message).slice(0, 1000), stack: String(stack || "").slice(0, 3000), where: (typeof S !== "undefined" && S.view) || "" }) }).catch(() => {});
+}
+window.addEventListener("error", (e) => reportError(e.message, e.error?.stack));
+window.addEventListener("unhandledrejection", (e) => { const r = e.reason; if (r?.message === "login") return; reportError(r?.message || String(r), r?.stack); });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const S = { view: "chat", conv: null, convs: [], commands: [], lastEvent: 0, lastCall: 0, tasks: {}, attached: [],
   taskFilter: "active", callsModel: null, palIdx: 0, busy: false, feedTimer: null, online: false, settings: null };
@@ -177,7 +186,12 @@ function taskCard(t) {
     ${live && t.stage ? `<div class="muted small">этап: ${esc(STAGE[t.stage] || t.stage)}</div>` : ""}
     ${askBox(t)}${res}${mediaBox(t.media)}
     ${live ? '<div class="progress-bar"><i></i></div>' : ""}
-    <div style="margin-top:8px;display:flex;gap:8px"><a data-open-task="${t.id}">Подробнее и ход работы</a>${live ? `<a data-cancel="${t.id}" style="color:var(--bad);margin-left:auto">Отменить</a>` : ""}</div></div>`;
+    <div style="margin-top:8px;display:flex;gap:8px;align-items:center"><a data-open-task="${t.id}">Подробнее и ход работы</a>${live ? `<a data-cancel="${t.id}" style="color:var(--bad);margin-left:auto">Отменить</a>` : ""}${rateBox(t)}</div></div>`;
+}
+function rateBox(t) {
+  if (t.status !== "completed" || ["chat", "step", "reflect"].includes(t.kind)) return "";
+  const r = t.rating;
+  return `<span class="rate" style="margin-left:auto"><button class="icon-btn ${r === true ? "on" : ""}" data-rate="${t.id}" data-good="1" title="Понравилось">👍</button><button class="icon-btn ${r === false ? "on" : ""}" data-rate="${t.id}" data-good="0" title="Не то">👎</button></span>`;
 }
 function askBox(t) {
   if (t.approval) return `<div class="ask">🔐 ${esc(t.approval.question)}<div class="row"><button class="btn small primary" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="1">Да</button><button class="btn small" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="0">Нет</button></div></div>`;
@@ -197,6 +211,23 @@ function mediaBox(media) {
 document.addEventListener("click", async (e) => {
   const a = e.target.closest("[data-approve]");
   if (a) { a.disabled = true; try { await api(`/api/tasks/${a.dataset.approve}/approve`, { method: "POST", body: { key: a.dataset.key, yes: a.dataset.yes === "1" } }); toast(a.dataset.yes === "1" ? "Разрешено" : "Отказано"); } catch (err) { toast(err.message); } refreshView(); return; }
+  const rt = e.target.closest("[data-rate]");
+  if (rt) {
+    const good = rt.dataset.good === "1";
+    const note = good ? "" : (prompt("Что не так? (можно оставить пустым)") || "");
+    await api(`/api/tasks/${rt.dataset.rate}/rate`, { method: "POST", body: { good, note } });
+    toast(good ? "👍 Спасибо!" : "👎 Учту при ежедневном разборе"); refreshView();
+    if (!$("#modal").classList.contains("hidden") && rt.closest("#modal")) openTask(+rt.dataset.rate);
+    return;
+  }
+  if (e.target.closest("#notifyBtn")) { askNotify(); return; }
+  const rr = e.target.closest("[data-retry]");
+  if (rr) {
+    let note = "";
+    if (rr.dataset.other) { note = prompt("Что сделать иначе?") || ""; if (!note.trim()) return; }
+    const r = await api(`/api/tasks/${rr.dataset.retry}/retry`, { method: "POST", body: { note } });
+    toast(`Новая задача #${r.id}`); openTask(r.id); return;
+  }
   const c = e.target.closest("[data-cancel]");
   if (c) { if (!confirm(`Отменить задачу #${c.dataset.cancel}?`)) return; await api(`/api/tasks/${c.dataset.cancel}/cancel`, { method: "POST" }); toast("Отменено"); refreshView(); return; }
   const o = e.target.closest("[data-open-task]");
@@ -285,13 +316,14 @@ async function openTask(id) {
   const kids = t.children.length ? `<h4>Подзадачи</h4><div class="list">${t.children.map((c) => `<div class="row-item" data-open-task="${c.id}"><div class="top"><span class="pill">#${c.id}</span><span class="g">${esc(c.goal)}</span>${pill(c.status)}</div></div>`).join("")}</div>` : "";
   const calls = t.calls.length ? `<h4>Вызовы моделей</h4><div class="list">${t.calls.map(callRow).join("")}</div>` : "";
   modal(`<h3>#${t.id} · ${esc(t.goal)}</h3><div>${pill(t.status)} <span class="pill">${KIND[t.kind] || t.kind}</span> <span class="pill">${t.priority_name}</span>${t.model ? ` <span class="pill">${esc(t.model)}</span>` : ""}</div>
-    ${askBox(t)}
+    ${askBox(t)}${rateBox(t) ? `<p class="rate-row">Как вам результат? ${rateBox(t)}</p>` : ""}
     <div class="kv"><span>Создана</span><span>${new Date(t.created_at * 1000).toLocaleString("ru")}</span><span>Обновлена</span><span>${ago(t.updated_at)}</span><span>Попыток</span><span>${t.attempts}</span>${t.parent_id ? `<span>Родитель</span><span><a data-open-task="${t.parent_id}">#${t.parent_id}</a></span>` : ""}</div>
     <h4>Запрос</h4><pre class="block">${esc(t.request)}</pre>
     ${t.result ? `<h4>Результат</h4><div class="md card">${md(t.result)}</div>` : ""}${t.error ? `<h4>Ошибка</h4><pre class="block" style="color:var(--bad)">${esc(t.error)}</pre>` : ""}
     ${mediaBox(t.media)}
     <h4>Ход работы</h4><div class="timeline">${ev || '<span class="muted">пусто</span>'}</div>${kids}${calls}
-    ${ACTIVE.includes(t.status) ? `<p><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}`);
+    ${ACTIVE.includes(t.status) ? `<p><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}
+    ${["completed", "failed", "cancelled"].includes(t.status) && !["step", "reflect"].includes(t.kind) ? `<p style="display:flex;gap:8px"><button class="btn small" data-retry="${t.id}">🔁 Повторить</button><button class="btn small" data-retry="${t.id}" data-other="1">✏️ Сделай иначе</button></p>` : ""}`);
 }
 function modal(html) { $("#modalBody").innerHTML = html; $("#modal").classList.remove("hidden"); }
 $("#modalClose").addEventListener("click", () => $("#modal").classList.add("hidden"));
@@ -299,9 +331,13 @@ $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") $("#
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#modal").classList.add("hidden"); });
 
 // ---------- tasks view ----------
+let searchT = 0;
+$("#taskSearch")?.addEventListener("input", () => { clearTimeout(searchT); searchT = setTimeout(loadTasks, 300); });
 $("#taskFilter").addEventListener("click", (e) => { const b = e.target.closest("[data-f]"); if (!b) return; S.taskFilter = b.dataset.f; $$("#taskFilter button").forEach((x) => x.classList.toggle("on", x === b)); loadTasks(); });
 async function loadTasks() {
-  const q = S.taskFilter === "active" ? "status=" + ACTIVE.join(",") : S.taskFilter === "failed" ? "status=failed" : "top=1";
+  let q = S.taskFilter === "active" ? "status=" + ACTIVE.join(",") : S.taskFilter === "failed" ? "status=failed" : "top=1";
+  const needle = ($("#taskSearch")?.value || "").trim();
+  if (needle) q = "q=" + encodeURIComponent(needle);
   const d = await api("/api/tasks?limit=120&" + q);
   $("#taskCounts").textContent = Object.entries(d.counts).map(([k, v]) => `${STATUS[k] || k}: ${v}`).join(" · ");
   $("#taskList").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="g">${esc(t.goal)}</span>${pill(t.status)}</div><div class="sub">${t.approval ? "🔐 " + esc(t.approval.question) : t.deferred_reason && ACTIVE.includes(t.status) ? "⏳ " + esc(t.deferred_reason) : esc((t.result || t.error || "").slice(0, 160))} · ${ago(t.updated_at)}${t.model ? " · " + esc(t.model) : ""}</div></div>`).join("") || '<div class="muted">Здесь пусто.</div>';
@@ -421,6 +457,9 @@ function renderSettings() {
     ${row("Как часто", "цикл раз в N часов, когда нет ваших задач", sel("upgrade_every_h", String(up.every_h), [["6", "6 ч"], ["12", "12 ч"], ["24", "24 ч"], ["48", "48 ч"]].map(([v, l]) => [v, l])))}
   </div>
   ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли Bruce брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}
+  <div class="set-group"><h3>Этот браузер</h3>
+    ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">🔔 включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
+  </div>
   <div class="set-group"><h3>Система</h3>
     ${row("Брать новые задачи", s.mode === "FULL_AUTONOMY" ? "работает" : "пауза: " + esc(s.mode), sw("mode", s.mode === "FULL_AUTONOMY"))}
     ${row("Обновить Bruce с GitHub", "соберёт новую версию и перезапустится (2–5 мин)", '<button class="btn small" id="doUpdate">Обновить</button>')}
@@ -616,6 +655,7 @@ async function pollFeed(first) {
     const feed = $("#feed"), cf = $("#callFeed");
     for (const e of newEv) feed.insertAdjacentHTML("afterbegin", `<div class="fe ${first ? "" : "new"}" data-open-task="${e.task_id}"><span class="tm">${hhmm(e.at)}</span><div class="tx"><div>#${e.task_id} ${KIND[e.kind] || e.kind}: <b>${EV_RU[e.event] || esc(e.event)}</b></div><div class="d">${esc(e.detail || e.goal || "")}</div></div></div>`);
     for (const c of newCalls) cf.insertAdjacentHTML("afterbegin", `<div class="fe ${first ? "" : "new"}" data-call="${c.id}"><span class="tm">${hhmm(c.at)}</span><div class="tx"><div><span class="dot ${c.ok ? "on" : "bad"}" style="display:inline-block"></span> <b>${esc(c.model)}</b> ${c.task_id ? "· #" + c.task_id : ""} · ${ms(c.latency_ms)}</div><div class="d">${esc((c.ok ? c.output : c.error) || "").replace(/\s+/g, " ").slice(0, 160)}</div></div></div>`);
+    if (!first) notifyAbout(newEv);
     while (feed.children.length > 150) feed.lastChild.remove();
     while (cf.children.length > 150) cf.lastChild.remove();
     const run = d.running?.length || 0, ap = d.approvals.length, act = (d.counts.pending || 0) + (d.counts.running || 0) + (d.counts.waiting || 0);
@@ -630,6 +670,18 @@ async function pollFeed(first) {
     }
   } catch (err) { if (err.message !== "login") setOnline(false); }
   finally { polling = false; }
+}
+// browser notifications while the tab is in the background: results and questions «Да/Нет»
+function notifyAbout(events) {
+  if (!document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
+  for (const e of events.filter((x) => ["completed", "failed", "waiting", "approval"].includes(x.event) && !["step", "reflect"].includes(x.kind)).slice(0, 3)) {
+    const n = new Notification(`Bruce · #${e.task_id} ${EV_RU[e.event] || e.event}`, { body: (e.goal || e.detail || "").slice(0, 200), icon: "/static/icon.svg", tag: "task-" + e.task_id });
+    n.onclick = () => { window.focus(); openTask(e.task_id); n.close(); };
+  }
+}
+function askNotify() {
+  if (!("Notification" in window)) { toast("Этот браузер не умеет уведомления"); return; }
+  Notification.requestPermission().then((p) => { toast(p === "granted" ? "🔔 Уведомления включены" : "Уведомления не разрешены в браузере"); loadSettings(); });
 }
 function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on); }
 

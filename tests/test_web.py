@@ -243,3 +243,52 @@ async def test_every_telegram_command_works_in_the_web_chat(client):
     assert len(texts) == 4 and not any("Команды" in t and "/deep" in t for t in texts)  # not the help text
     assert "короткие ответы" in texts[1]
     assert all("<b>" not in t for t in texts)
+
+
+@pytest.mark.asyncio
+async def test_rate_a_task_and_browser_errors_go_to_bug_control(client):
+    c, s, _ = client
+    await login(c)
+    from app import bugs, reflect
+    from app.tasks import Status
+    tid = s.tasks.create("сделай видео", kind="video")
+    s.tasks.set_status(tid, Status.COMPLETED)
+    assert (await (await c.get(f"/api/tasks/{tid}")).json())["rating"] is None
+    assert (await c.post(f"/api/tasks/{tid}/rate", json={"good": False})).status == 403  # writes need the header
+    r = await c.post(f"/api/tasks/{tid}/rate", json={"good": False, "note": "не тот голос"}, headers=H)
+    assert r.status == 200 and reflect.rating(s.db, tid) is False
+    assert (await (await c.get(f"/api/tasks/{tid}")).json())["rating"] is False
+    await c.post(f"/api/tasks/{tid}/rate", json={"good": True}, headers=H)  # changing one's mind replaces it
+    assert reflect.rating(s.db, tid) is True
+    assert (await c.post("/api/tasks/999999/rate", json={"good": True}, headers=H)).status == 404
+    # a JavaScript error in the browser becomes a bug, cut to size
+    r = await c.post("/api/client-error", json={"message": "TypeError: x is undefined" + "!" * 5000,
+                                                "stack": "at loadLive (app.js:900)", "where": "live"}, headers=H)
+    assert r.status == 200
+    items = bugs.all_(s.db)
+    assert any("TypeError" in b["title"] + b["sample"] for b in items)
+    assert all(len(b["sample"]) <= 1100 for b in items)
+    assert (await c.post("/api/client-error", json={"message": ""}, headers=H)).status == 200  # empty: ignored
+    assert len(bugs.all_(s.db)) == len(items)
+
+
+@pytest.mark.asyncio
+async def test_task_search_and_retry_with_a_remark(client):
+    c, s, _ = client
+    await login(c)
+    from app.tasks import Status
+    a = s.tasks.create("сделай видео про кота", kind="video", goal="Видео про кота")
+    b = s.tasks.create("напиши стих про море", kind="writing", goal="Стих про море")
+    for t in (a, b):
+        s.tasks.set_status(t, Status.FAILED, error="x")
+    found = [t["id"] for t in (await (await c.get("/api/tasks?q=кота")).json())["tasks"]]
+    assert a in found and b not in found
+    assert [t["id"] for t in (await (await c.get(f"/api/tasks?q=%23{b}")).json())["tasks"]] == [b]
+    assert (await (await c.get("/api/tasks?q=100%25")).json())["tasks"] == []  # wildcards are plain text
+    assert (await c.post(f"/api/tasks/{a}/retry", json={})).status == 403
+    r = await (await c.post(f"/api/tasks/{a}/retry", json={"note": "покороче"}, headers=H)).json()
+    new = s.tasks.get(r["id"])
+    assert new["kind"] == "video" and new["goal"] == "Видео про кота" and new["id"] != a
+    assert new["request"].startswith("сделай видео про кота") and "покороче" in new["request"] and f"#{a}" in new["request"]
+    r = await (await c.post(f"/api/tasks/{b}/retry", json={}, headers=H)).json()
+    assert s.tasks.get(r["id"])["request"] == "напиши стих про море"
