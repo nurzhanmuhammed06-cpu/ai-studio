@@ -34,3 +34,32 @@ def test_a_model_that_keeps_failing_goes_down_the_queue(db, settings):
     st = {x["id"]: x for x in r.health()}
     assert st["big"]["calls_24h"] == 7 and st["big"]["effective_quality"] == 6 and st["mid"]["fail_24h"] == 0
     assert r.penalty("big", now=now + 2 * 86400) == 0  # a new day, a clean slate (cache refreshes too)
+
+
+async def test_a_local_model_is_the_last_resort_with_time_to_answer(db, settings):
+    """Local models on the server's CPU (Ollama on A1, 05.12.2026) answer slowly: they go last, after every cloud
+    model, get minutes instead of the cloud's 30 s, and a shorter answer."""
+    import httpx
+
+    from app.router import ModelRouter
+    from app.router.router import LOCAL_MAX_TOKENS, LOCAL_TIMEOUT_S
+    from .conftest import FakeLLM, spec
+    fake = FakeLLM({"cloud": "429"})
+    seen = []
+
+    async def handler(request):
+        seen.append(request.extensions.get("timeout"))
+        return await fake.handler(request)
+    r = ModelRouter(db, [spec("cloud", "cloud", quality=8), spec("box", "local", quality=4, local=True)],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=30))
+    assert [m.id for m in r.candidates()] == ["cloud", "box"]
+    from app.router import RouterMode
+    for mode in (RouterMode.QUALITY_FIRST, RouterMode.BALANCED):
+        r.set_mode(mode)
+        assert [m.id for m in r.candidates()] == ["cloud", "box"], mode
+    r.set_mode(RouterMode.QUALITY_FIRST)  # the default
+    res = await r.chat([{"role": "user", "content": "привет"}], max_tokens=8192)
+    assert res.model_id == "box" and fake.calls == ["cloud", "local"]
+    assert fake.requests[-1]["max_tokens"] == LOCAL_MAX_TOKENS and fake.requests[0]["max_tokens"] == 8192
+    assert fake.requests[-1]["reasoning_effort"] == "none" and "reasoning_effort" not in fake.requests[0]
+    assert seen[-1]["read"] == LOCAL_TIMEOUT_S and seen[0]["read"] == 30

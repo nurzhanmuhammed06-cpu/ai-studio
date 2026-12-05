@@ -94,6 +94,7 @@ def test_updater_no_changes_then_update_then_build_failure_then_no_boot(server):
     assert res["ok"] and res["changed"] and res["new"] == new and head() == new
     assert res["changes"] == ["добавил /update"]
     assert "up -d studio sandbox" in (tmp / "docker.log").read_text()
+    assert "builder prune -f --filter until=72h" in (tmp / "docker.log").read_text()  # the disk does not fill up
 
     old = head()
     (tmp / "BUILD_FAIL").write_text("")

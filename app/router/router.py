@@ -97,6 +97,10 @@ class NoModelAvailable(RuntimeError):
         self.too_hard = too_hard
 
 
+LOCAL_TIMEOUT_S = 600.0
+LOCAL_MAX_TOKENS = 1500
+
+
 @dataclass
 class ModelSpec:
     id: str
@@ -252,10 +256,11 @@ class ModelRouter:
             return 1 if (competency is None or competency in m.competencies) else 0
 
         q = {m.id: self.effective_quality(m) for m in out}  # quality corrected by the real record (4.2)
+        # a local model on the CPU is slow: outside LOCAL_FIRST / COST_OPTIMIZED it waits behind every cloud model
         if mode == RouterMode.QUALITY_FIRST:
-            key = lambda m: (-has(m), -q[m.id])
+            key = lambda m: (m.local, -has(m), -q[m.id])
         elif mode == RouterMode.BALANCED:
-            key = lambda m: (-has(m), -(q[m.id] + (2 if "fast" in m.competencies else 0)))
+            key = lambda m: (m.local, -has(m), -(q[m.id] + (2 if "fast" in m.competencies else 0)))
         elif mode == RouterMode.COST_OPTIMIZED:
             key = lambda m: (m.cost_per_mtok_usd, -has(m), not m.local, -q[m.id])
         elif mode == RouterMode.LOCAL_FIRST:
@@ -389,6 +394,11 @@ class ModelRouter:
 
     async def _call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int, task_id: int | None,
                     timeout_s: float | None = None) -> ChatResult:
+        if m.local:
+            # a local model on the server's CPU writes a few tokens a second: it is the last resort when every
+            # cloud model rests, so it gets time to answer and a shorter answer instead of the cloud's 30 s
+            timeout_s = max(float(timeout_s or 0), LOCAL_TIMEOUT_S)
+            max_tokens = min(max_tokens, LOCAL_MAX_TOKENS)
         self._minute[m.id].append(time.time())
         started = time.perf_counter()
         from .. import monitor
@@ -398,7 +408,10 @@ class ModelRouter:
                 r = await self.client.post(
                     f"{m.base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {m.api_key}"},
-                    json={"model": m.model, "messages": messages, "max_tokens": max_tokens},
+                    json={"model": m.model, "messages": messages, "max_tokens": max_tokens,
+                          # a local thinking model (Qwen 3.5 on the CPU) spent 40 s and the whole answer budget on
+                          # thinking aloud; without it the same answer came in 0.7 s (measured on A1, 05.12.2026)
+                          **({"reasoning_effort": "none"} if m.local else {})},
                     **({"timeout": timeout_s} if timeout_s else {}),
                 )
                 r.raise_for_status()

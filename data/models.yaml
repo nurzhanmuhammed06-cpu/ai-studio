@@ -32,7 +32,7 @@ models:
     context: 1000000
     competencies: [writing, reasoning, long_context, research, coding, math, vision]
     rpm: 10
-    rpd: 250
+    rpd: 20  # Google's free tier answered «quota» after 20 calls a day (05.12.2026); it was 250 before
     trains_on_data: true
     cost_per_mtok_usd: 0
   - id: gemini-flash-lite
@@ -118,12 +118,13 @@ models:
     rpd: 10000
     trains_on_data: true
     cost_per_mtok_usd: 0
+  # On the server's own CPU (Ollama, A1): unlimited and free, slow (~10 tokens/s) — tried after every cloud model.
   - id: ollama-local
     provider: ollama
-    model: qwen2.5:7b-instruct-q4_K_M
+    model: qwen3.5:4b
     quality: 4
     context: 32000
-    competencies: [writing, coding, private]
+    competencies: [writing, reasoning, coding, private]
     rpm: 1000
     rpd: 100000
     trains_on_data: false
