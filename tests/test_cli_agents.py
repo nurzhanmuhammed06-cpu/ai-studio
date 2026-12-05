@@ -126,6 +126,7 @@ if [ -f "%s" ]; then echo '{"status":"error","response":"Quota exhausted"}'; exi
 echo '{"status":"success","response":"думал antigravity"}'
 """ % (tmp_path / "LIMIT"))
     brain = AgyBrain(s.db, AntigravityAgent(s.db, agy, True), tmp_path / "brain", daily=2)
+    brain.set_wanted(True)  # off by default since 05.12; these tests check how it works when on
     s.manager.heavy_brain = brain
     tid = s.tasks.create("x", kind="deep")
     task = s.tasks.get(tid)
@@ -156,6 +157,7 @@ case "$*" in *"команды и инструменты сейчас недос�
 *) echo '{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}';; esac
 """)
     brain = AgyBrain(s.db, AntigravityAgent(s.db, agy, True), tmp_path / "brain", daily=5)
+    brain.set_wanted(True)  # off by default since 05.12; these tests check how it works when on
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
     assert await brain.ask(msgs, s.tasks.create("x", kind="deep")) == '{"title":"x"}'
 
@@ -228,3 +230,16 @@ def test_successor_skips_an_agent_resting_after_its_limit(db):
     assert successor([agy, codex])[0] == "antigravity"
     agy.rest("Resets in 2h")
     assert successor([agy, codex])[0] == "codex"
+
+
+def test_agy_brain_is_off_by_default_and_skips_a_resting_antigravity(db, tmp_path):
+    """Its weekly Google quota ran out in two days when thinking and coding shared it (05.12): by default ChatGPT
+    thinks and Antigravity only writes code; switched on, it still leaves a resting Antigravity alone."""
+    from app.cli_agents import AGY_BRAIN_DAILY, AgyBrain, AntigravityAgent
+    agy = AntigravityAgent(db, "sh", True)
+    brain = AgyBrain(db, agy, tmp_path / "b")
+    assert not brain.wanted() and not brain.active() and AGY_BRAIN_DAILY == 10
+    brain.set_wanted(True)
+    assert brain.active()
+    agy.rest("Resets in 151h")
+    assert not brain.active()

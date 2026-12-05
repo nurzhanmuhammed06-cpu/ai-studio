@@ -581,7 +581,7 @@ class GPTBrain:
         return text
 
 
-AGY_BRAIN_DAILY = 40  # heavy thinking calls per 24 h; the rest of the Google One quota stays for coding
+AGY_BRAIN_DAILY = 10  # heavy thinking calls per 24 h; the rest of the Google One quota stays for coding
 
 
 NO_TOOLS_HINT = ("\n\nВАЖНО: команды и инструменты сейчас недоступны (их запуск отклоняется). Ничего не запускай: "
@@ -608,7 +608,7 @@ class AgyBrain:
     Everyday calls (chat, routing, judges) stay on the fast free models so they do not eat the plan's quota,
     and at most AGY_BRAIN_DAILY heavy calls a day go here, leaving the rest for coding in /deep and /code.
     On a limit or an error KARA falls back to the free models and leaves Antigravity alone for 30 minutes.
-    /brain agy on|off (default on whenever Antigravity is installed and /agy is on).
+    /brain agy on|off (default off since 05.12: ChatGPT thinks, Antigravity's weekly quota goes to coding).
     """
     USAGE_NAME = "antigravity-brain"
 
@@ -616,7 +616,8 @@ class AgyBrain:
         self.db, self.agy, self.workdir, self.daily = db, agy, Path(workdir), daily
 
     def wanted(self) -> bool:
-        return bool(self.db.get_setting("agy_brain", True))
+        return bool(self.db.get_setting("agy_brain", False))  # off by default: thinking goes to ChatGPT, the
+        # weekly Google quota is kept for writing code (it ran out in two days when both shared it, 05.12)
 
     def set_wanted(self, on: bool) -> None:
         self.db.set_setting("agy_brain", bool(on))
@@ -629,7 +630,7 @@ class AgyBrain:
         return int(row["n"]) if row else 0
 
     def active(self) -> bool:
-        return (self.wanted() and self.agy.is_on()
+        return (self.wanted() and self.agy.is_on() and not self.agy.resting()
                 and time.time() >= float(self.db.get_setting("agy_brain_cooldown_until", 0) or 0)
                 and self.used_today() < self.daily)
 

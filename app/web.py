@@ -271,7 +271,7 @@ def settings_view(s) -> dict[str, Any]:
                    "resting_until": s.claude.resting_until() if s.claude.resting() else None},
         "antigravity": agent(s.antigravity), "copilot": agent(s.copilot), "codex": agent(s.codex),
         "agents_secrets": bool(s.db.get_setting("agents_secrets", False)),
-        "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", True)),
+        "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", False)),
         "upgrade": {"enabled": up.enabled(s.db), "every_h": up.every_h(s.db), "agent": up.agent_choice(s.db),
                     "agent_daily": up.agent_budget(s.db), "agent_runs": up.agent_runs(s.db)[0],
                     "writer": who, "watchdog": su.installed(d)},
