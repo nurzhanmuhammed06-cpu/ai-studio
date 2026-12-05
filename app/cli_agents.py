@@ -359,11 +359,13 @@ _CODEX_FLAGS: dict[str, str] = {}
 
 def codex_has_flag(path: str, flag: str) -> bool:
     """Whether this Codex CLI knows a flag (`codex exec --help`, read once per binary)."""
-    if path not in _CODEX_FLAGS:
+    if not _CODEX_FLAGS.get(path):
+        # an empty answer (a slow start right after a restart) is not cached: it used to stick for the whole run,
+        # so --trust was never passed again and every MCP command waited for a confirmation (tasks #89, #91)
         try:
             import subprocess
             _CODEX_FLAGS[path] = subprocess.run([path, "exec", "--help"], capture_output=True, text=True,
-                                                timeout=20, env=clean_env()).stdout
+                                                timeout=60, env=clean_env()).stdout
         except (OSError, subprocess.SubprocessError):
             _CODEX_FLAGS[path] = ""
     return flag in _CODEX_FLAGS[path]
@@ -378,7 +380,10 @@ def codex_terminal_args(term: Path | None, path: str = "") -> list[str]:
     srv = Terminal.server(term)
     args = ["-c", f"mcp_servers.sandbox.command={json.dumps(srv['command'])}",
             "-c", f"mcp_servers.sandbox.args={json.dumps(srv['args'])}",
-            "-c", "mcp_servers.sandbox.tool_timeout_sec=3600"]  # an owner's «Да» or a GPU start takes minutes
+            "-c", "mcp_servers.sandbox.tool_timeout_sec=3600",  # an owner's «Да» or a GPU start takes minutes
+            # Codex 0.174 asks before every MCP tool call, and `exec` has nobody to ask: «interactive approval is
+            # unavailable in exec mode» (tasks #89, #91). The terminal is KARA's own sandbox (no keys), so approve.
+            "-c", 'mcp_servers.sandbox.default_tools_approval_mode="approve"']
     if path and codex_has_flag(path, "--trust"):
         args.append("--trust")
     return args
@@ -720,8 +725,19 @@ def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[s
     return first, ([] if first != "free" else names)
 
 
+def _fingerprint(root: Path) -> dict[str, tuple[int, int]]:
+    """Size and mtime of every file under root (outside tool folders): did the agent change anything at all?"""
+    out = {}
+    for f in Path(root).rglob("*"):
+        if f.is_file() and not ({".upgrade", ".git", "__pycache__", "node_modules", ".venv", ".agents"} & set(f.parts)):
+            st = f.stat()
+            out[f.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
-                   skip: set[str] = frozenset(), timeout_s: int = 1800) -> tuple[AgentResult | None, list[str]]:
+                   skip: set[str] = frozenset(), timeout_s: int = 1800,
+                   must_change: bool = False) -> tuple[AgentResult | None, list[str]]:
     """Try allowed agents in order; return (first success or None, names tried).
 
     An agent that stops halfway (plan limit, error, timeout) may leave files half-changed: the next one is told
@@ -740,7 +756,14 @@ async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, n
                        "ломая то, что уже сделано правильно.")
         note(task["id"], "agent_start", f"{AGENT_LABELS.get(a.name, a.name)} начал работу"
              + (" (продолжает за предыдущим)" if stopped else ""))
+        before = _fingerprint(cwd) if must_change else None
         res = await a.run(prompt + handoff, cwd, task["id"], timeout_s)
+        if res.ok and before is not None and _fingerprint(cwd) == before:
+            # «готово» without a single changed file is a failure told politely (tasks #89, #91: Codex could not
+            # run its tools and said so) — the next agent gets the job
+            note(task["id"], "handoff", f"→ {a.name}: ничего не изменил")
+            stopped.append(f"{AGENT_LABELS.get(a.name, a.name)} (ничего не изменил: {res.text[-200:].strip()})")
+            continue
         why = "ok" if res.ok else ("лимит" if res.limited else "ошибка")
         note(task["id"], "handoff", f"→ {a.name}: {why}")
         if res.ok:

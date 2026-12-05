@@ -193,6 +193,7 @@ def test_codex_trusts_karas_own_terminal_only_when_the_cli_knows_how(tmp_path):
         f.chmod(0o755)
     term = tmp_path / "term.json"
     assert "--trust" in cli_agents.codex_terminal_args(term, str(new))
+    assert 'mcp_servers.sandbox.default_tools_approval_mode="approve"' in cli_agents.codex_terminal_args(term, str(new))
     assert "--trust" not in cli_agents.codex_terminal_args(term, str(old))
     assert cli_agents.codex_terminal_args(None, str(new)) == []
 
@@ -282,3 +283,34 @@ async def test_no_free_model_after_the_agent_did_the_work_still_finishes(make_se
     t = s.tasks.get(tid)
     assert t["status"] == "completed", t["error"]
     assert "проверка бесплатными моделями пропущена" in t["result"]
+
+
+def test_codex_flags_are_asked_again_after_an_empty_answer(tmp_path):
+    """Right after a restart `codex exec --help` answered nothing; that empty answer was cached for the whole run,
+    --trust was never passed again and every terminal command waited for a confirmation (tasks #89, #91)."""
+    from app import cli_agents
+    flag = tmp_path / "started"
+    cli = tmp_path / "codex-slow"
+    cli.write_text(f"#!/bin/sh\nif [ -f {flag} ]; then echo '  --trust   Save trust'; else touch {flag}; fi\n")
+    cli.chmod(0o755)
+    assert not cli_agents.codex_has_flag(str(cli), "--trust")  # the first answer is empty
+    assert cli_agents.codex_has_flag(str(cli), "--trust")      # asked again, not stuck
+
+
+async def test_an_agent_that_changed_nothing_hands_the_job_to_the_next(make_services, tmp_path):
+    """Tasks #89, #91: Codex could not run its tools, changed nothing and said so — and that counted as done.
+    In self-improvement «done» without a changed file is a failure: the next agent takes the job."""
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=lambda m: "{}"))
+    _claude_writes(s, tmp_path)
+    s.codex.path = fake_cli(tmp_path, "codex", "echo 'Не смог выполнить задачу: терминал недоступен'\n")
+    s.codex.installed_enabled = True
+    tid = s.tasks.create("правка", kind="code", chat_id=OWNER)
+    s.tasks.checkpoint(tid, {"quiet": True, "trust_agent": True, "prefer_agent": "codex"})
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert t["result"].startswith("claude-code:") and "Создал main.py" in t["result"]
+    events = [r["detail"] or "" for r in s.db.all("SELECT detail FROM task_events WHERE task_id=?", (tid,))]
+    assert any("codex: ничего не изменил" in e for e in events)
