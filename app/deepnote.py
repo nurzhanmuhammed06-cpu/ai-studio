@@ -121,7 +121,8 @@ class Deepnote:
                                                               "machineType": MACHINE}), "runId")
             r: dict[str, Any] = {}
             while time.time() - t0 < timeout:
-                r = await self._req(http, "GET", f"/runs/{run}?snapshotDelivery=blocks")
+                r = await self._req(http, "GET", f"/runs/{run}?snapshotDelivery=blocks&fullOutputs=true")
+                r = r.get("run") if isinstance(r.get("run"), dict) else r  # {"run": {...}}
                 if str(r.get("status") or "").lower() in DONE and r.get("snapshotStatus") not in ("pending",
                                                                                                     "processing"):
                     break

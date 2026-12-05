@@ -39,14 +39,15 @@ def fake_api(calls: list):
         if p == "/v2/runs/run1":
             state["n"] += 1
             if state["n"] < 2:
-                return web.json_response({"status": "running"})
+                return web.json_response({"run": {"status": "running", "snapshotStatus": "pending"}})
             if "boom" in state["code"]:
-                return web.json_response({"status": "error", "snapshotStatus": "ready", "snapshotBlocks": [
-                    {"outputs": [{"output_type": "error", "ename": "ValueError", "evalue": "boom"}]}]})
-            return web.json_response({"status": "success", "snapshotStatus": "ready", "snapshotBlocks": [
+                return web.json_response({"run": {"status": "error", "snapshotStatus": "available", "snapshotBlocks": [
+                    {"outputs": [{"output_type": "error", "ename": "ValueError", "evalue": "boom"}]}]}})
+            assert request.query.get("fullOutputs") == "true"
+            return web.json_response({"run": {"status": "success", "snapshotStatus": "available", "snapshotBlocks": [
                 {"outputs": [{"output_type": "stream", "name": "stdout", "text": ["42\n"]},
                              {"output_type": "display_data",
-                              "data": {"image/png": base64.b64encode(PNG).decode(), "text/plain": "<Figure>"}}]}]})
+                              "data": {"image/png": base64.b64encode(PNG).decode(), "text/plain": "<Figure>"}}]}]}})
         return web.json_response({"error": "nope"}, status=404)
 
     app = web.Application()
