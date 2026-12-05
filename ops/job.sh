@@ -1,19 +1,18 @@
 # hosts: a1
-# 2026-12-05T11:57:16Z
-cd ~/ai-studio
-git status --short | grep -v ops/job.sh | head -3; git checkout -- ops/job.sh 2>/dev/null
-echo "## update"; sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
-sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
-sleep 20
-echo "## camber cycle"; sudo docker compose exec -T studio python -c "
-import urllib.request, json
-from app.config import get_settings
-st=get_settings()
-print('intent ok')
-" </dev/null 2>&1 | tail -2
+# 2026-12-05T12:02:27Z
+cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 sudo docker compose exec -T studio python -c "
-from app.intent import quick_intent
-print(quick_intent('Продолжай улучшение связанное с camber'))
-" </dev/null
-df -h / | tail -1
+from app.config import get_settings
+from app.services import build_services
+from app.upgrade import improve_from_text
+s=build_services(get_settings())
+owner=s.settings.owner_telegram_ids[0]
+print(improve_from_text(s, owner, 'Продолжай улучшение, связанное с Camber: доделай CamberGPU как резервную видеокарту после Lightning (запуск, ожидание результата и гарантированная остановка задания Camber), с тестами.'))
+" </dev/null 2>&1 | tail -6
+sleep 90
+sudo docker compose exec -T studio python -c "
+from app.config import get_settings
+from app.services import build_services
+s=build_services(get_settings())
+for r in s.db.all(\"SELECT id,kind,status,substr(request,1,90) r FROM tasks ORDER BY id DESC LIMIT 4\"): print(dict(r))
+" </dev/null 2>&1 | tail -4
