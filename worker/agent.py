@@ -942,6 +942,39 @@ def _ollama(path: str, body: dict | None = None, timeout: float = 600) -> dict:
         return json.loads(r.read().decode("utf-8") or "{}")
 
 
+OLLAMA_URL = "https://github.com/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst"
+OLLAMA_DIR = Path("/tmp/ollama")
+
+
+def _install_ollama(say=log) -> str:
+    """Unpack the official Ollama release into /tmp: no apt, no systemd, nothing changed in the system (the
+    official install script killed the Kaggle notebook, 05.12.2026)."""
+    exe = shutil.which("ollama") or str(OLLAMA_DIR / "bin" / "ollama")
+    if Path(exe).exists():
+        return exe
+    import tarfile
+    LLM["state"] = "скачиваю ollama"
+    say(LLM["state"])
+    try:
+        import zstandard
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "zstandard"], env=_ollama_env(),
+                       capture_output=True, timeout=600)
+        import zstandard
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    OLLAMA_DIR.mkdir(parents=True, exist_ok=True)
+    with opener.open(OLLAMA_URL, timeout=600) as r:
+        with zstandard.ZstdDecompressor().stream_reader(r) as z, tarfile.open(fileobj=z, mode="r|") as tar:
+            for m in tar:
+                if m.name.startswith("/") or ".." in Path(m.name).parts:
+                    continue
+                tar.extract(m, OLLAMA_DIR)
+    exe = str(OLLAMA_DIR / "bin" / "ollama")
+    if not Path(exe).exists():
+        raise RuntimeError("в архиве ollama нет bin/ollama")
+    return exe
+
+
 def ensure_llm(model: str, say=log) -> None:
     """Install Ollama, start it, download the model and load it into video memory (once per notebook run)."""
     with LLM["lock"]:
@@ -950,18 +983,11 @@ def ensure_llm(model: str, say=log) -> None:
         LLM["model"] = model
         try:
             env = _ollama_env()
-            if not shutil.which("ollama"):
-                LLM["state"] = "ставлю ollama"
-                say(LLM["state"])
-                r = subprocess.run("(command -v zstd >/dev/null || (apt-get update -qq && apt-get install -y -qq "
-                                   "zstd)) && curl -fsSL https://ollama.com/install.sh | sh", shell=True, env=env,
-                                   capture_output=True, timeout=1200)
-                if r.returncode != 0 or not shutil.which("ollama"):
-                    raise RuntimeError("ollama не установилась: " + r.stderr.decode("utf-8", "replace")[-500:])
+            exe = _install_ollama(say)
             try:
                 _ollama("/api/version", timeout=5)
             except OSError:
-                subprocess.Popen(["ollama", "serve"], env=env, stdout=open("/tmp/ollama.log", "w"),
+                subprocess.Popen([exe, "serve"], env=env, stdout=open("/tmp/ollama.log", "w"),
                                  stderr=subprocess.STDOUT)
                 for _ in range(60):
                     time.sleep(1)
@@ -972,7 +998,7 @@ def ensure_llm(model: str, say=log) -> None:
                         pass
             LLM["state"] = f"скачиваю {model}"
             say(LLM["state"])
-            r = subprocess.run(["ollama", "pull", model], env=env, capture_output=True, timeout=3600)
+            r = subprocess.run([exe, "pull", model], env=env, capture_output=True, timeout=3600)
             if r.returncode != 0:
                 raise RuntimeError("модель не скачалась: " + r.stderr.decode("utf-8", "replace")[-500:])
             LLM["state"] = "загружаю в видеопамять"

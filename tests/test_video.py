@@ -49,8 +49,10 @@ async def test_video_pipeline_end_to_end(make_services, monkeypatch):
     s.executor.notify = notify
     tid = s.tasks.create("ролик про космос", kind="video", chat_id=OWNER)
     s.executor.start()
-    await s.executor.run_until_idle()
-    await s.executor.stop()
+    try:
+        await s.executor.run_until_idle(180)  # 1080p with subtitles and loudness takes ~15 s here
+    finally:
+        await s.executor.stop()
     t = s.tasks.get(tid)
     assert t["status"] == "completed", t["error"]
     video = Path(t["checkpoint"]["video"])
@@ -155,8 +157,10 @@ async def test_video_uses_real_footage_not_slides(make_services, monkeypatch, tm
     s.executor.notify = notify
     tid = s.tasks.create("видео про ночной город", kind="video", chat_id=OWNER)
     s.executor.start()
-    await s.executor.run_until_idle()
-    await s.executor.stop()
+    try:
+        await s.executor.run_until_idle(180)  # 1080p with subtitles and loudness takes ~15 s here
+    finally:
+        await s.executor.stop()
     t = s.tasks.get(tid)
     assert t["status"] == "completed", t["error"]
     clips = t["checkpoint"]["clips"]
