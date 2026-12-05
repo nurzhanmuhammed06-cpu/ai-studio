@@ -253,64 +253,56 @@ async def test_worker_downloads_its_input_over_the_api(make_services, tmp_path):
         await server.close()
 
 
-class FakeLightning:
-    """LightningGPU with the SDK helper replaced: records what would be sent to Lightning."""
+class FakePlace:
+    """A second GPU place next to Kaggle (Lightning AI was one until 05.12.2026; there is none now)."""
+    name, title = "spare", "Запасная видеокарта"
 
-    def __init__(self, real):
-        self.real, self.calls = real, []
+    def __init__(self, answer=(True, "started")):
+        self.answer, self.calls = answer, []
 
-        async def helper(args, timeout=900):
-            self.calls.append(args)
-            if args["op"] == "launch":
-                self.boot = Path(args["boot"]).read_text()
-                return 0, "started T4"
-            return 0, "Running"
-        real._helper = helper
+    def configured(self):
+        return True
+
+    def missing(self):
+        return []
+
+    async def launch(self, branch="", llm=""):
+        self.calls.append("launch")
+        return self.answer
+
+    async def status(self):
+        return "Running"
 
 
 @pytest.mark.asyncio
-async def test_lightning_is_the_second_gpu_when_kaggle_does_not_start(make_services, tmp_path):
-    from app.gpu import LightningGPU
+async def test_the_next_gpu_place_starts_when_kaggle_does_not(make_services, tmp_path):
     s, _ = make_services([spec("p", "p", comps=("writing", "reasoning"))],
                          FakeLLM(responder=lambda m: '{"prompt":"a cat","title":"Кот","count":1}'))
     configure(s, tmp_path)
     # Kaggle refuses (e.g. the weekly quota is spent)
     (tmp_path / "bin" / "kaggle").write_text("#!/bin/sh\necho '403 - Forbidden: GPU quota exceeded'\nexit 1\n")
-    s.settings.lightning_api_key, s.settings.lightning_user_id = "lkey-secret", "uid1"
-    light = s.gpu.launchers[1]
-    assert isinstance(light, LightningGPU) and light.configured()
-    fake = FakeLightning(light)
+    spare = FakePlace()
+    s.gpu.launchers.append(spare)
     s.executor.min_defer_s = 0.1
     tid = s.tasks.create("сгенерируй кота", kind="gen", chat_id=OWNER)
     s.executor.start()
     try:
-        assert await wait(lambda: any(c["op"] == "launch" for c in fake.calls))
-        assert await wait(lambda: s.db.get_setting("gpu_launched_on") == "lightning")
+        assert await wait(lambda: s.db.get_setting("gpu_launched_on") == "spare")
     finally:
         await s.executor.stop()
-    launch = next(c for c in fake.calls if c["op"] == "launch")
-    assert launch["machine"] == "T4" and launch["name"] == "kara-gpu"
-    assert "lightning-gpu" in fake.boot and "Studio().stop()" in fake.boot and "--gpu" in fake.boot
-    assert not Path(launch["boot"]).exists()  # the token is not left on disk here
+    assert spare.calls == ["launch"]
     assert s.db.get_setting("gpu_rest:kaggle")  # Kaggle rests for a while
-    ast.parse(fake.boot)
     assert s.tasks.get(tid)["status"] in ("pending", "waiting", "running")
 
 
 @pytest.mark.asyncio
-async def test_only_lightning_configured_and_both_failing(make_services, tmp_path):
+async def test_every_gpu_place_failing_ends_the_task_with_the_reasons(make_services, tmp_path):
     s, _ = make_services([spec("p", "p", comps=("writing", "reasoning"))],
                          FakeLLM(responder=lambda m: '{"prompt":"a cat","title":"Кот","count":1}'))
     s.settings.tailscale_authkey, s.settings.worker_token = "tskey-auth-xyz", "wtok"
     s.settings.gpu_core_url = "http://100.87.101.81:8787"
-    s.settings.lightning_api_key, s.settings.lightning_user_id = "lkey", "uid1"
-    light = s.gpu.launchers[1]
-    calls = []
-
-    async def helper(args, timeout=900):
-        calls.append(args["op"])
-        return 1, "Not enough credits"
-    light._helper = helper
+    spare = FakePlace((False, "Not enough credits"))
+    s.gpu.launchers.append(spare)
     tid = s.tasks.create("сгенерируй кота", kind="gen", chat_id=OWNER)
     s.executor.start()
     try:
@@ -318,11 +310,13 @@ async def test_only_lightning_configured_and_both_failing(make_services, tmp_pat
     finally:
         await s.executor.stop()
     t = s.tasks.get(tid)
-    assert calls == ["launch"]  # Kaggle is not configured: not tried
+    assert spare.calls == ["launch"]  # Kaggle is not configured: not tried
     assert t["status"] == "failed" and "Ни одна бесплатная видеокарта" in t["error"] and "credits" in t["error"]
 
 
-def test_lightning_masks_secrets_and_lists_what_is_missing(settings, db, tmp_path):
-    from app.gpu import LightningGPU
-    lg = LightningGPU(settings, db, tmp_path)
-    assert "LIGHTNING_API_KEY" in lg.missing() and not lg.configured()
+def test_there_is_no_lightning_any_more(make_services):
+    """The owner (05.12.2026): Lightning AI is gone and will not come back — KARA must not try or suggest it."""
+    s, _ = make_services([spec("p", "p")])
+    assert [getattr(x, "name", "kaggle") for x in s.gpu.launchers] == ["kaggle"]
+    import app.gpu
+    assert not hasattr(app.gpu, "LightningGPU")

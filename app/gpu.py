@@ -66,7 +66,7 @@ env = {**os.environ, "CORE_URL": CFG["core"], "WORKER_TOKEN": CFG["token"], "WOR
        "WORK_DIR": "/tmp/wayne", "http_proxy": "http://localhost:1055", "HTTP_PROXY": "http://localhost:1055",
        "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1", "KARA_LLM": CFG.get("llm", "")}
 code = subprocess.run([sys.executable, "/tmp/agent.py", "--gpu", "--idle-exit", str(CFG["idle"])], env=env).returncode
-if CFG.get("after"):  # e.g. a Lightning Studio switches itself off, so its credits are not spent idle
+if CFG.get("after"):  # a paid place (an extra GPU) can switch itself off, so its credits are not spent idle
     sh(CFG["after"])
 sys.exit(code)
 '''
@@ -154,110 +154,6 @@ class KaggleGPU:
         return out[-300:] if out else f"код {code}"
 
 
-LIGHTNING_HELPER = r'''
-import json, os, sys
-from lightning_sdk import Machine, Studio
-a = json.loads(sys.argv[1])
-kw = {"teamspace": a["teamspace"]} if a.get("teamspace") else {}
-s = Studio(a["name"], create_ok=True, **kw)
-if a["op"] == "launch":
-    s.start(getattr(Machine, a["machine"]))
-    s.upload_file(a["boot"], "kara_gpu.py")
-    s.run("nohup python kara_gpu.py > kara_gpu.log 2>&1 &")
-    print("started", a["machine"])
-elif a["op"] == "status":
-    print(s.status)
-elif a["op"] == "stop":
-    s.stop()
-    print("stopped")
-'''
-
-
-class LightningGPU:
-    """The second free GPU: a Lightning AI Studio with a T4, used when Kaggle is not set up or did not come up.
-    lightning_sdk is installed on first use into the data folder (not into the image). The Studio runs the same
-    boot script as the Kaggle notebook and switches itself off after GPU_IDLE_EXIT_S without jobs."""
-    name = "lightning"
-    title = "Lightning AI"
-    STUDIO = "kara-gpu"
-
-    def __init__(self, settings, db, workdir: Path):
-        self.s, self.db, self.dir = settings, db, Path(workdir)
-
-    core_url = KaggleGPU.core_url
-
-    def missing(self) -> list[str]:
-        out = [n for n, v in (("LIGHTNING_API_KEY", self.s.lightning_api_key),
-                              ("LIGHTNING_USER_ID", self.s.lightning_user_id),
-                              ("TAILSCALE_AUTHKEY", self.s.tailscale_authkey), ("WORKER_TOKEN", self.s.worker_token))
-               if not v]
-        if not self.core_url():
-            out.append("WORKER_API_BIND (Tailscale-адрес сервера) или GPU_CORE_URL")
-        return out
-
-    def configured(self) -> bool:
-        return not self.missing()
-
-    async def _sdk(self) -> Path:
-        lib = self.dir / "pylib"
-        if not (lib / "lightning_sdk").exists():
-            lib.mkdir(parents=True, exist_ok=True)
-            proc = await asyncio.create_subprocess_exec(
-                "python", "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", str(lib),
-                "lightning-sdk", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=900)
-            if proc.returncode != 0:
-                raise RuntimeError("не установился lightning-sdk: " + out.decode(errors="replace")[-300:])
-        return lib
-
-    async def _helper(self, args: dict[str, Any], timeout: float = 900) -> tuple[int, str]:
-        from .cli_agents import clean_env
-        try:
-            lib = await self._sdk()
-        except Exception as e:  # noqa: BLE001
-            return 1, str(e)
-        env = {**clean_env(), "PYTHONPATH": str(lib), "LIGHTNING_API_KEY": self.s.lightning_api_key,
-               "LIGHTNING_USER_ID": self.s.lightning_user_id}
-        proc = await asyncio.create_subprocess_exec("python", "-c", LIGHTNING_HELPER, json.dumps(args), env=env,
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except TimeoutError:
-            proc.kill()
-            return -9, "Lightning не ответил"
-        text = out.decode(errors="replace")
-        for secret in (self.s.lightning_api_key, self.s.tailscale_authkey, self.s.worker_token):
-            if secret:
-                text = text.replace(secret, "***")
-        return proc.returncode, text.strip()
-
-    def _args(self, op: str, **kw: Any) -> dict[str, Any]:
-        return {"op": op, "name": self.STUDIO, "teamspace": self.s.lightning_teamspace,
-                "machine": self.s.lightning_machine or "T4", **kw}
-
-    async def launch(self, branch: str = "") -> tuple[bool, str]:
-        branch = branch or agent_branch()
-        boot = self.dir / "kara_gpu.py"
-        boot.parent.mkdir(parents=True, exist_ok=True)
-        stop = ("python -c \"from lightning_sdk import Studio; Studio().stop()\"")
-        cfg = {"core": self.core_url(), "token": self.s.worker_token, "authkey": self.s.tailscale_authkey,
-               "idle": int(self.s.gpu_idle_exit_s), "agent_url": AGENT_URL.format(branch=branch),
-               "name": "lightning-gpu", "host": "kara-lightning-gpu", "after": stop}
-        boot.write_text(BOOT % {"cfg": json.dumps(cfg)}, encoding="utf-8")
-        try:
-            code, out = await self._helper(self._args("launch", boot=str(boot)))
-        finally:
-            boot.unlink(missing_ok=True)  # the token stays in the private Studio, not on disk here
-        return code == 0 and "started" in out, out[-600:]
-
-    async def status(self) -> str:
-        code, out = await self._helper(self._args("status"), timeout=120)
-        return out[-300:] if out else f"код {code}"
-
-    async def stop(self) -> str:
-        return (await self._helper(self._args("stop"), timeout=300))[1][-300:]
-
-
 async def ffmpeg(*args: str, timeout: float = 1800) -> bool:
     proc = await asyncio.create_subprocess_exec("ffmpeg", "-y", "-loglevel", "error", *args,
                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
@@ -297,7 +193,7 @@ PROVIDER_REST_S = 6 * 3600  # a GPU place that did not start (quota, error) is n
 class GpuRunner:
     def __init__(self, manager, tasks, hub, launcher: KaggleGPU | None, base: Path, extra: list | None = None):
         self.m, self.tasks, self.hub, self.k, self.base = manager, tasks, hub, launcher, Path(base)
-        # in order: Kaggle first (30 free GPU hours a week), then Lightning AI (monthly free credits)
+        # in order: Kaggle first (30 free GPU hours a week), then any extra GPU places (none at the moment)
         self.launchers = [x for x in [launcher, *(extra or [])] if x is not None]
 
     def _name(self, launcher) -> str:
@@ -315,8 +211,7 @@ class GpuRunner:
         ready = [x for x in self.launchers if x.configured()]
         if not ready:
             miss = ", ".join(self.k.missing()) if self.k else ""
-            raise PermanentError(GPU_HELP + (f"\nНе хватает: {miss}." if miss else "") +
-                                 "\nЗапасная видеокарта — Lightning AI: LIGHTNING_API_KEY и LIGHTNING_USER_ID.")
+            raise PermanentError(GPU_HELP + (f"\nНе хватает: {miss}." if miss else ""))
         db = self.tasks.db
         now = time.time()
         launched = float(db.get_setting("gpu_launched_at", 0) or 0)
@@ -349,7 +244,7 @@ class GpuRunner:
             failures.append(f"{name}: {out[-200:]}")
         raise PermanentError("Ни одна бесплатная видеокарта сейчас не запустилась.\n" + "\n".join(failures) +
                              "\n\nKaggle: проверьте ключ, подтверждённый телефон и недельную квоту (30 ч). "
-                             "Lightning AI: месячные кредиты. Повторю попытку на этом месте через "
+                             "Повторю попытку на этом месте через "
                              f"{PROVIDER_REST_S // 3600} ч.")
 
     async def _job(self, task: dict[str, Any], payload: dict[str, Any], key: str,

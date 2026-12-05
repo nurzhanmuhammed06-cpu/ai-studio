@@ -187,6 +187,11 @@ def enabled(db) -> bool:
     return bool(db.get_setting("upgrade_enabled", False))
 
 
+def stopped(update_dir: Path) -> bool:
+    """The owner's stop flag: the host watchdog refuses every self-change while it exists, so no cycle starts."""
+    return (Path(update_dir) / "upgrade.off").exists()
+
+
 def set_enabled(db, update_dir: Path, on: bool) -> None:
     db.set_setting("upgrade_enabled", on)
     flag = Path(update_dir) / "upgrade.off"
@@ -407,11 +412,26 @@ def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
             i["status"], i["result"] = status, detail[:500]
             i["finished_at"] = time.time()
             done.append(i)
+    failed = [i for i in done if status in STEP_FAILED and i.get("parent")]
+    for i in failed:  # a step of a split task did not work out: the later steps build on it, do not run them blind
+        k = _step_no(i)
+        for s in items:
+            if (s.get("parent") == i["parent"] and s.get("status") == "queued" and _step_no(s) > k):
+                s["status"], s["now"], s["finished_at"] = "failed", False, time.time()
+                s["result"] = f"не начат: предыдущий шаг {k} не вышел — {detail[:300]}"
     _save(db, items)
     if any(i.get("bug") for i in done):
         from . import bugs
         for i in done:
             bugs.on_item_finished(db, i, status, detail)
+
+
+STEP_FAILED = ("failed", "rejected", "reverted", "idle")
+
+
+def _step_no(i: dict[str, Any]) -> int:
+    m = re.search(r"шаг (\d+)/\d+", i.get("text") or "")
+    return int(m.group(1)) if m else int(i["n"])
 
 
 def add_bruce_ideas(db, texts: Any) -> list[int]:
@@ -811,6 +831,14 @@ class UpgradeControl:
         prop = cp.get("proposal") or {}
         title = prop.get("title", "")
 
+        if stage == "sync" and stopped(self.update_dir):
+            # the watchdog would refuse the change anyway: do not spend the agents' hours on it
+            if cp.get("item"):
+                update_item(self.db, cp["item"], now=False)
+            log_entry(self.db, tid, "цикл самоулучшения", "idle", "самоулучшение выключено владельцем")
+            return ("🧬 Upgrade control: самоулучшение выключено (/upgrade off) — сторож на сервере не примет правку, "
+                    "поэтому код не трогаю. Пункт остаётся в плане; включите /upgrade on — и я возьмусь.")
+
         if stage == "sync":
             if not self.sandbox.enabled:
                 raise PermanentError("Для самоулучшения нужна песочница для тестов: SANDBOX_TOKEN в .env.")
@@ -1058,6 +1086,9 @@ def improve_from_text(s, chat_id: int, text: str) -> str:
         return ("Самоулучшение на паузе: конфликт с изменениями на GitHub. Сначала «слей самоулучшения KARA» "
                 "в Claude Code или /update.")
     n = add_idea(s.db, text, source="владелец", priority="high")
+    if stopped(su.update_dir(s.settings.data_dir)):
+        return (f"🧬 Записал в план (пункт {n}), но самоулучшение сейчас выключено (/upgrade off): сторож на сервере "
+                "не примет правку моего кода. Включите /upgrade on — и я сразу возьмусь за этот пункт.")
     update_item(s.db, n, now=True)
     tid = start_cycle(s, request=f"просьба владельца: {text[:300]}", item_n=n, chat_id=chat_id)
     if tid:
@@ -1113,6 +1144,8 @@ def tick(s, now: float | None = None) -> str | None:
         return None
     if can or blocked(db):
         return None
+    if stopped(d):
+        return None  # the owner's stop: the watchdog refuses self-changes, starting a cycle only wastes the agents
     timed = due_owner_item(db, now)
     if not enabled(db) and not (timed and timed.get("now")):  # the owner's own request runs even when off
         return None

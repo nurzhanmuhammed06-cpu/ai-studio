@@ -70,6 +70,55 @@ async def test_a_big_request_is_split_into_steps(make_services, tmp_path):
     assert "шаг 1/3: модель данных и тесты" in up.due_owner_item(s.db)["text"]  # the steps go one after another
 
 
+def test_when_a_step_fails_the_later_steps_do_not_run_blind(db):
+    """The owner (05.12.2026, Camber): step 1 failed, then steps 2 and 3 ran anyway and failed with «шаг зависит от
+    ещё не сделанного». Now a failed step stops the later ones of the same task."""
+    parent = up.add_idea(db, "подключи Camber")
+    steps = [up.add_idea(db, f"подключи Camber — шаг {k}/3: часть {k}", priority="high") for k in (1, 2, 3)]
+    for n in steps:
+        up.update_item(db, n, now=True, parent=parent)
+    up.update_item(db, steps[0], status="working", task=50)
+    up.finish_item(db, 50, "failed", "экзамен не сдан")
+    later = [up.item(db, n) for n in steps[1:]]
+    assert all(i["status"] == "failed" and not i["now"] and "шаг 1 не вышел" in i["result"] for i in later)
+    assert up.due_owner_item(db) is None
+
+
+def test_with_the_owners_stop_no_cycle_spends_the_agents(make_services):
+    """/upgrade off writes upgrade.off and the watchdog refuses every self-change: a request is kept in the plan,
+    but no cycle starts (it used to code for 40 minutes, then the change was refused)."""
+    from app import self_update as su
+    s, _ = make_services([spec("p", "p")])
+    s.upgrade.sandbox = types.SimpleNamespace(enabled=True)
+    up.set_enabled(s.db, su.update_dir(s.settings.data_dir), False)
+    msg = up.improve_from_text(s, OWNER, "добавь себе команду /weather")
+    assert "выключено" in msg and "/upgrade on" in msg
+    assert not s.db.one("SELECT id FROM tasks WHERE kind='upgrade'")
+    it = next(i for i in up.plan(s.db) if "weather" in i["text"])
+    assert it["status"] == "queued" and not it.get("now")
+    up.update_item(s.db, it["n"], now=True)
+    assert up.tick(s) is None and not s.db.one("SELECT id FROM tasks WHERE kind='upgrade'")
+    up.set_enabled(s.db, su.update_dir(s.settings.data_dir), True)
+    up.tick(s)
+    assert s.db.one("SELECT id FROM tasks WHERE kind='upgrade'")
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_started_before_the_stop_ends_without_coding(make_services, tmp_path):
+    s, _ = make_services([spec("p", "p")])
+    projects = s.settings.data_dir / "projects"
+    sandbox = FakeSandbox(projects)
+    ctl = UpgradeControl(s.manager, s.tasks, s.settings, sandbox, projects, src_root=fake_src(tmp_path / "src"))
+    n = up.add_idea(s.db, "быстрее монтаж")
+    up.update_item(s.db, n, now=True)
+    tid = s.tasks.create("плановое самоулучшение", kind="upgrade")
+    s.tasks.checkpoint(tid, {"asked": False, "item": n})
+    up.set_enabled(s.db, ctl.update_dir, False)
+    out = await ctl.handle(s.tasks.get(tid))
+    assert "выключено" in out and sandbox.calls == []
+    assert up.item(s.db, n)["status"] == "queued" and not up.item(s.db, n)["now"]
+
+
 def test_upgrade_now_with_text_is_the_owners_task_not_a_hint(make_services):
     """«/upgrade now\\nтекст» (the web chip, then a new line) used to start a free cycle that ignored the text and
     ended with «нечего улучшать»; now the text becomes the owner's plan item that the cycle must do."""

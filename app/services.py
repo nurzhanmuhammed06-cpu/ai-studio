@@ -110,10 +110,9 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     vm = AzureVM.from_settings(settings)
     hub = WorkerHub(db, settings.data_dir / "workers")
     remote = RemoteRunner(manager, tasks, hub, vm, settings.data_dir / "projects")
-    from .gpu import GpuRunner, KaggleGPU, LightningGPU
+    from .gpu import GpuRunner, KaggleGPU
     kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
-    lightning = LightningGPU(settings, db, settings.data_dir / "lightning")
-    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects", extra=[lightning])
+    gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects")
     remote.gpu = gpu  # game pictures from SDXL on the free GPU (app/remote.py)
     from .kaggle_llm import KaggleLLM
     kaggle_llm = KaggleLLM(hub, db, kaggle)
