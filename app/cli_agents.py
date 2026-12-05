@@ -706,7 +706,7 @@ def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[s
 
     choice: auto (Claude Code if it is on and not resting, else the next strongest that is on) or the name of one
     agent (claude-code | antigravity | copilot | codex) or free (only the free models). Returns (name, skip)."""
-    on = {a.name: (a.allowed_now() if hasattr(a, "allowed_now") else a.is_on()) for a in agents}
+    on = {a.name: (a.allowed_now() if hasattr(a, "allowed_now") else a.is_on() and not getattr(a, "resting", lambda: False)()) for a in agents}
     names = [n for n in SUCCESSION if n in on]
     if choice == "free":
         return "free", names

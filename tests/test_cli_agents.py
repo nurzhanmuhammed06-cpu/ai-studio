@@ -219,3 +219,12 @@ exit 1
     codex = CodexAgent(s.db, fake_cli(tmp_path, "codex", "echo done-by-codex\n"), True)
     got, tried = await delegate([agy, codex], "x", root, task, s.tasks.note)
     assert tried == ["codex"] and got.agent == "codex"  # Antigravity is not even asked while resting
+
+
+def test_successor_skips_an_agent_resting_after_its_limit(db):
+    """«Код пишет: …» must name who will actually write: not an agent resting until its plan limit resets."""
+    from app.cli_agents import AntigravityAgent, successor
+    agy, codex = AntigravityAgent(db, "sh", True), CodexAgent(db, "sh", True)
+    assert successor([agy, codex])[0] == "antigravity"
+    agy.rest("Resets in 2h")
+    assert successor([agy, codex])[0] == "codex"
