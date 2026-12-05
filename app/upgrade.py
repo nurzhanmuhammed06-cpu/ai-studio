@@ -448,6 +448,9 @@ SERIES_STOP_KEY = "upgrade_series_stop"
 
 def add_series(db, texts: list[str], source: str = "владелец") -> list[int]:
     ns, batch = [], int(time.time() * 1000)  # the series' own id: an earlier series' results do not count
+    used = [int(i["series"]) for i in plan(db) if str(i.get("series") or "").isdigit()]
+    if used and batch <= max(used):
+        batch = max(used) + 1  # two series in the same millisecond must not merge (a flaky test, 06.12.2026)
     for t in texts:
         n = add_idea(db, t, source=source, priority="high")
         update_item(db, n, now=True, series=batch)
@@ -460,7 +463,7 @@ def _series_guard(items: list[dict[str, Any]], batch: Any) -> str | None:
     """Pause the series' queued items when its recent results are bad; the reason, or None."""
     ended = sorted((i for i in items if i.get("series") == batch and i.get("finished_at")
                     and i.get("status") not in ("split", "paused", "dismissed", "deployed")),
-                   key=lambda i: float(i["finished_at"]))
+                   key=lambda i: (float(i["finished_at"]), int(i["n"])))
     if not ended:
         return None
     last = ended[-SERIES_STOP_AFTER:]

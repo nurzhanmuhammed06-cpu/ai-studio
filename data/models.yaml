@@ -16,6 +16,9 @@ providers:
   openrouter:
     base_url: https://openrouter.ai/api/v1
     key_setting: openrouter_api_key
+  zai:  # Z.AI (GLM), back 06.12.2026: the Flash models are free (docs.z.ai/guides/overview/pricing)
+    base_url: https://api.z.ai/api/paas/v4
+    key_setting: zai_api_key
   mistral:  # back 06.12.2026 at the owner's request; the free «Experiment» plan must be chosen in console.mistral.ai
     base_url: https://api.mistral.ai/v1
     key_setting: mistral_api_key
@@ -287,6 +290,38 @@ models:
     competencies: [coding]
     rpm: 60
     rpd: 5000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  # Z.AI's free Flash models (06.12.2026, the official pricing page lists them at no cost; limits are shown only in
+  # the console, so rpd here is a cautious guess — the router rests a model on «too many requests» by itself)
+  - id: zai-glm-4.7-flash
+    provider: zai
+    model: glm-4.7-flash
+    quality: 7
+    context: 128000
+    competencies: [coding, reasoning, writing]
+    rpm: 10
+    rpd: 1000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: zai-glm-4.5-flash
+    provider: zai
+    model: glm-4.5-flash
+    quality: 6
+    context: 128000
+    competencies: [writing, coding, fast]
+    rpm: 10
+    rpd: 1000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: zai-glm-4.6v-flash
+    provider: zai
+    model: glm-4.6v-flash
+    quality: 6
+    context: 64000
+    competencies: [vision, writing]
+    rpm: 10
+    rpd: 500
     trains_on_data: true
     cost_per_mtok_usd: 0
   - id: deepseek-flash
