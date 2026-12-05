@@ -120,6 +120,7 @@ PY
         fi
         # every build leaves cache behind: 12 GB of it filled the disk on 05.12.2026; keep only the last 3 days
         docker builder prune -f --filter until=72h >>"$LOG" 2>&1 || true
+        docker image prune -f >>"$LOG" 2>&1 || true  # the previous version's images, now unused
         result done 1 1 0 "готово"; exit 0
       fi
     done
