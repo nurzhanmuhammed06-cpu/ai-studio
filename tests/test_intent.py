@@ -15,6 +15,13 @@ def test_quick_intent():
     assert quick_intent("найди бесплатные курсы по Unity") == "web"
     assert quick_intent("как дела?") is None
     assert quick_intent("объясни, что такое рекурсия") is None
+    # web chat 05.12: these went to the read-only chat instead of upgrade control
+    assert quick_intent("Продолжай улучшение связанное с camber") == "improve"
+    assert quick_intent("продолжи доработку Camber") == "improve"
+    assert quick_intent("продолжай улучшение моей игры") != "improve"
+    from app.intent import looks_like_action
+    assert looks_like_action("Так меняй код и файлы") and looks_like_action("внеси правки")
+    assert not looks_like_action("как дела?")
 
 
 def test_parse_route():

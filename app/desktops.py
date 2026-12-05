@@ -6,8 +6,8 @@ KARA's web server proxies it under /desk/ (same origin, same login), so Guacamol
 Guacamole has no users and no passwords of its own: for each opening KARA hands it a short-lived, signed and
 encrypted description of ONE connection (the guacamole-auth-json extension, key GUAC_JSON_KEY known only to
 KARA and Guacamole). Passwords of the machines stay in the server's .env (/setenv) and never reach the browser in
-plain text. Desktops open only over Tailscale (a direct peer 100.64.0.0/10 or the server itself), never through
-the public domain.
+plain text. Desktops open over Tailscale (a direct peer 100.64.0.0/10 or the server itself); over the public domain
+only after a second key: a one-time code KARA sends to the owner's Telegram unlocks that browser for 12 hours.
 """
 from __future__ import annotations
 

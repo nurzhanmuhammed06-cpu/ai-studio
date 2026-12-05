@@ -85,5 +85,27 @@ async def test_desktops_open_only_over_tailscale_and_proxy_guacamole(client, mon
         monkeypatch.setattr(dk, "from_tailnet", lambda _remote: False)
         assert (await c.post("/api/desktops/windows/open", headers=H)).status == 403
         assert (await c.get("/desk/")).status == 403
+        # …until this browser is unlocked by a one-time code sent to the owner's Telegram
+        import re
+        sent = []
+
+        class Bot:
+            async def send_message(self, chat, text):
+                sent.append((chat, text))
+        s.bot = Bot()
+        assert (await (await c.post("/api/desktops/unlock", json={}, headers=H)).json())["sent"]
+        code = re.search(r"\b(\d{6})\b", sent[0][1]).group(1)
+        assert (await c.post("/api/desktops/unlock", json={}, headers=H)).status == 429  # not a new code at once
+        bad = "000000" if code != "000000" else "111111"
+        assert (await c.post("/api/desktops/unlock", json={"code": bad}, headers=H)).status == 403
+        assert not (await (await c.get("/api/desktops")).json())["unlocked"]
+        assert (await c.post("/api/desktops/unlock", json={"code": code}, headers=H)).status == 200
+        assert (await (await c.get("/api/desktops")).json())["unlocked"]
+        assert (await c.post("/api/desktops/windows/open", headers=H)).status == 200
+        assert (await c.get("/desk/app.js")).status == 200
+        assert (await c.post("/api/desktops/unlock", json={"code": code}, headers=H)).status == 400  # used once
+        assert code not in sent[-1][1] and "12 часов" in sent[-1][1]
+        c.session.cookie_jar.clear()  # logged out: the desktop cookie alone opens nothing
+        assert (await c.get("/desk/app.js")).status == 403
     finally:
         await gs.close()

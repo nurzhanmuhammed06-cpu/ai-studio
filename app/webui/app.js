@@ -512,8 +512,10 @@ async function openCall(id) {
 const POWER_RU = { running: "включена", starting: "включается", stopped: "остановлена", deallocated: "выключена", deallocating: "выключается", stopping: "выключается", unknown: "нет ответа Azure" };
 async function loadDesktops() {
   const d = await api("/api/desktops");
-  $("#deskNote").innerHTML = !d.tailnet ? '<div class="card warnbox">🔒 Вы зашли через публичный адрес. Рабочие столы открываются только через Tailscale: откройте KARA по адресу 100.x (как в приложении Tailscale).</div>'
-    : !d.gateway ? '<div class="card warnbox">Шлюз рабочих столов ещё не включён на сервере.</div>' : "";
+  $("#deskNote").innerHTML = !d.gateway ? '<div class="card warnbox">Шлюз рабочих столов ещё не включён на сервере.</div>'
+    : !d.unlocked ? `<form class="card warnbox desk-lock" id="deskUnlock"><div>🔒 Вы зашли через домен. Для экранов нужен второй ключ: KARA пришлёт одноразовый код в Telegram, и этот браузер откроет экраны на 12 часов.</div>
+      <div class="row"><button type="button" class="btn small" id="deskCode">Получить код в Telegram</button><input id="deskCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из 6 цифр" style="width:130px"><button class="btn small primary">Открыть экраны</button></div></form>`
+    : !d.tailnet ? '<div class="muted small">🔓 Экраны открыты в этом браузере кодом из Telegram (на 12 часов).</div>' : "";
   $("#deskList").innerHTML = d.desktops.map((m) => {
     const off = m.vm && m.power && !["running", "starting"].includes(m.power);
     const st = m.online ? ["on", "на связи"] : off ? ["", POWER_RU[m.power] || m.power] : m.vm && m.power === "starting" ? ["warn", "включается…"] : ["bad", "не отвечает"];
@@ -522,10 +524,22 @@ async function loadDesktops() {
       <div class="desk-body"><div class="h"><b>${esc(m.name)}</b><span class="dot ${st[0]}"></span><span class="muted small">${esc(st[1])}</span></div>
         <div class="muted small">${esc(m.note)} · ${m.protocol.toUpperCase()}</div>
         ${m.missing.length ? `<div class="small warn-t">Нужно задать в Telegram: ${m.missing.map((x) => "<code>/setenv " + esc(x) + " …</code>").join(" ")}</div>` : ""}
-        <div class="row">${off ? '<button class="btn small" data-desk-start>⏻ Включить</button>' : ""}<button class="btn small primary" data-desk-open ${!m.ready || !d.tailnet || !d.gateway ? "disabled" : ""}>Открыть экран</button></div>
+        <div class="row">${off ? '<button class="btn small" data-desk-start>⏻ Включить</button>' : ""}<button class="btn small primary" data-desk-open ${!m.ready || !d.unlocked || !d.gateway ? "disabled" : ""}>Открыть экран</button></div>
       </div></div>`;
   }).join("") || '<div class="muted">Машин пока нет.</div>';
 }
+$("#deskNote").addEventListener("click", async (e) => {
+  if (!e.target.closest("#deskCode")) return;
+  e.target.disabled = true;
+  try { await api("/api/desktops/unlock", { method: "POST", body: {} }); toast("Код отправлен в Telegram"); $("#deskCodeIn").focus(); }
+  catch (err) { toast(err.message); }
+  setTimeout(() => { if (e.target.isConnected) e.target.disabled = false; }, 60000);
+});
+$("#deskNote").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try { await api("/api/desktops/unlock", { method: "POST", body: { code: $("#deskCodeIn").value } }); toast("Экраны открыты"); loadDesktops(); }
+  catch (err) { toast(err.message); }
+});
 $("#deskList").addEventListener("click", async (e) => {
   const card = e.target.closest("[data-desk]"); if (!card) return;
   const id = card.dataset.desk;

@@ -42,6 +42,10 @@ WEB_KEY = web.AppKey("web", object)
 WEB_CHAT_BASE = -9_000_000
 UI_DIR = Path(__file__).resolve().parent / "webui"
 COOKIE = "bruce_session"
+DESK_COOKIE = "kara_desk"  # desktops over the public domain: a second key, given by a one-time code from Telegram
+DESK_S = 12 * 3600
+DESK_CODE_S = 300
+DESK_CODE_TRIES = 5
 SESSION_S = 30 * 86400
 LOCK_AFTER, LOCK_S = 5, 600
 MAX_UPLOAD = 1024 ** 3
@@ -366,6 +370,25 @@ class WebApp:
         if not exp.isdigit() or int(exp) < time.time():
             return False
         return hmac.compare_digest(raw, self._sign(int(exp)))
+
+    def _desk_sign(self, exp: int) -> str:
+        return f"{exp}.{hmac.new(self.secret, f'desk|{exp}'.encode(), hashlib.sha256).hexdigest()}"
+
+    def desk_ok(self, request: web.Request) -> bool:
+        """Desktops open over Tailscale, or over the domain in a browser unlocked by a code sent to Telegram."""
+        from . import desktops as dk
+        if dk.from_tailnet(request.remote):
+            return True
+        raw = request.cookies.get(DESK_COOKIE, "")
+        exp, _, _sig = raw.partition(".")
+        return exp.isdigit() and int(exp) >= time.time() and hmac.compare_digest(raw, self._desk_sign(int(exp)))
+
+    async def _tell_owner(self, text: str) -> bool:
+        owners = list(getattr(self.s.settings, "owner_telegram_ids", []) or [])
+        if not owners or self.s.bot is None:
+            return False
+        await self.s.bot.send_message(owners[0], text)
+        return True
 
     def _locked(self, ip: str) -> bool:
         now = time.time()
@@ -793,7 +816,8 @@ class WebApp:
         self.db.audit("web", f"vm_{act}", "ADMIN", None, "ok")
         return web.json_response({"ok": True})
 
-    # ---- remote desktops («Машины», app/desktops.py): Guacamole proxied under /desk/, Tailscale only ----
+    # ---- remote desktops («Экраны», app/desktops.py): Guacamole proxied under /desk/; Tailscale, or the domain
+    #      with a second key (a one-time code from the owner's Telegram, 12 hours per browser) ----
     async def desktops(self, request: web.Request):
         from . import desktops as dk
         items = dk.machines(self.s.settings)
@@ -806,7 +830,48 @@ class WebApp:
                 power = "unknown"
         out = [{**d.public(), "online": up, **({"power": power} if d.vm else {})} for d, up in zip(items, ups)]
         return web.json_response({"desktops": out, "tailnet": dk.from_tailnet(request.remote),
-                                  "gateway": bool(self.s.settings.guac_json_key)})
+                                  "unlocked": self.desk_ok(request), "gateway": bool(self.s.settings.guac_json_key)})
+
+    async def desktop_unlock(self, request: web.Request):
+        """Over the public domain: {} sends a one-time code to the owner's Telegram; {"code"} checks it and gives
+        this browser a 12-hour desktop cookie. Five wrong codes burn the code; a new one only after a minute."""
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001
+            data = {}
+        ip = client_ip(request)
+        now = time.time()
+        pending = getattr(self, "_desk_code", None)
+        code = re.sub(r"\D", "", str(data.get("code") or ""))
+        if not code:
+            if pending and now - pending["at"] < 60:
+                return web.json_response({"error": "Код уже отправлен, подождите минуту."}, status=429)
+            new = f"{secrets.randbelow(10 ** 6):06d}"
+            self._desk_code = {"hash": hashlib.sha256(new.encode()).hexdigest(), "at": now, "tries": 0}
+            sent = await self._tell_owner(
+                f"🔐 Код для экранов машин в веб-приложении: {new}\nДействует 5 минут. Запросил браузер с адреса {ip}."
+                "\nЕсли это не вы — никому не сообщайте код и смените WEB_PASSWORD.")
+            if not sent:
+                self._desk_code = None
+                return web.json_response({"error": "Не получилось отправить код в Telegram."}, status=503)
+            self.db.audit(f"web:{ip}", "desktop_code", "ADMIN", None, "sent")
+            return web.json_response({"sent": True})
+        if not pending or now - pending["at"] > DESK_CODE_S:
+            return web.json_response({"error": "Код устарел. Запросите новый."}, status=400)
+        if not hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), pending["hash"]):
+            pending["tries"] += 1
+            if pending["tries"] >= DESK_CODE_TRIES:
+                self._desk_code = None
+            self.db.audit(f"web:{ip}", "desktop_code", "ADMIN", None, "wrong")
+            await asyncio.sleep(1)
+            return web.json_response({"error": "Неверный код."}, status=403)  # not 401: that means «log in again»
+        self._desk_code = None
+        resp = web.json_response({"ok": True})
+        resp.set_cookie(DESK_COOKIE, self._desk_sign(int(now + DESK_S)), max_age=DESK_S, httponly=True,
+                        samesite="Strict", secure=is_https(request), path="/")
+        self.db.audit(f"web:{ip}", "desktop_code", "ADMIN", None, "ok")
+        await self._tell_owner(f"🖱 Экраны машин открыты в браузере с адреса {ip} на 12 часов.")
+        return resp
 
     async def desktop_open(self, request: web.Request):
         from urllib.parse import quote
@@ -816,9 +881,9 @@ class WebApp:
         d = dk.find(st, request.match_info["did"])
         if d is None:
             raise web.HTTPNotFound(text="нет такой машины")
-        if not dk.from_tailnet(request.remote):
-            return web.json_response({"error": "Рабочие столы открываются только через Tailscale "
-                                      "(адрес 100.x), не через публичный домен."}, status=403)
+        if not self.desk_ok(request):
+            return web.json_response({"error": "Через домен экраны открываются по коду из Telegram: "
+                                      "нажмите «Получить код»."}, status=403)
         if not st.guac_json_key:
             return web.json_response({"error": "Шлюз рабочих столов не включён на сервере."}, status=409)
         if d.missing:
@@ -838,10 +903,10 @@ class WebApp:
         return self._desk_sess
 
     async def desk(self, request: web.Request):
-        """Reverse proxy to Guacamole (HTTP and its WebSocket tunnel), for the logged-in owner over Tailscale."""
-        from . import desktops as dk
-        if not self.authed(request) or not dk.from_tailnet(request.remote):
-            return web.Response(status=403, text="KARA: войдите в веб-приложение через Tailscale")
+        """Reverse proxy to Guacamole (HTTP and its WebSocket tunnel), for the logged-in owner over Tailscale or in
+        a browser unlocked with a Telegram code."""
+        if not self.authed(request) or not self.desk_ok(request):
+            return web.Response(status=403, text="KARA: войдите в веб-приложение и откройте экраны кодом из Telegram")
         st = self.s.settings
         if not st.guac_json_key:
             raise web.HTTPNotFound(text="шлюз рабочих столов не включён")
@@ -1161,6 +1226,7 @@ class WebApp:
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),
             web.get("/api/desktops", self.desktops), web.post("/api/desktops/{did}/open", self.desktop_open),
+            web.post("/api/desktops/unlock", self.desktop_unlock),
             web.route("*", "/desk{tail:(/.*)?}", self.desk),
             web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
             web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),

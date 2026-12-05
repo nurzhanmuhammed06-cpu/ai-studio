@@ -497,3 +497,32 @@ async def test_desktops_view_lists_machines_and_what_they_need(app):
     await page.click("#tabbar [data-view=desktops]")
     await page.wait_for_timeout(300)
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
+
+
+async def test_desktops_over_the_domain_open_with_a_telegram_code(app, monkeypatch):
+    """Through the public domain the screens stay locked until the code KARA sends to Telegram is typed in."""
+    import re
+
+    from app import desktops as dk
+    page, s, _ = app
+    s.settings.guac_json_key, s.settings.desktop_vnc_password = "00112233445566778899aabbccddeeff", "pw"
+    monkeypatch.setattr(dk, "from_tailnet", lambda _remote: False)
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat, text):
+            sent.append(text)
+    s.bot = Bot()
+    await go(page, "desktops")
+    await page.wait_for_selector("#deskUnlock")
+    assert await page.is_disabled('[data-desk="a1"] [data-desk-open]')
+    await page.click("#deskCode")
+    for _ in range(50):
+        if sent:
+            break
+        await page.wait_for_timeout(100)
+    code = re.search(r"\b(\d{6})\b", sent[0]).group(1)
+    await page.fill("#deskCodeIn", code)
+    await page.click("#deskUnlock button.primary")
+    await page.wait_for_selector('[data-desk="a1"] [data-desk-open]:not([disabled])')
+    assert "12 часов" in await page.inner_text("#deskNote")
