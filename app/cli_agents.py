@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -26,6 +27,25 @@ from pathlib import Path
 from . import monitor
 
 LIMIT_HINTS = ("limit", "quota", "rate", "exceeded", "usage", "лимит", "429", "credit")
+REST_DEFAULT_S = 30 * 60
+REST_MAX_S = 8 * 86400
+
+
+def reset_after(text: str) -> float | None:
+    """Seconds until a plan limit resets, when the CLI says so: «Resets in 151h47m55s», «try again in 2h 5m»,
+    «retry after 90 seconds». None when it does not say."""
+    t = (text or "").lower()
+    m = re.search(r"(?:resets?|try again|retry)\s+(?:in|after)\s+((?:\d+\s*(?:d|h|m|s)[a-z]*\s*)+)", t)
+    if not m:
+        return None
+    secs = sum(int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u]
+               for n, u in re.findall(r"(\d+)\s*(d|h|m|s)", m.group(1)))
+    return float(secs) or None
+
+
+def rest_for(text: str) -> float:
+    """How long to leave an agent alone after a limit: until the stated reset, else REST_DEFAULT_S."""
+    return min(REST_MAX_S, reset_after(text) or REST_DEFAULT_S)
 
 
 TERMINAL_HINT = (
@@ -171,8 +191,19 @@ class CLIAgent:
         return self.available() and bool(self.db.get_setting(self.setting, True))
 
     def allowed(self, task: dict) -> bool:
-        """May this agent work on this task now (switched on, and within its own policy)."""
-        return self.is_on()
+        """May this agent work on this task now (switched on, not resting after a plan limit, its own policy)."""
+        return self.is_on() and not self.resting()
+
+    def rest_until(self) -> float:
+        return float(self.db.get_setting(f"agent_rest_until:{self.name}", 0) or 0)
+
+    def resting(self) -> bool:
+        return time.time() < self.rest_until()
+
+    def rest(self, text: str) -> None:
+        """A plan limit: no point asking again until it resets (Antigravity said «Resets in 151h» and was
+        retried every 30 minutes for days)."""
+        self.db.set_setting(f"agent_rest_until:{self.name}", time.time() + rest_for(text))
 
     def set_on(self, on: bool) -> None:
         self.db.set_setting(self.setting, bool(on))
@@ -254,7 +285,10 @@ class CLIAgent:
                        ok=ok, error=None if ok else errs[-400:])
         if not ok:
             blob = (text + errs).lower()
-            return AgentResult(self.name, False, (errs or text)[-500:], any(h in blob for h in LIMIT_HINTS))
+            limited = any(h in blob for h in LIMIT_HINTS)
+            if limited and self.name != "claude-code":  # Claude rests through its own reserve
+                self.rest(text + errs)
+            return AgentResult(self.name, False, (errs or text)[-500:], limited)
         if self.name == "antigravity" and denied_without_answer(text):
             return AgentResult(self.name, False, "agy: инструмент отклонён в headless-режиме, ответа нет")
         return AgentResult(self.name, True, self.parse(text)[-6000:])
@@ -542,7 +576,7 @@ class GPTBrain:
         if not ok:
             blob = (out + err).decode(errors="replace").lower()
             if any(h in blob for h in LIMIT_HINTS):
-                self.db.set_setting("brain_cooldown_until", time.time() + BRAIN_COOLDOWN_S)
+                self.db.set_setting("brain_cooldown_until", time.time() + min(REST_MAX_S, reset_after(blob) or BRAIN_COOLDOWN_S))
             return None
         return text
 
@@ -656,8 +690,9 @@ class AgyBrain:
         text = self.agy.parse(out.decode(errors="replace")).strip() if proc.returncode == 0 else ""
         ok = bool(text)
         self._log(task_id, started, ok, None if ok else err.decode(errors="replace")[-300:])
-        if not ok and any(h in (out + err).decode(errors="replace").lower() for h in LIMIT_HINTS):
-            self.db.set_setting("agy_brain_cooldown_until", time.time() + BRAIN_COOLDOWN_S)
+        blob = (out + err).decode(errors="replace")
+        if not ok and any(h in blob.lower() for h in LIMIT_HINTS):
+            self.db.set_setting("agy_brain_cooldown_until", time.time() + min(REST_MAX_S, reset_after(blob) or BRAIN_COOLDOWN_S))
         return text or None
 
 

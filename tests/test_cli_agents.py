@@ -193,3 +193,29 @@ def test_codex_trusts_karas_own_terminal_only_when_the_cli_knows_how(tmp_path):
     assert "--trust" in cli_agents.codex_terminal_args(term, str(new))
     assert "--trust" not in cli_agents.codex_terminal_args(term, str(old))
     assert cli_agents.codex_terminal_args(None, str(new)) == []
+
+
+async def test_agent_rests_until_its_stated_limit_resets(make_services, tmp_path):
+    """Antigravity said «Resets in 151h» and was asked again every 30 minutes for days: now an agent that hits
+    its plan limit rests until the reset it names (or 30 min when it names none), and the work goes on with
+    the next agent meanwhile."""
+    import time
+    from app.cli_agents import AntigravityAgent, delegate, reset_after, rest_for
+    assert reset_after("Individual quota reached. Resets in 151h47m55s.") == 151 * 3600 + 47 * 60 + 55
+    assert reset_after("Rate limited, try again in 2h 5m") == 2 * 3600 + 5 * 60
+    assert reset_after("retry after 90 seconds") == 90
+    assert reset_after("Quota exhausted") is None and rest_for("Quota exhausted") == 30 * 60
+    assert rest_for("Resets in 900h") == 8 * 86400  # capped
+    s, _ = make_services([spec("p", "p")])
+    agy = AntigravityAgent(s.db, fake_cli(tmp_path, "agy", """
+echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 151h47m55s."}' >&2
+exit 1
+"""), True)
+    root = tmp_path / "p"
+    root.mkdir()
+    task = {"id": s.tasks.create("x", kind="code"), "priority": 2}
+    res = await agy.run("x", root, task["id"])
+    assert res.limited and agy.resting() and agy.rest_until() > time.time() + 151 * 3600
+    codex = CodexAgent(s.db, fake_cli(tmp_path, "codex", "echo done-by-codex\n"), True)
+    got, tried = await delegate([agy, codex], "x", root, task, s.tasks.note)
+    assert tried == ["codex"] and got.agent == "codex"  # Antigravity is not even asked while resting
