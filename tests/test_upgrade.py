@@ -559,3 +559,34 @@ def test_agent_budget_keeps_the_quota_for_the_owner(make_services):
     assert s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE kind='upgrade' AND status='pending'")["n"] == 0  # waits
     assert up.tick(s, now=time.time() + 2 * 86400) is None  # a new day: the budget is back
     assert s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE kind='upgrade' AND status='pending'")["n"] == 1
+
+
+def test_size_limits():
+    """Plan 3.3: no hard ceiling at 4000 lines any more — a big change asks the owner; only a giant is refused."""
+    big = "".join(f"+x{i} = {i}\n" for i in range(up.MAX_PATCH_LINES + 10))
+    assert patch_problems(big, []) == [] and up.patch_lines(big) > up.MAX_PATCH_LINES
+    giant = "".join(f"+x{i} = {i}\n" for i in range(up.HARD_PATCH_LINES + 1))
+    assert "слишком большая" in patch_problems(giant, [])[0]
+
+
+@pytest.mark.asyncio
+async def test_a_very_big_change_needs_the_owners_yes(make_services, tmp_path, monkeypatch):
+    from app import approvals
+    monkeypatch.setattr(up, "MAX_PATCH_LINES", 5)
+
+    async def fake_code(s, root):
+        (root / "app" / "calc.py").write_text("def add(a, b):\n    return a + b\n" +
+                                              "".join(f"\n\ndef f{i}():\n    return {i}\n" for i in range(5)))
+        return "сделал"
+    s, _ = _cycle(make_services, tmp_path, fake_code)
+    tid = up.start_cycle(s)
+    s.executor.start()
+    try:
+        assert await wait(lambda: (s.tasks.get(tid)["checkpoint"] or {}).get("approval"), n=600), s.tasks.get(tid)
+        q = s.tasks.get(tid)["checkpoint"]["approval"]
+        assert "очень большая" in q["question"] and "app/calc.py" in q["question"]
+        approvals.decide(s.tasks, tid, q["key"], yes=False)
+        assert await wait(lambda: s.tasks.get(tid)["status"] == "completed", n=600)
+    finally:
+        await s.executor.stop()
+    assert "владелец не разрешил" in s.tasks.get(tid)["result"]

@@ -51,7 +51,8 @@ CANARY_S = 3 * 3600
 BUG_CANARY_S = 3600  # a bug fix is small and targeted: watch it for an hour, so the next bug does not wait long
 DEPLOY_WAIT_S = 40 * 60
 DEPLOY_POLL_S = 20
-MAX_PATCH_LINES = 4000
+MAX_PATCH_LINES = 4000  # bigger than this: the owner's «Да» first (plan 3.3)
+HARD_PATCH_LINES = 40000  # bigger than this cannot be reviewed at all
 MAX_FIX_ROUNDS = 2  # agents test their own work in the terminal; two more tries after a failed exam
 JOURNAL_MAX = 100
 SYNC_FRESH_S = 15 * 60  # a sync this recent is enough for the next cycle
@@ -564,12 +565,18 @@ def make_patch(base: Path, new: Path) -> tuple[str, list[str]]:
     return "".join(out), changed
 
 
+def patch_lines(patch: str) -> int:
+    return sum(1 for ln in patch.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---")))
+
+
 def patch_problems(patch: str, secrets: list[str]) -> list[str]:
+    """What forbids a change outright: a key or a password in it, or a size past HARD_PATCH_LINES. A change over
+    MAX_PATCH_LINES is allowed (plan 3.3) but goes to the owner for «Да» first, like a change to the safety net."""
     added = [ln[1:] for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
     probs = []
-    n = sum(1 for ln in patch.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---")))
-    if n > MAX_PATCH_LINES:
-        probs.append(f"слишком большая правка: {n} строк (предел {MAX_PATCH_LINES})")
+    n = patch_lines(patch)
+    if n > HARD_PATCH_LINES:
+        probs.append(f"слишком большая правка: {n} строк (предел {HARD_PATCH_LINES}) — разбейте на шаги")
     for ln in added:
         if SECRET_RE.search(ln) or any(s and len(s) >= 8 and s in ln for s in secrets):
             probs.append("в правке похоже на ключ или пароль")
@@ -881,10 +888,12 @@ class UpgradeControl:
                 cp = self.tasks.update_checkpoint(tid, review_v=v)
             if v["verdict"] != "ship":
                 return self._end(task, title, "rejected", f"ревьюер: {str(v.get('notes') or '')[:400]}")
-            if weak or guarded:
+            big = patch_lines(patch) > MAX_PATCH_LINES
+            if weak or guarded or big:
                 # free to do it, but the owner sees it first: these are what make the freedom safe
                 what = ([f"ослабляет тесты: {'; '.join(weak)[:700]}"] if weak else []) + \
-                       ([f"меняет страховку: {', '.join(guarded)[:400]}"] if guarded else [])
+                       ([f"меняет страховку: {', '.join(guarded)[:400]}"] if guarded else []) + \
+                       ([f"очень большая ({patch_lines(patch)} строк, файлы: {', '.join(changed)[:300]})"] if big else [])
                 question = (f"🧬 Самоулучшение #{tid} «{title[:120]}» прошло экзамен и ревью, но " + " и ".join(what)
                             + ". Выкатить?")
                 if not approvals.ask(self.tasks, task, approvals.short_key(f"upgrade-guard|{tid}|{patch}"),
