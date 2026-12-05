@@ -94,6 +94,7 @@ async function boot() {
   try { const me = await api("/api/me"); S.commands = me.commands; } catch { return; }
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
   buildChips();
+  await loadLook();
   await loadConvs();
   const saved = +(localStorageGet("bruce.conv") || 0);
   if (saved && S.convs.some((c) => c.id === saved)) openConv(saved); else if (S.convs[0]) openConv(S.convs[0].id); else renderEmpty();
@@ -103,6 +104,34 @@ async function boot() {
 }
 function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
+// the owner's own look (Detroit-style theme «KARA»): background and KARA's face, kept on his server (data/look)
+const lookUrl = (k) => (S.look?.[k] ? `/api/look/${k}?v=${S.look[k]}` : "");
+function avatarImg() { const a = lookUrl("avatar"); return `<img src="${a || "/static/icon.svg"}" alt="" class="${a ? "av own" : "av"}">`; }
+async function loadLook() { try { S.look = await api("/api/look"); } catch { S.look = {}; } applyLook(); }
+function applyLook() {
+  const bg = lookUrl("bg"), root = document.documentElement;
+  if (bg) root.style.setProperty("--user-bg", `url("${bg}")`); else root.style.removeProperty("--user-bg");
+  root.classList.toggle("has-bg", !!bg);
+  const av = lookUrl("avatar");
+  $$(".brand-icon").forEach((i) => { i.src = av || "/static/icon.svg"; i.classList.toggle("own", !!av); });
+}
+function shrinkImage(file, max) {  // a data URL small enough for localStorage
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("не картинка")); };
+    img.src = url;
+  });
+}
+function setLed(state, title) {
+  const led = $("#karaLed"); if (!led) return;
+  led.dataset.state = state; led.title = title;
+}
 
 // ---------- navigation ----------
 const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", settings: "Настройки" };
@@ -174,9 +203,9 @@ function renderMsg(m) {
     body = t.status === "completed" ? `<div class="md">${md(String(t.result || "").replace(/\n+— [^\n]+$/, ""))}</div>`
       : ["failed", "cancelled"].includes(t.status) ? `<div class="md" style="color:var(--bad)">${esc(t.error || STATUS[t.status])}</div>`
         : `<div class="typing"><i></i><i></i><i></i></div>${t.deferred_reason ? `<div class="muted small">${esc(t.deferred_reason)}</div>` : ""}`;
-    return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">KARA${t.model ? " · " + esc(t.model) : ""}</div>${body}${askBox(t)}</div>`;
+    return `<div class="msg bruce"><div class="who">${avatarImg()}KARA${t.model ? " · " + esc(t.model) : ""}</div>${body}${askBox(t)}</div>`;
   }
-  return `<div class="msg bruce"><div class="who"><img src="/static/icon.svg" alt="">KARA</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
+  return `<div class="msg bruce"><div class="who">${avatarImg()}KARA</div>${body}${t ? taskCard(t) : ""}${files}</div>`;
 }
 function pill(st) { return `<span class="pill ${st}">${STATUS[st] || st}</span>`; }
 function taskCard(t) {
@@ -450,7 +479,7 @@ function sel(key, val, opts) { return `<select data-set="${key}">${opts.map(([v,
 function renderSettings() {
   const s = S.settings, c = s.claude, up = s.upgrade;
   const row = (l, sub, ctl) => `<div class="set"><div class="lbl">${l}<small>${sub}</small></div>${ctl}</div>`;
-  const theme = document.documentElement.dataset.theme || "auto";
+  const theme = localStorageGet("bruce.theme") || "kara";
   $("#settingsBox").innerHTML = `
   <div class="set-group"><h3>Сильные ИИ (ваши подписки)</h3>
     ${row("Claude Code", esc(c.status) + (c.available ? "" : " · установите на сервере (INSTALL_CLAUDE=1)"), sel("claude_mode", c.mode, [["OFF", "Выключен — лимиты не тратятся"], ["RESERVE", "Резерв: срочное и одобренное"], ["BALANCED", "Сбалансированно"], ["UNRESTRICTED", "Для любых задач"]]))}
@@ -469,18 +498,32 @@ function renderSettings() {
   </div>
   ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли KARA брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}
   <div class="set-group"><h3>Этот браузер</h3>
+  </div>
+  <div class="set-group"><h3>Внешний вид KARA</h3>
+    ${row("Лицо KARA", "портрет у её сообщений и в меню; хранится на вашем сервере, видно на всех ваших устройствах", `${S.look?.avatar ? avatarImg() + " " : ""}<label class="btn small">Выбрать<input type="file" accept="image/*" id="avatarFile" hidden></label>${S.look?.avatar ? ' <button class="btn small" id="avatarClear">Убрать</button>' : ""}`)}
+    ${row("Фон", "картинка за интерфейсом (например, KARA во весь экран)", `<label class="btn small">Выбрать<input type="file" accept="image/*" id="bgFile" hidden></label>${S.look?.bg ? ' <button class="btn small" id="bgClear">Убрать</button>' : ""}`)}
     ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">🔔 включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
   </div>
   <div class="set-group"><h3>Система</h3>
     ${row("Брать новые задачи", s.mode === "FULL_AUTONOMY" ? "работает" : "пауза: " + esc(s.mode), sw("mode", s.mode === "FULL_AUTONOMY"))}
     ${row("Обновить KARA с GitHub", "соберёт новую версию и перезапустится (2–5 мин)", '<button class="btn small" id="doUpdate">Обновить</button>')}
-    ${row("Тема", "светлая, тёмная или как в системе", `<select id="themeSel">${[["auto", "Как в системе"], ["dark", "Тёмная"], ["light", "Светлая"]].map(([v, l]) => `<option value="${v}" ${v === theme ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
+    ${row("Тема", "KARA — в духе Detroit: Become Human; или светлая, тёмная, как в системе", `<select id="themeSel">${[["kara", "KARA (Detroit)"], ["auto", "Как в системе"], ["dark", "Тёмная"], ["light", "Светлая"]].map(([v, l]) => `<option value="${v}" ${v === theme ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
     ${row("Выйти", "на этом устройстве", '<button class="btn small danger" id="logout">Выйти</button>')}
   </div>`;
 }
 $("#settingsBox").addEventListener("change", async (e) => {
   const el = e.target;
   if (el.id === "themeSel") { setTheme(el.value); return; }
+  if (el.id === "bgFile" || el.id === "avatarFile") {
+    const f = el.files?.[0]; if (!f) return;
+    try {
+      const kind = el.id === "bgFile" ? "bg" : "avatar";
+      const data = await shrinkImage(f, kind === "bg" ? 1920 : 384);
+      await api("/api/look", { method: "POST", body: { kind, data } });
+      await loadLook(); renderSettings(); toast("Готово");
+    } catch (err) { toast(err.message); }
+    return;
+  }
   const key = el.dataset.set; if (!key) return;
   let value = el.type === "checkbox" ? el.checked : el.value;
   if (key === "mode") value = el.checked ? "FULL_AUTONOMY" : "MAINTENANCE";
@@ -489,6 +532,10 @@ $("#settingsBox").addEventListener("change", async (e) => {
   catch (err) { toast(err.message); loadSettings(); }
 });
 $("#settingsBox").addEventListener("click", async (e) => {
+  if (e.target.id === "bgClear" || e.target.id === "avatarClear") {
+    await api("/api/look", { method: "POST", body: { kind: e.target.id === "bgClear" ? "bg" : "avatar", clear: true } });
+    await loadLook(); renderSettings(); return;
+  }
   if (e.target.id === "logout") { await api("/api/logout", { method: "POST" }); showLogin(); }
   if (e.target.id === "doUpdate") {
     if (!confirm("Обновить KARA сейчас? Он перезапустится на пару минут.")) return;
@@ -497,7 +544,7 @@ $("#settingsBox").addEventListener("click", async (e) => {
   }
 });
 function setTheme(t) { if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; localStorageSet("bruce.theme", t); }
-setTheme(localStorageGet("bruce.theme") || "auto");
+setTheme(localStorageGet("bruce.theme") || "kara");
 
 // ---------- planner: the plan of improvements and scheduled tasks ----------
 const UP_ST = { queued: "в очереди", working: "в работе", deployed: "выкачено", kept: "прижилось", reverted: "откачено", rejected: "отклонено", failed: "не вышло", idle: "нечего делать", dismissed: "убрано" };
@@ -671,6 +718,9 @@ async function pollFeed(first) {
     while (cf.children.length > 150) cf.lastChild.remove();
     const run = d.running?.length || 0, ap = d.approvals.length, act = (d.counts.pending || 0) + (d.counts.running || 0) + (d.counts.waiting || 0);
     $("#statusPill").textContent = `${run ? "⚙️ работает " + run : "💤 ждёт задач"}${ap ? " · 🔐 " + ap : ""}${d.mode !== "FULL_AUTONOMY" ? " · ⏸ " + d.mode : ""}`;
+    setLed(ap ? "alert" : run ? "busy" : "idle", ap ? `KARA ждёт вашего «Да» (${ap})` : run ? `KARA работает: ${run}` : "KARA свободна");
+    const st = d.stability; $("#stab").classList.toggle("hidden", st == null);
+    if (st != null) { $("#stabVal").textContent = st + "%"; $("#stabBar").style.width = st + "%"; $("#stab").dataset.level = st >= 80 ? "ok" : st >= 50 ? "warn" : "bad"; }
     $("#badgeApprovals").textContent = ap; $("#badgeApprovals").classList.toggle("hidden", !ap);
     $("#badgeTasks").textContent = act; $("#badgeTasks").classList.toggle("hidden", !act);
     if (!first && S.view === "chat" && S.convLive && !newEv.length) loadMessages();
@@ -694,7 +744,7 @@ function askNotify() {
   if (!("Notification" in window)) { toast("Этот браузер не умеет уведомления"); return; }
   Notification.requestPermission().then((p) => { toast(p === "granted" ? "🔔 Уведомления включены" : "Уведомления не разрешены в браузере"); loadSettings(); });
 }
-function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on); }
+function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on); if (!on) setLed("off", "нет связи с KARA"); }
 
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 boot();

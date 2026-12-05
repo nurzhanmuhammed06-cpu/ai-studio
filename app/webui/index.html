@@ -3,8 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#070b14">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>KARA</title>
@@ -17,8 +16,10 @@
 <div id="login" class="login hidden">
   <form class="login-card" id="loginForm">
     <img src="/static/icon.svg" alt="" class="login-logo">
+    <span class="led login-led" aria-hidden="true"></span>
     <h1>KARA</h1>
     <p class="muted">Ваша AI-студия</p>
+    <p class="k-boot muted">СИСТЕМА ЗАГРУЖЕНА · ОЖИДАЮ ВАС</p>
     <input type="password" id="password" placeholder="Пароль (WEB_PASSWORD)" autocomplete="current-password" required>
     <button class="btn primary" type="submit">Войти</button>
     <p class="err" id="loginErr"></p>
@@ -27,7 +28,7 @@
 
 <div id="app" class="app hidden">
   <aside class="sidebar" id="sidebar">
-    <div class="brand"><img src="/static/icon.svg" alt=""><span>KARA</span><span class="live" id="liveDot" title="связь"></span></div>
+    <div class="brand"><img src="/static/icon.svg" alt="" class="brand-icon"><span class="led" id="karaLed" title="KARA свободна" aria-hidden="true"></span><span>KARA</span><span class="live" id="liveDot" title="связь"></span></div>
     <button class="btn primary wide" id="newChat">＋ Новый чат</button>
     <nav class="nav" id="nav">
       <a data-view="chat" class="active">💬<span>Чат</span></a>
@@ -48,6 +49,7 @@
     <header class="topbar">
       <button class="icon-btn" id="menuBtn" aria-label="Меню">☰</button>
       <div class="title" id="title">Чат</div>
+      <div class="stab hidden" id="stab" title="стабильность: доля задач, выполненных хорошо, за сутки"><span>СТАБИЛЬНОСТЬ</span><i><b id="stabBar"></b></i><em id="stabVal"></em></div>
       <div class="status-pill" id="statusPill"></div>
     </header>
 

@@ -423,3 +423,33 @@ async def test_task_search_retry_and_notification_setting(app):
     await page.wait_for_selector("#settingsBox >> text=Уведомления")
     bad = [e for e in errors if "401" not in e]  # the first /api/me before login answers 401 by design
     assert not bad, bad
+
+
+@pytest.mark.asyncio
+async def test_kara_theme_led_and_own_portrait(app, tmp_path):
+    """The default theme is «KARA»: the LED ring shows her state, the owner's portrait uploaded in Settings
+    replaces the icon at her messages and in the menu, and it comes from the server (any device)."""
+    import os
+    from PIL import Image
+    page, s, _ = app
+    shots = os.environ.get("KARA_SHOTS")
+    assert await page.get_attribute("html", "data-theme") == "kara"
+    assert await page.is_visible("#karaLed")
+    await send(page, "привет")
+    await page.wait_for_selector(".msg.bruce .md")
+    assert await page.get_attribute("#karaLed", "data-state") in ("idle", "busy")
+    if shots:
+        await page.screenshot(path=f"{shots}/kara-chat.png")
+    await go(page, "settings")
+    pic = tmp_path / "face.png"
+    Image.new("RGB", (600, 800), (40, 90, 160)).save(pic)
+    await page.set_input_files("#avatarFile", str(pic))
+    await page.wait_for_selector("#avatarClear")
+    assert (s.settings.data_dir / "look" / "avatar.jpg").is_file()
+    assert "/api/look/avatar" in await page.get_attribute(".brand-icon", "src")
+    await go(page, "chat")
+    await page.wait_for_selector(".msg.bruce .who img.own")
+    await go(page, "tasks")
+    await page.click('#taskFilter [data-f="all"]')
+    if shots:
+        await page.screenshot(path=f"{shots}/kara-tasks.png")

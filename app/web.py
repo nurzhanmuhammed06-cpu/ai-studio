@@ -13,6 +13,7 @@ its own editing bin. Answers are the tasks' results; approvals and questions of 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import html
 import hmac
@@ -44,6 +45,8 @@ COOKIE = "bruce_session"
 SESSION_S = 30 * 86400
 LOCK_AFTER, LOCK_S = 5, 600
 MAX_UPLOAD = 1024 ** 3
+LOOK_KINDS = ("bg", "avatar")
+LOOK_MAX = 4 * 1024 ** 2
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a",
              ".zip", ".pdf", ".txt", ".glb", ".blend", ".srt"}
 START_KINDS = {"deep", "project", "project_edit", "video", "web", "code", "unity", "blender", "image", "gen",
@@ -198,6 +201,15 @@ def _inside(s, path: str) -> Path | None:
     except (OSError, ValueError):
         return None
     return p if p == root or root in p.parents else None
+
+
+def stability(db, now: float | None = None) -> int | None:
+    """KARA's «stability» for the web theme: % of the owner's top-level tasks finished well in the last 24 h."""
+    r = db.one("SELECT SUM(status='completed') AS ok, SUM(status='failed') AS bad FROM tasks WHERE parent_id IS NULL "
+               "AND kind NOT IN ('step','reflect','chat') AND status IN ('completed','failed') AND updated_at>?",
+               ((now or time.time()) - 86400,))
+    ok, bad = int(r["ok"] or 0), int(r["bad"] or 0)
+    return round(100 * ok / (ok + bad)) if ok + bad else None
 
 
 def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
@@ -495,6 +507,41 @@ class WebApp:
             headers["Content-Disposition"] = f'attachment; filename="{p.name}"'
         return web.FileResponse(p, headers=headers)
 
+    # ---- the owner's own look: background and KARA's avatar, kept on the server (data/look), never in git ----
+    def _look(self, kind: str) -> Path:
+        if kind not in LOOK_KINDS:
+            raise web.HTTPNotFound()
+        return Path(self.s.settings.data_dir) / "look" / f"{kind}.jpg"
+
+    async def look_info(self, _request: web.Request):
+        return web.json_response({k: (int(p.stat().st_mtime) if (p := self._look(k)).is_file() else None)
+                                  for k in LOOK_KINDS})
+
+    async def look_get(self, request: web.Request):
+        p = self._look(request.match_info["kind"])
+        if not p.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(p, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400"})
+
+    async def look_set(self, request: web.Request):
+        data = await _json(request)
+        p = self._look(str(data.get("kind") or ""))
+        if data.get("clear"):
+            p.unlink(missing_ok=True)
+            return web.json_response({"ok": True})
+        raw = str(data.get("data") or "")
+        try:
+            body = base64.b64decode(raw.split(",", 1)[-1], validate=True)
+        except ValueError:
+            raise web.HTTPBadRequest(text="not base64") from None
+        if not body.startswith(b"\xff\xd8") or len(body) > LOOK_MAX:
+            raise web.HTTPBadRequest(text="нужна картинка JPEG до 4 МБ")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_bytes(body)
+        tmp.replace(p)
+        return web.json_response({"ok": True, "at": int(p.stat().st_mtime)})
+
     # ---- tasks ----
     async def tasks(self, request: web.Request):
         q = request.query
@@ -605,7 +652,8 @@ class WebApp:
             "events": ev, "last_event": last_ev, "calls": calls[::-1],
             "last_call": max([since_call] + [c["id"] for c in calls]),
             "approvals": approvals.pending(self.s.tasks), "running": self.s.executor.active,
-            "counts": self.s.tasks.counts(), "mode": self.s.security.mode.value, "now": time.time()})
+            "counts": self.s.tasks.counts(), "mode": self.s.security.mode.value, "now": time.time(),
+            "stability": stability(self.db)})
 
     # ---- monitoring ----
     async def models(self, _request: web.Request):
@@ -940,6 +988,8 @@ class WebApp:
             web.post("/api/tasks/{tid}/rate", self.task_rate),
             web.post("/api/tasks/{tid}/retry", self.task_retry), web.post("/api/tasks/{tid}/hint", self.task_hint), web.post("/api/client-error", self.client_error),
             web.post("/api/tasks/{tid}/answer", self.task_answer),
+            web.get("/api/look", self.look_info), web.get("/api/look/{kind}", self.look_get),
+            web.post("/api/look", self.look_set),
             web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/calls", self.calls),
             web.get("/api/live", self.live),
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),

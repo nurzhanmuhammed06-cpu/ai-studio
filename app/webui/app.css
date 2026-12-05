@@ -297,3 +297,77 @@ pre.stream.think { border-left: 3px solid var(--accent); color: var(--muted); }
 .dot.pulse { animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 .rate .icon-btn { font-size: 16px; padding: 2px 6px; opacity: .6; } .rate .icon-btn.on, .rate .icon-btn:hover { opacity: 1; background: var(--accent-soft); }
+
+/* ===== theme «KARA»: a dark android interface (inspired by the mood of Detroit: Become Human; original art) ===== */
+:root[data-theme="kara"] {
+  --bg: #070b14; --bg2: rgba(13, 22, 38, .86); --bg3: rgba(26, 40, 64, .7); --line: rgba(88, 196, 255, .18);
+  --text: #e6f1ff; --muted: #7f94b3; --accent: #3ad0ff; --accent2: #2a7dff; --accent-soft: rgba(58, 208, 255, .12);
+  --ok: #3ad0ff; --warn: #ffc93a; --bad: #ff3b55; --user: rgba(42, 125, 255, .28); --user-text: #e6f1ff;
+  --shadow: 0 0 0 1px rgba(58, 208, 255, .06), 0 10px 40px rgba(0, 0, 0, .55); --radius: 4px; --code: rgba(4, 8, 16, .8);
+  --led-idle: #3ad0ff; --led-busy: #ffc93a; --led-alert: #ff3b55; color-scheme: dark;
+}
+[data-theme="kara"] body {
+  font-family: "Rajdhani", "Exo 2", "Segoe UI", Inter, Roboto, sans-serif; letter-spacing: .01em;
+  background:
+    linear-gradient(rgba(58, 208, 255, .035) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(90deg, rgba(58, 208, 255, .035) 1px, transparent 1px) 0 0 / 32px 32px,
+    radial-gradient(900px 500px at 85% -10%, rgba(42, 125, 255, .22), transparent 70%),
+    radial-gradient(700px 500px at -10% 110%, rgba(58, 208, 255, .12), transparent 70%), #070b14;
+}
+[data-theme="kara"].has-bg body::before {  /* the owner's own picture, dimmed so the text stays readable */
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(rgba(7, 11, 20, .72), rgba(7, 11, 20, .86)), var(--user-bg) center / cover no-repeat;
+}
+[data-theme="kara"].has-bg body { background: #070b14; }
+[data-theme="kara"] .sidebar, [data-theme="kara"] .topbar { background: rgba(8, 14, 26, .82); backdrop-filter: blur(14px); }
+[data-theme="kara"] h2, [data-theme="kara"] h3, [data-theme="kara"] .convs-title, [data-theme="kara"] .brand span:not(.led),
+[data-theme="kara"] .nav a span { text-transform: uppercase; letter-spacing: .14em; }
+[data-theme="kara"] h2, [data-theme="kara"] h3 { color: var(--accent); font-weight: 600; }
+[data-theme="kara"] .brand { font-size: 20px; letter-spacing: .3em; }
+[data-theme="kara"] .brand-icon:not(.own) { display: none; }
+[data-theme="kara"] .brand-icon.own, [data-theme="kara"] .who img.own { border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 2px var(--accent); }
+[data-theme="kara"] .who img.own { width: 26px; height: 26px; }
+[data-theme="kara"] .card, [data-theme="kara"] .tcard, [data-theme="kara"] .login-card, [data-theme="kara"] .set-group {
+  position: relative; border-radius: 3px; border-color: var(--line);
+  background: linear-gradient(180deg, rgba(20, 34, 58, .78), rgba(10, 18, 32, .86)); }
+/* corner brackets, like the in-world holographic panels */
+[data-theme="kara"] .card::before, [data-theme="kara"] .tcard::before, [data-theme="kara"] .login-card::before {
+  content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: 3px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) 0 0 / 12px 2px no-repeat, linear-gradient(var(--accent), var(--accent)) 0 0 / 2px 12px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) 100% 100% / 12px 2px no-repeat, linear-gradient(var(--accent), var(--accent)) 100% 100% / 2px 12px no-repeat;
+  opacity: .8; }
+[data-theme="kara"] .tcard .goal::before { content: "МИССИЯ · "; color: var(--accent); font-size: 11px; letter-spacing: .18em; }
+[data-theme="kara"] .btn { border-radius: 2px; text-transform: uppercase; letter-spacing: .08em; font-size: 13px; }
+[data-theme="kara"] .btn.primary { background: linear-gradient(90deg, #1d6dff, #3ad0ff); color: #02101f; box-shadow: 0 0 18px rgba(58, 208, 255, .35); }
+[data-theme="kara"] .msg.user { border: 1px solid rgba(58, 208, 255, .35); border-radius: 3px 3px 0 3px; }
+[data-theme="kara"] input, [data-theme="kara"] textarea, [data-theme="kara"] select { border-radius: 2px !important; }
+[data-theme="kara"] .nav a.active { box-shadow: inset 3px 0 0 var(--accent); }
+[data-theme="kara"] .login { background: transparent; }
+[data-theme="kara"] .login-logo { display: none; }
+[data-theme="kara"] .login-card h1 { letter-spacing: .5em; font-weight: 500; }
+
+/* LED ring: KARA's state, like an android's temple light — blue free, yellow working, red needs you */
+.led, .k-boot, .stab { display: none; }
+[data-theme="kara"] .led { display: inline-block; width: 18px; height: 18px; border-radius: 50%; flex: none;
+  border: 3px solid var(--led-idle); box-shadow: 0 0 10px var(--led-idle), inset 0 0 6px var(--led-idle); transition: .4s; }
+[data-theme="kara"] .led[data-state="busy"] { border-color: var(--led-busy); box-shadow: 0 0 12px var(--led-busy), inset 0 0 6px var(--led-busy);
+  border-top-color: transparent; animation: led-spin 1.4s linear infinite; }
+[data-theme="kara"] .led[data-state="alert"] { border-color: var(--led-alert); box-shadow: 0 0 14px var(--led-alert), inset 0 0 6px var(--led-alert); animation: led-pulse 1s ease-in-out infinite; }
+[data-theme="kara"] .led[data-state="off"] { border-color: var(--muted); box-shadow: none; }
+[data-theme="kara"] .login-led { width: 64px; height: 64px; border-width: 6px; margin: 0 auto 4px; animation: led-pulse 2.6s ease-in-out infinite; }
+[data-theme="kara"] .k-boot { display: block; font-size: 11px; letter-spacing: .2em; }
+[data-theme="kara"] .live { display: none; }
+@keyframes led-spin { to { transform: rotate(360deg); } }
+@keyframes led-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { [data-theme="kara"] .led { animation: none !important; } }
+
+/* stability meter */
+[data-theme="kara"] .stab { display: flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: .16em; color: var(--muted); }
+[data-theme="kara"] .stab.hidden { display: none; }
+[data-theme="kara"] .stab i { width: 90px; height: 4px; background: rgba(58, 208, 255, .15); position: relative; }
+[data-theme="kara"] .stab b { position: absolute; inset: 0 auto 0 0; background: var(--accent); box-shadow: 0 0 8px var(--accent); transition: width .6s; }
+[data-theme="kara"] .stab[data-level="warn"] b { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+[data-theme="kara"] .stab[data-level="bad"] b { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+[data-theme="kara"] .stab em { font-style: normal; color: var(--text); min-width: 34px; }
+@media (max-width: 860px) { [data-theme="kara"] .stab { display: none; } }

@@ -343,3 +343,34 @@ def test_client_ip_and_https_behind_the_domain_proxy():
     assert client_ip(tailnet) == "100.64.1.2" and not is_https(tailnet)
     direct = req("8.8.8.8", {"X-Forwarded-For": "1.2.3.4"})
     assert client_ip(direct) == "8.8.8.8"
+
+
+@pytest.mark.asyncio
+async def test_own_look_is_kept_on_the_server_and_stability_shows(client):
+    """Theme «KARA»: the owner's background and KARA's portrait are stored on his server (not in git) and
+    served only after login; anything but a JPEG is refused; the feed reports the day's stability."""
+    import base64
+    c, s, _ = client
+    assert (await c.get("/api/look/avatar")).status == 401
+    await login(c)
+    h = {"X-Bruce": "1"}
+    assert await (await c.get("/api/look")).json() == {"bg": None, "avatar": None}
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 100
+    r = await c.post("/api/look", json={"kind": "avatar", "data": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()},
+                     headers=h)
+    assert r.status == 200
+    got = await c.get("/api/look/avatar")
+    assert got.status == 200 and await got.read() == jpeg
+    assert (await (await c.get("/api/look")).json())["avatar"]
+    bad = await c.post("/api/look", json={"kind": "avatar", "data": base64.b64encode(b"<svg/>").decode()}, headers=h)
+    assert bad.status == 400
+    assert (await c.post("/api/look", json={"kind": "../x", "data": ""}, headers=h)).status == 404
+    assert (await c.post("/api/look", json={"kind": "avatar", "clear": True}, headers=h)).status == 200
+    assert (await c.get("/api/look/avatar")).status == 404
+    a = s.tasks.create("x", kind="deep", goal="a")
+    b = s.tasks.create("y", kind="deep", goal="b")
+    from app.tasks import Status
+    s.tasks.set_status(a, Status.COMPLETED, result="ok")
+    s.tasks.set_status(b, Status.FAILED, error="no")
+    feed = await (await c.get("/api/feed")).json()
+    assert feed["stability"] == 50
