@@ -1,18 +1,56 @@
 # hosts: runner
-# 2026-12-05T01:56:26Z
+# 2026-12-05T01:57:48Z
 set -o pipefail
-echo "## A1: update + iptables"
-$S $A1 'bash -s' <<'IN'
+$S $OLD 'bash -s' <<'IN' 2>&1 | grep -v Warning
 cd ~/ai-studio
-sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-for i in $(seq 1 120); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
-sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
-git log --oneline -1
-command -v netfilter-persistent || echo "no netfilter-persistent"
-bash scripts/open_web_ports.sh
-sudo iptables -S INPUT | grep -E 'dport (80|443)'
+python3 -m venv /tmp/ociv >/dev/null 2>&1 || { sudo apt-get install -y -qq python3-venv >/dev/null; python3 -m venv /tmp/ociv; }
+/tmp/ociv/bin/pip install -q --disable-pip-version-check oci >/tmp/ocipip.log 2>&1 || tail -5 /tmp/ocipip.log
+sudo /tmp/ociv/bin/python - <<'PY'
+import glob, os, oci
+d = os.path.expanduser("~ubuntu/ai-studio/var/oci")
+cfgf = [f for f in glob.glob(d + "/*") if open(f, errors="ignore").read().lstrip().startswith("[")]
+print("config files:", [os.path.basename(f) for f in cfgf])
+cfg = oci.config.from_file(cfgf[0])
+key = cfg.get("key_file", "")
+if not os.path.exists(key):
+    pem = [f for f in glob.glob(d + "/*") if "PRIVATE KEY" in open(f, errors="ignore").read()]
+    cfg["key_file"] = pem[0]
+print("region:", cfg["region"])
+comp = cfg["tenancy"]
+cc, vn = oci.core.ComputeClient(cfg), oci.core.VirtualNetworkClient(cfg)
+target = None
+for inst in oci.pagination.list_call_get_all_results(cc.list_instances, comp).data:
+    if inst.lifecycle_state != "RUNNING":
+        continue
+    for va in cc.list_vnic_attachments(comp, instance_id=inst.id).data:
+        v = vn.get_vnic(va.vnic_id).data
+        print("instance", inst.shape, v.public_ip)
+        if v.public_ip == "130.61.170.124":
+            target = v
+if not target:
+    raise SystemExit("A1 VNIC not found in this tenancy")
+sub = vn.get_subnet(target.subnet_id).data
+M = oci.core.models
+for sl_id in sub.security_list_ids:
+    sl = vn.get_security_list(sl_id).data
+    rules = list(sl.ingress_security_rules)
+    have = {(r.protocol, (r.tcp_options or r.udp_options).destination_port_range.min if (r.tcp_options or r.udp_options) and (r.tcp_options or r.udp_options).destination_port_range else None) for r in rules}
+    added = []
+    for proto, port in (("6", 80), ("6", 443), ("17", 443)):
+        if (proto, port) in have:
+            continue
+        rng = M.PortRange(min=port, max=port)
+        rules.append(M.IngressSecurityRule(source="0.0.0.0/0", protocol=proto, is_stateless=False,
+                                           tcp_options=M.TcpOptions(destination_port_range=rng) if proto == "6" else None,
+                                           udp_options=M.UdpOptions(destination_port_range=rng) if proto == "17" else None,
+                                           description="KARA web (Caddy HTTPS)"))
+        added.append(f"{'tcp' if proto == '6' else 'udp'}/{port}")
+    if added:
+        vn.update_security_list(sl_id, M.UpdateSecurityListDetails(ingress_security_rules=rules))
+    print("security list", sl.display_name, "added:", added or "nothing (already open)")
+    break
+PY
+rm -rf /tmp/ociv
 IN
-for H in "$AWS" "$OLD"; do
-  echo "## OCI config on $H"
-  $S $H 'ls -la ~/ai-studio/var/oci 2>/dev/null | sed "s/ [^ ]*$//;" | head; ls ~/.oci 2>/dev/null; for p in ~/ai-studio/.venv/bin/python ~/oci-venv/bin/python python3; do $p -c "import oci;print(\"oci sdk ok:\", \"'$p'\")" 2>/dev/null && break; done' 2>&1 | grep -v Warning
-done
+echo "## reachability of 80 from runner (expect refused/connection, not timeout)"
+timeout 8 bash -c 'echo > /dev/tcp/130.61.170.124/80' && echo "80 reachable (something listens)" || echo "80: no listener or blocked (rc $?)"
