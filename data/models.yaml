@@ -16,13 +16,7 @@ providers:
   openrouter:
     base_url: https://openrouter.ai/api/v1
     key_setting: openrouter_api_key
-  mistral:
-    base_url: https://api.mistral.ai/v1
-    key_setting: mistral_api_key
   # added 05.12.2026 from the owner's list (docs/ai_studio_model_options.md): each one only once its key is set
-  zai:
-    base_url: https://api.z.ai/api/paas/v4
-    key_setting: zai_api_key
   cohere:
     base_url: https://api.cohere.ai/compatibility/v1
     key_setting: cohere_api_key
@@ -234,28 +228,8 @@ models:
     rpd: 14400
     trains_on_data: false
     cost_per_mtok_usd: 0
-  - id: mistral-small
-    provider: mistral
-    model: mistral-small-latest
-    quality: 6
-    context: 128000
-    competencies: [writing, coding]
-    rpm: 60
-    rpd: 10000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
   # --- added 05.12.2026. Names checked against the providers' docs; the catalog check (router.verify_catalog,
   # every 6 h) pauses any that a provider no longer lists. Paid ones (cost > 0) stay off while the budget is 0.
-  - id: zai-glm-flash
-    provider: zai
-    model: glm-4.5-flash  # Z.AI's free model
-    quality: 6
-    context: 128000
-    competencies: [writing, coding, reasoning]
-    rpm: 10
-    rpd: 1000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
   - id: cohere-command-a
     provider: cohere
     model: command-a-plus-05-2026

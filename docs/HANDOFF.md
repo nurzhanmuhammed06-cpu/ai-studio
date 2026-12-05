@@ -25,7 +25,7 @@
 - `app/tasks.py` (TaskEngine, SQLite WAL) + `app/executor.py` — персистентная очередь, пул исполнителей,
   исключения `Deferred` (перепроверить позже), `Suspend` (ждать подзадачи), `NeedsApproval`, `PermanentError`.
 - `app/router/` — Model Router по бесплатным OpenAI-совместимым API (Gemini, Groq, Cerebras (GitHub Models закрыт 30.07.2026),
-  OpenRouter, Mistral) с переключением при сбое, лимитами RPM/RPD; список моделей `data/models.yaml`.
+  OpenRouter, Cohere) с переключением при сбое, лимитами RPM/RPD; список моделей `data/models.yaml`.
 - `app/manager.py` — чат, планы, синтез; `_ask(strong=True)` идёт к сильнейшим моделям (качество ≥8) или к
   «мозгу» GPTBrain (Codex CLI, если есть подписка). `app/critic.py` — самопроверка ответов.
 - `app/awareness.py` — снимок состояния системы в системный промпт (бот понимает «что сейчас происходит»).
@@ -84,7 +84,7 @@
   Документация и код KARA для любой модели (`app/kara_docs.py`): при старте копия файлов репозитория без секретов
   (.env, ключи, приватные данные исключены, значения ключей замаскированы) → `projects/_kara` = `/work/_kara` в
   песочнице, с INDEX.md (карта кода); о ней сказано в TERMINAL_RULES, coder.SYSTEM и описании MCP-инструмента run.
-  Hugging Face и Cloudflare убраны (владелец не будет их использовать). Рейтинг моделей: факты (экзамен,
+  Hugging Face, Cloudflare, Mistral и Z.AI убраны (владелец не будет их использовать). Рейтинг моделей: факты (экзамен,
   неделя без ошибок) набирают вес за 14 дней с `rating_since`, сначала впереди сильные.
 - **Локальная ИИ на Kaggle** (`app/kaggle_llm.py`, op `llm`/`llm_warm`/`shutdown` в `worker/agent.py`):
   Qwen 3.5 35B-A3B под Ollama на 2× T4; роутер — модель `kaggle-qwen35` (провайдер `kaggle`, `hub: true`):
