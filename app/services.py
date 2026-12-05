@@ -114,6 +114,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
     lightning = LightningGPU(settings, db, settings.data_dir / "lightning")
     gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects", extra=[lightning])
+    remote.gpu = gpu  # game pictures from SDXL on the free GPU (app/remote.py)
     from .kaggle_llm import KaggleLLM
     kaggle_llm = KaggleLLM(hub, db, kaggle)
     router.hub_llm = kaggle_llm  # Qwen 3.5 35B on the Kaggle GPU as a router model (data/models.yaml: kaggle)

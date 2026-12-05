@@ -261,7 +261,7 @@ async def test_unity_orders_assets_from_blender_and_gimp(make_services, tmp_path
     game = {**GAME, "files": {"Assets/Scripts/Game.cs": "class Game {}"},
             "assets": [{"name": "ship", "kind": "model", "prompt": "космический корабль"},
                        {"name": "bg", "kind": "image", "prompt": "фон космоса"},
-                       {"name": "bad name!", "kind": "sound", "prompt": "x"}]}
+                       {"name": "bad name!", "kind": "video", "prompt": "x"}]}
 
     def responder(messages):
         system = messages[0]["content"]
@@ -316,7 +316,7 @@ async def test_unity_orders_assets_from_blender_and_gimp(make_services, tmp_path
         await s.executor.stop()
     t = s.tasks.get(tid)
     assert t["status"] == "completed", t["error"]
-    assert "ресурсов из Blender/Photoshop/GIMP: 2 из 2" in t["result"]
+    assert "ресурсов готово: 2 из 2" in t["result"]
     kids = [x for x in s.tasks.list(limit=50) if x["parent_id"] == tid]
     assert sorted(k["kind"] for k in kids) == ["blender", "image"]
 

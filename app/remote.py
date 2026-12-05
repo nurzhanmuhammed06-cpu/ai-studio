@@ -31,6 +31,8 @@ from . import approvals, critic
 from .executor import Deferred, PermanentError, Suspend
 
 MAX_ASSETS = 6
+ASSET_KINDS = ("model", "image", "music", "sound")
+SPRITE_RE = re.compile(r"прозрач|иконк|icon|спрайт|sprite|кнопк|button|логотип|logo", re.I)
 ASSET_TRIES = 2        # an asset the art director rejects is redone once with its remarks
 ASSET_PASS = 6
 ART_REVIEW_PROMPT = (
@@ -68,14 +70,19 @@ UNITY_PROMPT = (
     "- ДЕМО-РЕЖИМ для трейлера: если System.Environment.GetCommandLineArgs() содержит \"-wayne-demo\", игра "
     "сразу начинается и играет САМА (простой бот вместо ввода игрока: двигается, стреляет, собирает, иногда "
     "ошибается), показывая лучшее в игре; после проигрыша — сразу рестарт. Без этого аргумента — обычная игра.\n"
-    f"РЕСУРСЫ: если игре нужны 3D-модели или картинки (персонажи, корабли, фоны, иконки), перечисли до {MAX_ASSETS} "
-    "в \"assets\": их сделают в Blender (model → .fbx) и Photoshop/GIMP (image → .png). В коде загружай их так: "
-    "Resources.Load<GameObject>(\"Models/имя\") и Instantiate; Resources.Load<Texture2D>(\"Images/имя\") "
-    "(для 2D — Sprite.Create). ОБЯЗАТЕЛЬНО: если Load вернул null — запасной вариант из примитивов и цветов, "
-    "игра должна работать и без ресурсов.\n"
+    f"РЕСУРСЫ: если игре нужны 3D-модели, картинки, музыка или звуки, перечисли до {MAX_ASSETS} в \"assets\". "
+    "model → .fbx (сначала ищу готовую качественную модель в бесплатной библиотеке Poly Haven по полю search, "
+    "иначе моделирую в Blender); image → .png (нейросеть SDXL на видеокарте или GIMP; фоны и текстуры — лучше "
+    "нейросеть, иконки с прозрачностью — GIMP); music → фоновая музыка, sound → звуковой эффект (из бесплатной "
+    "библиотеки Openverse под лицензиями CC0/CC BY). В коде загружай так: Resources.Load<GameObject>(\"Models/имя\") "
+    "и Instantiate; Resources.Load<Texture2D>(\"Images/имя\") (для 2D — Sprite.Create); "
+    "Resources.Load<AudioClip>(\"Audio/имя\") в AudioSource (музыка — loop, громкость 0.4). ОБЯЗАТЕЛЬНО: если "
+    "Load вернул null — запасной вариант из примитивов, цветов и синтезированного звука, игра должна работать "
+    "и без ресурсов.\n"
     'Ответь ТОЛЬКО JSON: {"name":"латиницей-без-пробелов","title":"название по-русски",'
     '"about":"2–3 предложения: что за игра","controls":"управление",'
-    '"assets":[{"name":"ship","kind":"model|image","prompt":"что нарисовать/смоделировать, стиль, размер"}],'
+    '"assets":[{"name":"ship","kind":"model|image|music|sound","prompt":"что нарисовать/смоделировать/какая музыка, стиль, размер",'
+    '"search":"2–4 английских слова для поиска в библиотеке, например wooden barrel или epic battle music"}],'
     '"files":{"Assets/Scripts/Game.cs":"полный код", "...":"..."}}'
 )
 
@@ -191,12 +198,13 @@ def parse_unity_files(raw: str) -> dict[str, Any]:
     name = re.sub(r"[^A-Za-z0-9]+", "", str(d.get("name") or "")) or "WayneGame"
     assets, seen = [], set()
     for a in d.get("assets") or []:
-        if not isinstance(a, dict) or a.get("kind") not in ("model", "image"):
+        if not isinstance(a, dict) or a.get("kind") not in ASSET_KINDS:
             continue
         an = re.sub(r"[^A-Za-z0-9_]+", "", str(a.get("name") or ""))[:40]
         if an and an not in seen and str(a.get("prompt") or "").strip():
             seen.add(an)
-            assets.append({"name": an, "kind": a["kind"], "prompt": str(a["prompt"])[:600]})
+            assets.append({"name": an, "kind": a["kind"], "prompt": str(a["prompt"])[:600],
+                           "search": str(a.get("search") or "")[:80]})
     return {"name": name[:40], "title": str(d.get("title") or name)[:120], "about": str(d.get("about") or "")[:800],
             "controls": str(d.get("controls") or "")[:300], "files": files, "assets": assets[:MAX_ASSETS]}
 
@@ -528,9 +536,14 @@ class RemoteRunner:
     # --- assets for Unity games ------------------------------------------------------------------------
     async def _assets_step(self, task: dict[str, Any], game: dict[str, Any], cp: dict[str, Any]) -> dict[str, Any]:
         tid = task["id"]
+        if cp.get("library_files") is None:
+            lib, credits = await self._library_assets(tid, game)
+            cp = self.tasks.update_checkpoint(tid, library_files=lib, asset_credits=credits)
+            if lib:
+                self.tasks.note(tid, "assets", f"взял из бесплатных библиотек: {len(credits)}")
         children = cp.get("asset_children")
         if children is None:
-            children = self._start_assets(task, game)
+            children = self._start_assets(task, game, done=set(self._lib_names(cp)))
             cp = self.tasks.update_checkpoint(tid, asset_children=children)
             if children:
                 self.tasks.note(tid, "assets", f"заказал ресурсы: {len(children)}")
@@ -543,8 +556,52 @@ class RemoteRunner:
         if redo:
             cp = self.tasks.update_checkpoint(tid, asset_children=children)
             raise Suspend(redo, "переделываю ресурсы по замечаниям арт-директора")
-        files = self._collect_assets(tid, children)
+        files = {**(cp.get("library_files") or {}), **self._collect_assets(tid, children)}
         return self.tasks.update_checkpoint(tid, asset_files=files)
+
+    @staticmethod
+    def _lib_names(cp: dict[str, Any]) -> list[str]:
+        return [Path(rel).stem for rel in (cp.get("library_files") or {}) if rel.lower().endswith((".fbx", ".mp3",
+                                                                                                   ".ogg", ".wav"))]
+
+    async def _library_assets(self, tid: int, game: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
+        """Ready-made media first: Poly Haven models (CC0) and Openverse music/sounds (CC0 / CC BY)."""
+        from . import assets as lib
+        dest = self.base / f"{tid}-assets"
+        files: dict[str, str] = {}
+        credits: list[str] = []
+        for a in game.get("assets") or []:
+            query = a.get("search") or a["prompt"]
+            try:
+                if a["kind"] == "model":
+                    hit = lib.best_model(await lib.polyhaven_models(), query)
+                    if not hit:
+                        continue
+                    got = await lib.polyhaven_fbx(hit[0], dest / "Models", a["name"])
+                    for rel, path in got.items():
+                        files[f"Assets/Resources/Models/{rel}"] = str(path)
+                    credits.append(f"{a['name']}: модель «{hit[0]}» — Poly Haven (CC0), https://polyhaven.com/a/{hit[0]}")
+                elif a["kind"] in ("music", "sound"):
+                    music = a["kind"] == "music"
+                    found = await lib.openverse_audio(query, "music" if music else "sound_effect",
+                                                      min_s=30 if music else 0, max_s=600 if music else 15)
+                    for item in found[:2]:
+                        path = dest / "Audio" / f"{a['name']}{item['ext']}"
+                        try:
+                            await lib.download(item["url"], path, MAX_ASSET_BYTES)  # goes inline in the job
+                        except Exception:  # noqa: BLE001 — the next candidate
+                            continue
+                        files[f"Assets/Resources/Audio/{a['name']}{item['ext']}"] = str(path)
+                        credits.append(f"{a['name']}: {item['credit']}")
+                        break
+            except Exception:  # noqa: BLE001 — the library is down or has nothing: generate instead
+                continue
+        if credits:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "CREDITS.txt").write_text("Ресурсы из бесплатных библиотек:\n" + "\n".join(credits) + "\n",
+                                              encoding="utf-8")
+            files["Assets/CREDITS.txt"] = str(dest / "CREDITS.txt")
+        return files, credits
 
     async def _review_assets(self, task: dict[str, Any], game: dict[str, Any],
                              children: list[int]) -> tuple[list[int], list[int]]:
@@ -595,9 +652,14 @@ class RemoteRunner:
         self.tasks.update_checkpoint(tid, asset_reviews=reviews)
         return out, redo
 
-    def _start_assets(self, task: dict[str, Any], game: dict[str, Any]) -> list[int]:
+    def _start_assets(self, task: dict[str, Any], game: dict[str, Any], done: set[str] | None = None) -> list[int]:
         known = self._known_caps()
-        return [c for c in (self._order_asset(task, game, a, known) for a in game["assets"]) if c]
+        todo = [a for a in game["assets"] if a["name"] not in (done or set()) and a["kind"] in ("model", "image")]
+        return [c for c in (self._order_asset(task, game, a, known) for a in todo) if c]
+
+    def _gpu_ready(self) -> bool:
+        gpu = getattr(self, "gpu", None)
+        return bool(gpu and any(x.configured() for x in gpu.launchers))
 
     def _order_asset(self, task: dict[str, Any], game: dict[str, Any], a: dict[str, Any], known: set[str]) -> int | None:
         if a["kind"] == "model":
@@ -608,6 +670,11 @@ class RemoteRunner:
                        f"1–2 м, центр в начале координат, материалы с цветами. ОБЯЗАТЕЛЬНО экспортируй её в "
                        f"os.path.join(out, '{a['name']}.fbx') через bpy.ops.export_scene.fbx(use_selection=True) "
                        "(выдели только модель, без камеры и света) и сделай render.png для превью.")
+        elif self._gpu_ready() and not (SPRITE_RE.search(a["prompt"]) and known & {"photoshop", "gimp"}):
+            # backgrounds, textures, illustrations: SDXL on the free GPU draws far better than a GIMP script
+            kind = "gen"
+            request = (f"Картинка для игры «{game['title']}»: {a['prompt']}. Одна картинка (count 1), "
+                       "игровой арт высокого качества, без текста и водяных знаков.")
         else:
             if not known & {"photoshop", "gimp"}:
                 return None
@@ -736,10 +803,14 @@ class RemoteRunner:
         r = job["result"] or {}
         cpf = (self.tasks.get(tid) or {}).get("checkpoint") or {}
         builds = len(cpf.get("builds") or []) or 1
-        made, asked = len(cpf.get("asset_files") or {}), len(game.get("assets") or [])
+        af = cpf.get("asset_files") or {}
+        made = len({Path(k).stem for k in af if Path(k).suffix.lower() in (".fbx", ".png", ".mp3", ".ogg", ".wav")})
+        asked, credits = len(game.get("assets") or []), cpf.get("asset_credits") or []
         return (f"🎮 {game['title']} собрана в Unity (сборок: {builds}"
-                + (f"; ресурсов из Blender/Photoshop/GIMP: {made} из {asked}" if asked else "") + ").\n"
-                f"{game['about']}\nУправление: {game['controls']}\n\n"
+                + (f"; ресурсов готово: {made} из {asked}" if asked else "") + ").\n"
+                + ("Из бесплатных библиотек (лицензии в Assets/CREDITS.txt):\n" + "\n".join(credits[:6]) + "\n"
+                   if credits else "")
+                + f"{game['about']}\nУправление: {game['controls']}\n\n"
                 f"Запуск: распакуйте архив и откройте {r.get('exe') or game['name'] + '.exe'} (Windows). "
                 "Исходный код — в папке source архива."
                 + ("" if zip_path else "\n⚠️ Архив со сборкой не дошёл с Windows-машины."))

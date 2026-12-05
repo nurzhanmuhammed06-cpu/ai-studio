@@ -1,14 +1,18 @@
-"""YouTube-style videos on free tools, without Claude (`/video тема`).
+"""YouTube videos on free tools, without Claude (`/video тема`): 1080p, ready to upload.
 
-Each scene shows REAL video footage (Pixabay stock clips, free key PIXABAY_API_KEY) under the narration with
-its headline on screen; a designed slide is only the fallback when there is no key or no clip for a scene.
+Each scene shows REAL video footage (Pixabay stock clips, free key PIXABAY_API_KEY) under the narration, cut
+every few seconds between several clips, with its headline on screen; a designed slide (with a slow zoom) is
+only the fallback when there is no key or no clip for a scene.
 
 Pipeline, each stage saved in the task checkpoint so a restart, a deferral or a switch to another
 model continues where it stopped:
-1. script  — a model writes the title, description, tags and 5–10 scenes (narration + on-screen text);
+1. script  — a model writes the title, description, tags, the music mood and 8–16 scenes;
 2. voice   — each scene's narration is spoken with Microsoft Edge neural voices (edge-tts, free, no key);
-3. footage — each scene gets a stock clip found by its English search words (or a 1280×720 slide);
-4. montage — ffmpeg joins slides and voice into an MP4 (with short fades) and a thumbnail.
+3. footage — each scene gets up to 3 stock clips found by its English search words (or a slide);
+4. music   — background music under CC0 / CC BY from Openverse (app/assets.py), credited in the description;
+5. montage — ffmpeg: 1920×1080 30 fps, voice cleaned and compressed, music ducked under the voice, loudness
+   −14 LUFS (YouTube's level), burned-in subtitles plus subtitles.srt, chapters and credits in youtube.txt,
+   a thumbnail made from the footage.
 
 The result is a file for the owner to check and upload; KARA does not publish to YouTube itself.
 """
@@ -17,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import math
 import re
 import shutil
 from pathlib import Path
@@ -28,18 +33,28 @@ from .screenshot import render_html
 MIN_QUALITY = 6
 SCENE_PAUSE_S = 3.0
 VOICES = ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural", "en-US-GuyNeural")
-MAX_SCENES = 12
+MAX_SCENES = 20
+W, H, FPS = 1920, 1080, 30
+SEG_S = 5.0            # a new stock clip every ~5 s inside a scene
+CLIPS_PER_SCENE = 3
+X264 = ["-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p"]
+AAC = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+VOICE_AF = "highpass=f=80,acompressor=threshold=-20dB:ratio=3:attack=5:release=120,apad"
+NO_SUBS_RE = re.compile(r"без субтитр|без титр|no subtitles", re.I)
 TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024
 
 SCRIPT_PROMPT = (
-    "Ты — сценарист YouTube-роликов. Напиши сценарий ролика на 1–3 минуты по запросу. "
+    "Ты — сценарист популярного YouTube-канала. Напиши сценарий ролика по запросу: длительность — как просят, "
+    "иначе 3–5 минут. Сильный хук в первые 10 секунд (вопрос, неожиданный факт, обещание), дальше — факты, "
+    "примеры и истории, без воды и повторов, в конце — вывод и призыв подписаться. "
     "Текст озвучки — живой, разговорный, без ремарок и без эмодзи, по-русски (если не просят другой язык). "
     "Ответь ТОЛЬКО JSON: "
     '{"title":"цепляющее название до 70 символов","description":"описание для YouTube, 2–4 предложения",'
-    '"tags":["5–10 тегов"],"scenes":[{"narration":"текст озвучки сцены, 2–4 предложения",'
+    '"tags":["5–10 тегов"],"music":"2–4 английских слова о фоновой музыке (например calm ambient piano)",'
+    '"scenes":[{"narration":"текст озвучки сцены, 3–6 предложений",'
     '"headline":"короткий заголовок на экране, до 6 слов","bullets":["0–3 коротких пункта"],'
     '"icon":"один эмодзи для сцены","footage":"2–4 английских слова для поиска видеокадров к сцене, '
-    'то, что зритель видит (например: city night traffic)"}]}. Сцен 5–10, первая — интригующее начало, последняя — вывод и призыв подписаться.'
+    'то, что зритель видит (например: city night traffic)"}]}. Сцен 8–16 (для короткого ролика меньше), первая — хук, последняя — вывод и призыв подписаться.'
 )
 
 PALETTES = [("#0f1226", "#7cf3ff", "#c06bff"), ("#12091f", "#ff7ab6", "#ffb86b"),
@@ -63,7 +78,62 @@ def parse_script(raw: str) -> dict[str, Any]:
     if len(scenes) < 2:
         raise ValueError("в сценарии меньше двух сцен")
     return {"title": str(data.get("title") or "Ролик")[:100], "description": str(data.get("description") or ""),
-            "tags": [str(t)[:40] for t in (data.get("tags") or [])[:15]], "scenes": scenes}
+            "tags": [str(t)[:40] for t in (data.get("tags") or [])[:15]], "scenes": scenes,
+            "music": str(data.get("music") or "").strip()[:80]}
+
+
+def zoomed(page: str, zoom: float = 1.5) -> str:
+    """The slide pages are laid out for 1280×720: zoom them to render sharp at 1920×1080."""
+    return page.replace("<head>", f"<head><style>html{{zoom:{zoom}}}</style>", 1)
+
+
+def fmt_ts(t: float, srt: bool = True) -> str:
+    t = max(0.0, t)
+    h, m, sec = int(t // 3600), int(t % 3600 // 60), t % 60
+    if srt:
+        return f"{h:02}:{m:02}:{int(sec):02},{int(round((sec - int(sec)) * 1000)) % 1000:03}"
+    return f"{h}:{m:02}:{int(sec):02}" if h else f"{m}:{int(sec):02}"
+
+
+def caption_chunks(text: str, max_len: int = 84) -> list[str]:
+    """Narration → subtitle lines: by sentences, long ones split by words (two lines of ~42 characters)."""
+    out = []
+    for sent in re.split(r"(?<=[.!?…])\s+", text.strip()):
+        cur = ""
+        for w in sent.split():
+            if cur and len(cur) + 1 + len(w) > max_len:
+                out.append(cur)
+                cur = w
+            else:
+                cur = f"{cur} {w}".strip()
+        if cur:
+            out.append(cur)
+    return out
+
+
+def build_srt(scenes: list[dict[str, Any]], starts: list[float], voices: list[float]) -> str:
+    """Subtitles timed by characters inside each scene's voice track (no word timings from Edge TTS needed)."""
+    rows, n = [], 1
+    for sc, t0, dur in zip(scenes, starts, voices):
+        chunks = caption_chunks(sc["narration"])
+        total = sum(len(c) for c in chunks) or 1
+        t = t0
+        for c in chunks:
+            d = dur * len(c) / total
+            rows.append(f"{n}\n{fmt_ts(t)} --> {fmt_ts(t + d - 0.05)}\n{c}\n")
+            t += d
+            n += 1
+    return "\n".join(rows)
+
+
+def chapters(scenes: list[dict[str, Any]], starts: list[float]) -> str:
+    """YouTube chapters: the first at 0:00, each at least 10 s long; fewer than three — none."""
+    marks, last = [], -100.0
+    for sc, t in zip(scenes, starts):
+        if (not marks or t - last >= 10) and sc.get("headline"):
+            marks.append((0.0 if not marks else t, sc["headline"]))
+            last = t
+    return "\n".join(f"{fmt_ts(t, srt=False)} {h}" for t, h in marks) if len(marks) >= 3 else ""
 
 
 def slide_html(scene: dict[str, Any], n: int, total: int, title: str, palette_i: int = 0) -> str:
@@ -88,7 +158,16 @@ li:before{{content:'';position:absolute;left:0;top:15px;width:14px;height:14px;b
 <h1>{html.escape(scene.get('headline') or '')}</h1><ul>{bullets}</ul></div><div class="bar"><i></i></div></body></html>"""
 
 
-def thumbnail_html(title: str, icon: str) -> str:
+def thumbnail_html(title: str, icon: str, photo: str = "") -> str:
+    """photo: a data: URL of a frame from the video — then the title sits on the real footage."""
+    if photo:
+        return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{margin:0}}body{{width:1280px;height:720px;overflow:hidden;font-family:'Segoe UI','DejaVu Sans',Arial,sans-serif;
+background:url('{photo}') center/cover}}
+.s{{position:absolute;inset:0;background:linear-gradient(90deg,#000d 0%,#0008 55%,#0000 100%)}}
+h1{{position:absolute;left:60px;top:50%;transform:translateY(-50%);max-width:820px;font-size:92px;font-weight:900;
+line-height:1.02;color:#fff;text-transform:uppercase;text-shadow:0 6px 24px #000c}}
+h1 b{{color:#ffd23f}}</style></head><body><div class="s"></div><h1>{_accent(title)}</h1></body></html>"""
     bg, a1, a2 = PALETTES[0]
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
 *{{margin:0}}body{{width:1280px;height:720px;overflow:hidden;font-family:'Segoe UI','DejaVu Sans',Arial,sans-serif;
@@ -99,7 +178,16 @@ text-shadow:0 6px 30px #000a}}</style></head><body><div class="i">{html.escape(i
 <h1>{html.escape(title)}</h1></body></html>"""
 
 
-async def run(cmd: list[str], timeout: float = 600) -> str:
+def _accent(title: str) -> str:
+    """The thumbnail's title with its longest word in yellow."""
+    words = title.split()
+    if not words:
+        return ""
+    k = max(range(len(words)), key=lambda i: len(words[i]))
+    return " ".join(f"<b>{html.escape(w)}</b>" if i == k else html.escape(w) for i, w in enumerate(words))
+
+
+async def run(cmd: list[str], timeout: float = 900) -> str:
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
@@ -145,14 +233,21 @@ FONT = next((f for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 
 
 def footage_filter(headline: str, text_file: Path, d: float) -> str:
-    """Stock clip → 1280×720, 24 fps, fades, the scene's headline as a lower third (if a font is there)."""
-    vf = ("scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=24,"
-          f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(d - 0.4, 0):.2f}:d=0.4")
+    """Joined stock clips → fades and the scene's headline as a title card at the top left (the subtitles
+    are at the bottom), shown for the first 4.5 s."""
+    vf = f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(d - 0.4, 0):.2f}:d=0.4"
     if headline and FONT:
         text_file.write_text(headline, encoding="utf-8")  # a file: no escaping trouble with quotes or colons
-        vf += (f",drawbox=x=0:y=ih-150:w=iw:h=150:color=black@0.45:t=fill,drawtext=fontfile={FONT}:"
-               f"textfile={text_file}:fontcolor=white:fontsize=52:x=60:y=h-110")
+        vf += (f",drawtext=fontfile={FONT}:textfile={text_file}:fontcolor=white:fontsize=58:x=90:y=80:"
+               "box=1:boxcolor=black@0.55:boxborderw=26:enable='lt(t,4.5)'")
     return vf + ",format=yuv420p"
+
+
+def clip_paths(clip: dict[str, Any] | None) -> list[str]:
+    if not clip:
+        return []
+    paths = clip.get("paths") or ([clip["path"]] if clip.get("path") else [])
+    return [p for p in paths if Path(p).exists()]
 
 
 class VideoBuilder:
@@ -169,7 +264,7 @@ class VideoBuilder:
         return {"video": self.handle_video}
 
     async def _footage(self, scene: dict[str, Any], dest: Path, title: str) -> dict[str, Any] | None:
-        """A real video clip for the scene (Pixabay), or None: the scene then gets a slide."""
+        """Up to CLIPS_PER_SCENE real video clips for the scene (Pixabay), or None: the scene then gets a slide."""
         if not self.stock_key:
             return None
         from . import stock
@@ -178,14 +273,94 @@ class VideoBuilder:
             if not q:
                 continue
             try:
-                found = await stock.pixabay_videos(self.stock_key, q, 1, max_w=1920)
-                if found:
-                    await stock.download(found[0], dest)
-                    return {"path": str(dest), "query": q, "author": found[0].get("author", ""),
-                            "page": found[0].get("page", "")}
+                found = await stock.pixabay_videos(self.stock_key, q, CLIPS_PER_SCENE, max_w=1920)
             except Exception:  # noqa: BLE001 — no clip is not a failure: the slide stays
                 continue
+            got = []
+            for k, item in enumerate(found[:CLIPS_PER_SCENE]):
+                path = dest.with_name(f"{dest.stem}_{k}{dest.suffix}") if k else dest
+                try:
+                    await stock.download(item, path)
+                    got.append((str(path), item))
+                except Exception:  # noqa: BLE001
+                    continue
+            if got:
+                return {"path": got[0][0], "paths": [g[0] for g in got], "query": q,
+                        "author": got[0][1].get("author", ""), "authors": [g[1].get("author", "") for g in got],
+                        "page": got[0][1].get("page", ""), "pages": [g[1].get("page", "") for g in got]}
         return None
+
+    async def _music(self, script: dict[str, Any], root: Path) -> dict[str, Any] | None:
+        """Background music under CC0 / CC BY (Openverse), or None (the video then has voice only)."""
+        from . import assets
+        for q in [script.get("music"), "calm background music", "ambient"]:
+            if not q:
+                continue
+            try:
+                found = await assets.openverse_audio(q, "music", min_s=60, n=4)
+            except Exception:  # noqa: BLE001 — the library is down: no music
+                return None
+            for item in found:
+                path = root / f"music{item['ext']}"
+                try:
+                    await assets.download(item["url"], path)
+                    await duration_s(path)  # a file ffmpeg cannot read is skipped
+                except Exception:  # noqa: BLE001
+                    path.unlink(missing_ok=True)
+                    continue
+                return {"path": str(path), "credit": item["credit"], "license": item["license"]}
+        return None
+
+    async def _part(self, root: Path, i: int, sc: dict[str, Any], clip: dict[str, Any] | None) -> Path:
+        part = root / f"p{i:02}.mp4"
+        if part.exists():
+            return part
+        voice = root / f"s{i:02}.mp3"
+        d = await duration_s(voice) + 0.6
+        paths = clip_paths(clip)
+        if paths:
+            k = max(1, min(len(paths), math.ceil(d / SEG_S)))
+            seg = d / k
+            cmd = ["ffmpeg", "-y"]
+            for p in paths[:k]:
+                cmd += ["-stream_loop", "-1", "-t", f"{seg + 0.1:.2f}", "-i", p]
+            cmd += ["-i", str(voice)]
+            chain = "".join(f"[{n}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},"
+                            f"setsar=1,trim=duration={seg:.3f},setpts=PTS-STARTPTS[v{n}];" for n in range(k))
+            chain += "".join(f"[v{n}]" for n in range(k)) + f"concat=n={k}:v=1:a=0[cat];"
+            chain += f"[cat]{footage_filter(sc.get('headline') or '', root / f'h{i:02}.txt', d)}[v];"
+            chain += f"[{k}:a]{VOICE_AF}[a]"
+            await run(cmd + ["-filter_complex", chain, "-map", "[v]", "-map", "[a]", "-t", f"{d:.2f}",
+                             *X264, *AAC, str(part)])
+        else:
+            n = max(1, int(d * FPS))
+            vf = (f"scale={W}:{H},zoompan=z='1+0.05*on/{n}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:"
+                  f"s={W}x{H}:fps={FPS},fade=t=in:st=0:d=0.4,fade=t=out:st={max(d - 0.4, 0):.2f}:d=0.4,"
+                  "format=yuv420p")
+            await run(["ffmpeg", "-y", "-loop", "1", "-framerate", str(FPS), "-i", str(root / f"s{i:02}.png"),
+                       "-i", str(voice), "-t", f"{d:.2f}", "-vf", vf, "-af", VOICE_AF, *X264, "-tune", "stillimage",
+                       *AAC, str(part)])
+        return part
+
+    async def _thumbnail(self, root: Path, script: dict[str, Any], clips: dict[str, Any]) -> Path:
+        import base64
+        thumb = root / "thumbnail.png"
+        if thumb.exists():
+            return thumb
+        photo = ""
+        first = next((clip_paths(clips.get(str(n))) for n in range(1, len(script["scenes"]) + 1)
+                      if clip_paths(clips.get(str(n)))), [])
+        if first:
+            frame = root / "thumb_frame.jpg"
+            try:
+                await run(["ffmpeg", "-y", "-ss", "1", "-i", first[0], "-frames:v", "1", "-vf",
+                           "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720", "-q:v", "3",
+                           str(frame)], 120)
+                photo = "data:image/jpeg;base64," + base64.b64encode(frame.read_bytes()).decode()
+            except Exception:  # noqa: BLE001 — the designed thumbnail instead
+                photo = ""
+        await self.render(thumbnail_html(script["title"], script["scenes"][0].get("icon") or "🎬", photo), thumb)
+        return thumb
 
     def dir_for(self, tid: int) -> Path:
         return self.base / str(tid)
@@ -223,7 +398,8 @@ class VideoBuilder:
                 voiced.append(i)
                 self.tasks.update_checkpoint(tid, voiced=voiced)
             if i not in slides:
-                if not await self.render(slide_html(sc, i, total, script["title"], palette), root / f"s{i:02}.png"):
+                if not await self.render(zoomed(slide_html(sc, i, total, script["title"], palette)),
+                                         root / f"s{i:02}.png", width=W, height=H):
                     raise PermanentError("Не удалось нарисовать слайды: в контейнере нет браузера (INSTALL_BROWSER=1).")
                 slides.append(i)
                 self.tasks.update_checkpoint(tid, slides=slides)
@@ -234,48 +410,83 @@ class VideoBuilder:
             self.tasks.note(tid, "video_scene", f"сцена {i}/{total}: "
                             + ("видеокадры «" + clips[str(i)]["query"] + "»" if clips[str(i)] else "слайд"))
 
-        thumb = root / "thumbnail.png"
-        if not thumb.exists():
-            await self.render(thumbnail_html(script["title"], scenes[0].get("icon") or "🎬"), thumb)
-
-        parts = []
-        for i in range(1, total + 1):
-            part = root / f"p{i:02}.mp4"
-            clip = (cp.get("clips") or {}).get(str(i))
-            if not part.exists() and clip and Path(clip["path"]).exists():
-                d = await duration_s(root / f"s{i:02}.mp3") + 0.6
-                await run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", clip["path"], "-i", str(root / f"s{i:02}.mp3"),
-                           "-t", f"{d:.2f}", "-map", "0:v", "-map", "1:a",
-                           "-vf", footage_filter(scenes[i - 1].get("headline") or "", root / f"h{i:02}.txt", d),
-                           "-af", "apad", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
-                           "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2", str(part)])
-            if not part.exists():
-                d = await duration_s(root / f"s{i:02}.mp3") + 0.6
-                await run(["ffmpeg", "-y", "-loop", "1", "-framerate", "24", "-i", str(root / f"s{i:02}.png"),
-                           "-i", str(root / f"s{i:02}.mp3"), "-t", f"{d:.2f}",
-                           "-vf", f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(d - 0.4, 0):.2f}:d=0.4,format=yuv420p",
-                           "-af", "apad", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
-                           "-crf", "28", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-                           str(part)])
-            parts.append(part)
+        clips = cp.get("clips") or {}
+        thumb = await self._thumbnail(root, script, clips)
+        if "music" not in cp:
+            cp = self.tasks.update_checkpoint(tid, music=await self._music(script, root))
+        music = cp.get("music")
+        parts = [await self._part(root, i, scenes[i - 1], clips.get(str(i))) for i in range(1, total + 1)]
         listing = root / "parts.txt"
         listing.write_text("".join(f"file '{p.name}'\n" for p in parts), encoding="utf-8")
+        joined = root / "joined.mp4"
+        await run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(joined)])
+        starts, t = [], 0.0
+        for p in parts:
+            starts.append(t)
+            t += await duration_s(p)
+        voices = [await duration_s(root / f"s{i:02}.mp3") for i in range(1, total + 1)]
+        srt = root / "subtitles.srt"
+        srt.write_text(build_srt(scenes, starts, voices), encoding="utf-8")
         final = root / "video.mp4"
-        await run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy",
-                   "-movflags", "+faststart", str(final)])
+        burn = not NO_SUBS_RE.search(task.get("request") or "")
+        await self._final(joined, final, srt if burn else None, Path(music["path"]) if music else None, t)
         length = await duration_s(final)
+        used = [c for c in clips.values() if c]
+        chap = chapters(scenes, starts)
+        credits = []
+        if music:
+            credits.append(f"Музыка: {music['credit']}")
+        if used:
+            authors = sorted({a for c in used for a in (c.get("authors") or [c.get("author", "")]) if a})
+            credits.append("Видео: Pixabay — " + ", ".join(authors))
         (root / "youtube.txt").write_text(
-            f"{script['title']}\n\n{script['description']}\n\n{', '.join(script['tags'])}\n", encoding="utf-8")
+            f"{script['title']}\n\n{script['description']}\n\n" + (f"{chap}\n\n" if chap else "")
+            + ("\n".join(credits) + "\n\n" if credits else "") + f"{', '.join(script['tags'])}\n", encoding="utf-8")
         self.tasks.update_checkpoint(tid, video=str(final), screenshot=str(thumb) if thumb.exists() else None)
         size_mb = final.stat().st_size / 1024 / 1024
         note = "" if final.stat().st_size <= TELEGRAM_VIDEO_LIMIT else \
             f"\n⚠️ Видео {size_mb:.0f} МБ — больше лимита Telegram, лежит на сервере: {final}"
-        used = [c for c in (cp.get("clips") or {}).values() if c]
         how = (f"видеокадры в {len(used)} из {total} сцен (Pixabay, авторы: "
                + ", ".join(sorted({c["author"] for c in used if c.get("author")}))[:200] + ")" if used else
                "слайды (видеокадров нет: " + ("добавьте PIXABAY_API_KEY — /setenv PIXABAY_API_KEY …" if not self.stock_key
                                                else "по сценам ничего не нашлось") + ")")
+        from .projects import make_zip
+        pack = root / "upload"
+        pack.mkdir(exist_ok=True)
+        for f in (thumb, srt, root / "youtube.txt"):  # the video itself comes separately (it is big)
+            if f.exists():
+                shutil.copyfile(f, pack / f.name)
+        self.tasks.update_checkpoint(tid, zip=str(make_zip(pack, root / "youtube-upload.zip")))
+        extra = ["1080p 30 к/с", "громкость −14 LUFS (как требует YouTube)",
+                 "субтитры вшиты + файл subtitles.srt" if burn else "субтитры — файлом subtitles.srt",
+                 f"музыка: {music['credit']}" if music else "без музыки (библиотека не ответила)"]
+        if chap:
+            extra.append("главы для YouTube — в описании")
         return (f"🎬 Ролик готов: «{script['title']}» · {int(length // 60)}:{int(length % 60):02} · "
-                f"{total} сцен · {size_mb:.1f} МБ · {how}\n\nОписание для YouTube:\n{script['description']}\n\n"
-                f"Теги: {', '.join(script['tags'])}\n\nОбложка — на скриншоте. Загружаете на YouTube вы сами."
-                + note)
+                f"{total} сцен · {size_mb:.1f} МБ · {how}\n" + " · ".join(extra) +
+                f"\n\nОписание для YouTube:\n{script['description']}\n\n" + (f"{chap}\n\n" if chap else "")
+                + f"Теги: {', '.join(script['tags'])}\n\nВ архиве: обложка, субтитры, описание с главами и авторами "
+                "(для CC BY авторов нужно указать — уже в описании). Загружаете на YouTube вы сами." + note)
+
+    async def _final(self, joined: Path, final: Path, srt: Path | None, music: Path | None, length: float) -> None:
+        """One last pass: music ducked under the voice, loudness −14 LUFS, subtitles burned in."""
+        cmd = ["ffmpeg", "-y", "-i", str(joined)]
+        if music:
+            cmd += ["-stream_loop", "-1", "-i", str(music)]
+            fade = max(length - 3, 0)
+            af = ("[0:a]asplit=2[vo][sc];[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.35,"
+                  f"afade=t=in:d=2,afade=t=out:st={fade:.2f}:d=3[m];"
+                  "[m][sc]sidechaincompress=threshold=0.02:ratio=8:attack=30:release=500[duck];"
+                  "[vo][duck]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+        else:
+            af = "[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[a]"
+        if srt:
+            style = ("FontName=DejaVu Sans,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+                     "BorderStyle=1,Outline=1.6,Shadow=0,MarginV=34")
+            path = str(srt).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+            af += f";[0:v]subtitles='{path}':force_style='{style}'[v]"
+            maps, vcodec = ["-map", "[v]"], X264
+        else:
+            maps, vcodec = ["-map", "0:v"], ["-c:v", "copy"]
+        await run(cmd + ["-filter_complex", af, *maps, "-map", "[a]", "-t", f"{length:.2f}", *vcodec, *AAC,
+                         "-movflags", "+faststart", str(final)], 3600)

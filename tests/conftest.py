@@ -53,6 +53,16 @@ class FakeLLM:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
 
 
+@pytest.fixture(autouse=True)
+def offline_media_libraries(monkeypatch):
+    """Tests never reach Openverse / Poly Haven (app/assets.py): the libraries look empty unless a test fakes them."""
+    from app import assets
+
+    def no_network():
+        raise RuntimeError("offline in tests")
+    monkeypatch.setattr(assets, "_client", no_network)
+
+
 @pytest.fixture
 def db():
     d = Database(":memory:")
