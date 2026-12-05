@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     github_models_token: str = ""
     mistral_api_key: str = ""
     ollama_base_url: str = ""  # e.g. http://ollama:11434/v1
+    # colibri (github.com/…/colibri) on the server's CPU: Qwen 3.6 35B-A3B, ~7 tokens/s on A1 (docs/10-gpu.md)
+    colibri_base_url: str = ""  # e.g. http://172.18.0.1:8010/v1
 
     # Claude Code CLI (uses the owner's own subscription login on this server)
     claude_cli_path: str = "claude"

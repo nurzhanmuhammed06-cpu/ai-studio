@@ -12,6 +12,7 @@ services:
     environment:
       DATA_DIR: /srv/var
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      COLIBRI_BASE_URL: ${COLIBRI_BASE_URL:-}
       SANDBOX_URL: http://sandbox:8800
       CLAUDE_CONFIG_DIR: /home/studio/.claude
       CODEX_HOME: /home/studio/.codex
@@ -89,6 +90,8 @@ services:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }
 
+  # Since 05.12.2026 the local model is colibri (Qwen 3.6 35B-A3B, ~7 tok/s) as a host service:
+  # scripts/colibri_service.sh. Ollama below is kept only as an option (it is off on A1).
   # Local models on the server's CPU: the last resort when every cloud model rests, and for private data.
   # Enable: COMPOSE_PROFILES=local and OLLAMA_BASE_URL=http://ollama:11434/v1 in .env, then
   #   docker compose up -d ollama && docker compose exec ollama ollama pull qwen3.5:9b

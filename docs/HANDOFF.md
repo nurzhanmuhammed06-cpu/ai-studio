@@ -70,6 +70,10 @@
   (`IN_DIR`, агент 6), рендер 1920×1080. Ролики (`app/video.py`): редактор оценивает сценарий и переписывает
   слабый, 1080p30, несколько стоковых клипов на сцену, музыка Openverse с приглушением под голос, −14 LUFS,
   вшитые субтитры + .srt, главы и авторы в youtube.txt, обложка из кадра.
+- **Локальная ИИ на сервере — colibri** (с 05.12.2026 вместо Ollama qwen3.5:9b): Qwen 3.6 35B-A3B на CPU A1,
+  ~7 ток/с (замер), модель `colibri-local` (провайдер `colibri`, `local: true`, `COLIBRI_BASE_URL`). Служба
+  systemd `colibri` на хосте, слушает только шлюз docker-сети (порт 8010 открыт лишь для 172.16/12);
+  установка — `scripts/colibri_service.sh`. Модель в ~/colibri-models/qwen36-35b (22 ГБ, mmap).
 - **Локальная ИИ на Kaggle** (`app/kaggle_llm.py`, op `llm`/`llm_warm`/`shutdown` в `worker/agent.py`):
   Qwen 3.5 35B-A3B под Ollama на 2× T4; роутер — модель `kaggle-qwen35` (провайдер `kaggle`, `hub: true`):
   вопрос идёт в очередь GPU-заданий, отвечает воркер. Доступна, только когда воркер сообщает `llm=ready`.

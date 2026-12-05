@@ -260,3 +260,12 @@ def test_no_retired_models_in_the_registry(settings):
     assert not any(m.provider == "github" for m in load_registry("data/models.yaml", settings))
     assert "llama-3.3-70b-versatile" not in ids.values() and "llama-3.3-70b" not in ids.values()
     assert ids["groq-qwen-27b"] == "qwen/qwen3.8-27b" and ids["cerebras-qwen-27b"] == "qwen-3.8-27b"
+
+
+def test_colibri_is_the_local_model_when_its_url_is_set(settings):
+    """colibri serves Qwen 3.6 35B-A3B on the server's CPU (OpenAI API): a local model like Ollama's."""
+    from app.router import load_registry
+    assert not any(m.provider == "colibri" for m in load_registry("data/models.yaml", settings))
+    settings.colibri_base_url = "http://172.18.0.1:8010/v1/"
+    m = next(m for m in load_registry("data/models.yaml", settings) if m.provider == "colibri")
+    assert m.local and m.model == "qwen3.6-colibri" and m.base_url == "http://172.18.0.1:8010/v1"

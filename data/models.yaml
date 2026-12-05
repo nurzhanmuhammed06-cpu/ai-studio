@@ -22,6 +22,9 @@ providers:
   ollama:
     base_url_setting: ollama_base_url
     local: true
+  colibri:  # Qwen 3.6 35B-A3B on the server's CPU through colibri (~7 tok/s on A1, measured 05.12.2026)
+    base_url_setting: colibri_base_url
+    local: true
   kaggle:  # Qwen 3.5 35B-A3B on Kaggle's free 2× T4 (app/kaggle_llm.py): only while /kaggle start keeps it up
     hub: true
 
@@ -129,6 +132,16 @@ models:
     competencies: [writing, reasoning, coding, private]
     rpm: 30
     rpd: 5000
+    trains_on_data: false
+    cost_per_mtok_usd: 0
+  - id: colibri-local
+    provider: colibri
+    model: qwen3.6-colibri
+    quality: 7
+    context: 32000
+    competencies: [writing, reasoning, coding, private]
+    rpm: 1000
+    rpd: 100000
     trains_on_data: false
     cost_per_mtok_usd: 0
   - id: ollama-local
