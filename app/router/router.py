@@ -346,6 +346,8 @@ class ModelRouter:
                     timeout_s: float | None = None) -> ChatResult:
         self._minute[m.id].append(time.time())
         started = time.perf_counter()
+        from .. import monitor
+        monitor.live_model(m.id)  # the «Работа» view: which model is being asked right now
         async with self._sems[m.provider]:
             try:
                 r = await self.client.post(
@@ -356,7 +358,11 @@ class ModelRouter:
                 )
                 r.raise_for_status()
                 data: dict[str, Any] = r.json()
-                text = data["choices"][0]["message"]["content"] or ""
+                msg = data["choices"][0].get("message") or {}
+                text = msg.get("content") or ""
+                thinking = msg.get("reasoning_content") or msg.get("reasoning") or ""  # models that think out loud
+                if isinstance(thinking, str) and thinking:
+                    monitor.THINKING.set(thinking)
                 usage = data.get("usage") or {}
                 pt, ct = int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
                 cost = (pt + ct) / 1_000_000 * m.cost_per_mtok_usd

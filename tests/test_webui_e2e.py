@@ -328,3 +328,36 @@ async def test_settings_switch_lets_agents_see_keys_and_is_off_by_default(app):
     await page.click("#settingsBox .set:has-text('Агенты видят ключи') .switch")
     await page.wait_for_function(f"!document.querySelector('{box}').checked")
     assert not host.secrets_on(s.db)
+
+
+async def test_live_view_shows_what_each_model_does_right_now(app):
+    """The owner sees, while it happens: which model or agent works, on which task and stage, what it was asked,
+    its output as it streams and how it thinks; and for idle models what they did last."""
+    from app import monitor
+    page, s, errors = app
+    from app.tasks import Status
+    tid = s.tasks.create("сделай игру змейка", kind="deep", goal="Игра змейка")
+    s.tasks.set_status(tid, Status.WAITING)  # no await in between: the running executor does not take it
+    s.tasks.update_checkpoint(tid, stage="code")
+    monitor.record(s.db, model="groq-gpt-oss", task_id=tid, prompt="план", output="План: поле 20×20",
+                   thinking="Сначала нужно поле, потом змейка", latency_ms=900)
+    lid = monitor.live_start(model="antigravity", source="agent", task_id=tid, prompt="Напиши код змейки")
+    monitor.live_append(lid, "создаю snake.js\n")
+    try:
+        await go(page, "live")
+        await page.wait_for_selector(".live-card >> text=antigravity")
+        card = await page.inner_text(".live-card")
+        assert "агент-программист" in card and f"#{tid}" in card and "этап: code" in card
+        assert "создаю snake.js" in card
+        monitor.live_append(lid, "запускаю тесты: 12 passed\n")      # streams in without a reload
+        await page.wait_for_selector(".live-card >> text=12 passed")
+        await page.click(".live-card summary")
+        assert "Напиши код змейки" in await page.inner_text(".live-card details")
+        roster = await page.inner_text("#liveRoster")
+        assert "groq-gpt-oss" in roster and "Сначала нужно поле" in roster and "Игра змейка" in roster
+        assert await page.inner_text("#badgeLive") == "1"
+    finally:
+        monitor.live_end(lid)
+    await page.wait_for_selector("#liveBusy >> text=Bruce свободен")
+    bad = [e for e in errors if "401" not in e]  # the first /api/me before login answers 401 by design
+    assert not bad, bad

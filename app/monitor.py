@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS model_calls (
     output TEXT,
     latency_ms INTEGER NOT NULL DEFAULT 0,
     ok INTEGER NOT NULL DEFAULT 1,
-    error TEXT
+    error TEXT,
+    thinking TEXT
 );
 CREATE INDEX IF NOT EXISTS model_calls_model ON model_calls(model, id);
 CREATE INDEX IF NOT EXISTS model_calls_task ON model_calls(task_id, id);
@@ -38,6 +39,9 @@ def _init(db) -> None:
         return
     with db._lock:
         db.conn.executescript(SCHEMA)
+        cols = {r[1] for r in db.conn.execute("PRAGMA table_info(model_calls)")}
+        if "thinking" not in cols:  # databases from before the «Работа» view
+            db.conn.execute("ALTER TABLE model_calls ADD COLUMN thinking TEXT")
     db._monitor_ready = True
 
 
@@ -71,7 +75,7 @@ def preview_messages(messages: list[dict[str, Any]]) -> str:
 
 def record(db, *, model: str, task: dict[str, Any] | None = None, task_id: int | None = None,
            prompt: str = "", output: str = "", latency_ms: int = 0, ok: bool = True, error: str | None = None,
-           competency: str | None = None, source: str = "model") -> None:
+           competency: str | None = None, source: str = "model", thinking: str = "") -> None:
     try:
         _init(db)
         tid = task["id"] if task else task_id
@@ -81,9 +85,10 @@ def record(db, *, model: str, task: dict[str, Any] | None = None, task_id: int |
             kind = row["kind"] if row else None
         cur = db.execute(
             "INSERT INTO model_calls(at, task_id, kind, model, source, competency, prompt, output, latency_ms, ok, "
-            "error) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "error, thinking) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (time.time(), tid, kind, model, source, competency, mask(prompt)[:PROMPT_MAX],
-             mask(output or "")[:OUTPUT_MAX], int(latency_ms), 1 if ok else 0, mask(error or "")[:600] or None))
+             mask(output or "")[:OUTPUT_MAX], int(latency_ms), 1 if ok else 0, mask(error or "")[:600] or None,
+             mask(thinking or "")[:OUTPUT_MAX] or None))
         if cur.lastrowid and cur.lastrowid % 200 == 0:
             db.execute("DELETE FROM model_calls WHERE id<?", (cur.lastrowid - KEEP,))
     except Exception:  # noqa: BLE001, S110 — monitoring must never break a model call
@@ -104,7 +109,8 @@ def calls(db, *, since_id: int = 0, before_id: int | None = None, model: str | N
         where.append("task_id=?")
         params.append(task_id)
     cols = "*" if full else ("id, at, task_id, kind, model, source, competency, substr(prompt, -400) AS prompt, "
-                             "substr(output, 1, 400) AS output, latency_ms, ok, error")
+                             "substr(output, 1, 400) AS output, latency_ms, ok, error, "
+                             "substr(thinking, 1, 300) AS thinking")
     return db.all(f"SELECT {cols} FROM model_calls WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?",
                   (*params, max(1, min(200, limit))))
 
@@ -125,3 +131,64 @@ def stats(db, hours: int = 24) -> dict[str, dict[str, Any]]:
 
 def as_json(row: dict[str, Any]) -> str:
     return json.dumps(row, ensure_ascii=False)
+
+
+# ---- live: what every model and agent is doing RIGHT NOW (the web app's «Работа» view) ---------------------------
+# In memory: a call in progress is not history yet. The router names the model it is trying (CURRENT_LIVE), the
+# coding agents stream their output here as it comes, and models that think out loud leave their reasoning in
+# THINKING (picked up into the call's record).
+import contextvars  # noqa: E402
+import itertools  # noqa: E402
+
+LIVE_KEEP_CHARS = 20000
+_LIVE: dict[int, dict[str, Any]] = {}
+_live_ids = itertools.count(1)
+CURRENT_LIVE: contextvars.ContextVar[int] = contextvars.ContextVar("bruce_live", default=0)
+THINKING: contextvars.ContextVar[str] = contextvars.ContextVar("bruce_thinking", default="")
+
+
+def live_start(*, model: str, source: str = "model", task: dict[str, Any] | None = None,
+               task_id: int | None = None, prompt: str = "") -> int:
+    lid = next(_live_ids)
+    tid = task["id"] if task else task_id
+    _LIVE[lid] = {"id": lid, "model": model, "source": source, "task_id": tid, "kind": (task or {}).get("kind"),
+                  "started": time.time(), "prompt": mask(prompt)[-PROMPT_MAX:], "output": "", "thinking": "",
+                  "tried": [model] if model and model != "—" else []}
+    CURRENT_LIVE.set(lid)
+    return lid
+
+
+def live_model(model: str, lid: int | None = None) -> None:
+    """The router is now trying this model (several may be tried in turn)."""
+    e = _LIVE.get(lid or CURRENT_LIVE.get())
+    if e is not None:
+        e["model"] = model
+        if model not in e["tried"]:
+            e["tried"].append(model)
+
+
+def live_append(lid: int, text: str, field: str = "output") -> None:
+    e = _LIVE.get(lid)
+    if e is not None and text:
+        e[field] = (e[field] + mask(text))[-LIVE_KEEP_CHARS:]
+
+
+def live_end(lid: int) -> None:
+    _LIVE.pop(lid, None)
+    if CURRENT_LIVE.get() == lid:
+        CURRENT_LIVE.set(0)
+
+
+def live(now: float | None = None) -> list[dict[str, Any]]:
+    now = now or time.time()
+    out = []
+    for e in list(_LIVE.values()):
+        out.append({**e, "elapsed_s": round(now - e["started"], 1)})
+    return sorted(out, key=lambda e: e["started"])
+
+
+def take_thinking() -> str:
+    t = THINKING.get()
+    if t:
+        THINKING.set("")
+    return t

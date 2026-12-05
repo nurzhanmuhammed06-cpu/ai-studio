@@ -288,3 +288,11 @@ pre.block { background: var(--code); border: 1px solid var(--line); border-radiu
 @media (max-width: 1100px) { .plan-cols { grid-template-columns: 1fr; } }
 #upStatus { margin-bottom: 10px; }
 .pre { background: var(--code); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow: auto; max-height: 65vh; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono); }
+
+/* «Работа»: live model and agent cards */
+.live-card .top, .card.model .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+pre.stream { background: var(--code); border-radius: 10px; padding: 10px; font: 12px/1.45 var(--mono); max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
+pre.stream.think { border-left: 3px solid var(--accent); color: var(--muted); }
+.card.model.busy { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.dot.pulse { animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: .35; } }

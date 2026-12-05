@@ -202,15 +202,21 @@ class AIManager:
                    sensitive: bool, **kw: Any) -> tuple[str, str]:
         """_ask_impl plus the monitoring log (app/monitor.py): who was asked what, what it answered, how long."""
         started = time.monotonic()
+        prompt = monitor.preview_messages(messages)
+        lid = monitor.live_start(model="—", task=task, prompt=prompt)  # the «Работа» view shows it while it runs
+        monitor.THINKING.set("")
         try:
             text, model = await self._ask_impl(task, messages, competency=competency, sensitive=sensitive, **kw)
         except Exception as e:
-            monitor.record(getattr(self.router, "db", None), model="—", task=task, prompt=monitor.preview_messages(messages),
+            monitor.record(getattr(self.router, "db", None), model="—", task=task, prompt=prompt,
                            latency_ms=int((time.monotonic() - started) * 1000), ok=False,
-                           error=f"{type(e).__name__}: {e}", competency=competency)
+                           error=f"{type(e).__name__}: {e}", competency=competency, thinking=monitor.take_thinking())
             raise
-        monitor.record(getattr(self.router, "db", None), model=model, task=task, prompt=monitor.preview_messages(messages),
-                       output=text, latency_ms=int((time.monotonic() - started) * 1000), competency=competency)
+        finally:
+            monitor.live_end(lid)
+        monitor.record(getattr(self.router, "db", None), model=model, task=task, prompt=prompt,
+                       output=text, latency_ms=int((time.monotonic() - started) * 1000), competency=competency,
+                       thinking=monitor.take_thinking())
         return text, model
 
     async def _ask_impl(self, task: dict[str, Any], messages: list[dict[str, str]], *, competency: str | None,

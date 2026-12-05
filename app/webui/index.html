@@ -34,6 +34,7 @@
       <a data-view="tasks">📋<span>Задачи</span><b class="badge hidden" id="badgeTasks"></b></a>
       <a data-view="plan">🗓<span>План</span></a>
       <a data-view="monitor">🖥<span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
+      <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
       <a data-view="models">🧠<span>Модели</span></a>
       <a data-view="settings">⚙️<span>Настройки</span></a>
     </nav>
@@ -143,6 +144,16 @@
       <div class="card" id="upgradeBox"></div>
     </section>
 
+    <section class="view hidden" id="view-live">
+      <div class="muted small" id="liveInfo">Кто из моделей и агентов работает прямо сейчас, над чем, и что он делает.</div>
+      <h2>Сейчас работают</h2>
+      <div class="list" id="liveBusy"></div>
+      <h2>Задачи в работе</h2>
+      <div class="list" id="liveTasks"></div>
+      <h2>Все модели и агенты</h2>
+      <div class="grid models" id="liveRoster"></div>
+    </section>
+
     <section class="view hidden" id="view-models">
       <div class="card" id="agentsBox"></div>
       <div class="toolbar"><div class="muted" id="modelsInfo"></div></div>
@@ -162,6 +173,7 @@
     <a data-view="tasks"><i>📋</i>Задачи</a>
     <a data-view="plan"><i>🗓</i>План</a>
     <a data-view="monitor"><i>🖥</i>Монитор</a>
+    <a data-view="live"><i>⚡</i>Работа</a>
     <a data-view="models"><i>🧠</i>Модели</a>
   </nav>
 </div>

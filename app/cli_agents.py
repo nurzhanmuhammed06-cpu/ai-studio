@@ -55,6 +55,30 @@ def bruce_hint(secrets_on: bool) -> str:
 SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")
 
 
+
+async def communicate_live(proc, lid: int, timeout_s: float) -> tuple[bytes, bytes]:
+    """proc.communicate(), but the output also streams into the «Работа» view (monitor live entry `lid`) as it
+    comes, so the owner sees what the agent is doing while it works. Raises TimeoutError like wait_for."""
+    out, err = bytearray(), bytearray()
+
+    async def pump(stream, buf: bytearray, field: str) -> None:
+        while True:
+            chunk = await stream.read(4096)
+            if not chunk:
+                return
+            buf += chunk
+            if lid:
+                monitor.live_append(lid, chunk.decode(errors="replace"), field)
+
+    readers = asyncio.gather(pump(proc.stdout, out, "output"), pump(proc.stderr, err, "output"))
+    try:
+        await asyncio.wait_for(asyncio.shield(readers), timeout=timeout_s)
+        await proc.wait()
+    except TimeoutError:
+        readers.cancel()
+        raise
+    return bytes(out), bytes(err)
+
 class Terminal:
     """Bruce's terminal for the CLI agents: per-run MCP config pointing at the sandbox container.
 
@@ -203,17 +227,19 @@ class CLIAgent:
             self.attach_terminal(cwd, term)
             env["MCP_TOOL_TIMEOUT"] = "3600000"  # Claude Code: an owner's «Да» or a GPU start takes minutes
         beat = asyncio.ensure_future(self._heartbeat(cwd, task_id, started))
+        lid = monitor.live_start(model=self.name, source="agent", task_id=task_id, prompt=prompt)
         try:
             proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd, term), cwd=str(cwd), env=env,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+                out, err = await communicate_live(proc, lid, timeout_s)
             except TimeoutError:
                 proc.kill()
                 self._log(task_id, started, False, "timeout")
                 return AgentResult(self.name, False, "таймаут")
         finally:
             beat.cancel()
+            monitor.live_end(lid)
             if term:
                 self.detach_terminal(cwd)
                 term.unlink(missing_ok=True)
@@ -470,8 +496,9 @@ class GPTBrain:
         try:
             proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(self.workdir), env=clean_env(),
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            monitor.live_model("chatgpt")
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+                out, err = await communicate_live(proc, monitor.CURRENT_LIVE.get(), timeout_s)
             except TimeoutError:
                 proc.kill()
                 self.codex._log(task_id, started, False, "brain timeout")
@@ -584,8 +611,9 @@ class AgyBrain:
                 proc = await asyncio.create_subprocess_exec(
                     *self.agy.command(prompt, scratch, term), cwd=str(scratch), env=self.agy.env(),
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                monitor.live_model("antigravity")
                 try:
-                    out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+                    out, err = await communicate_live(proc, monitor.CURRENT_LIVE.get(), timeout_s)
                 except TimeoutError:
                     proc.kill()
                     self._log(task_id, started, False, "timeout")

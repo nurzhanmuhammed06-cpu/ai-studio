@@ -571,6 +571,9 @@ class WebApp:
         return web.json_response({"models": models, "agents": extra, "usage": usage, "mode": r.mode.value,
                                   "intelligence": r.intelligence_mode().value, "settings": settings_view(self.s)})
 
+    async def live(self, _request: web.Request):
+        return web.json_response(live_view(self.s))
+
     async def calls(self, request: web.Request):
         q = request.query
         rows = monitor.calls(self.db, since_id=int(q.get("since", 0) or 0),
@@ -876,6 +879,7 @@ class WebApp:
             web.post("/api/tasks/{tid}/cancel", self.task_cancel), web.post("/api/tasks/{tid}/approve", self.task_approve),
             web.post("/api/tasks/{tid}/answer", self.task_answer),
             web.get("/api/feed", self.feed), web.get("/api/models", self.models), web.get("/api/calls", self.calls),
+            web.get("/api/live", self.live),
             web.get("/api/calls/{id}", self.call), web.get("/api/workers", self.workers),
             web.post("/api/vm/{act}", self.vm_action), web.get("/api/system", self.system),
             web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
@@ -1152,3 +1156,55 @@ def make_app(s) -> web.Application:
     wa.add_routes(app.routes())
     wa[WEB_KEY] = app
     return wa
+
+
+def live_view(s, now: float | None = None) -> dict:
+    """The «Работа» view: every model and agent — busy right now (with its task, stage, the request it got, its
+    output as it streams and its reasoning) or idle (with what it did last) — and the tasks in progress."""
+    now = now or time.time()
+    db = s.db
+    running = monitor.live(now)
+    goals: dict[int, dict] = {}
+
+    def task_of(tid):
+        if not tid:
+            return None
+        if tid not in goals:
+            t = s.tasks.get(tid)
+            if t is None:
+                goals[tid] = None
+            else:
+                root = t
+                while root.get("parent_id"):
+                    parent = s.tasks.get(root["parent_id"])
+                    if parent is None:
+                        break
+                    root = parent
+                cp = t.get("checkpoint") or {}
+                goals[tid] = {"id": tid, "kind": t["kind"], "goal": t.get("goal") or t["request"][:200],
+                              "status": t["status"], "stage": cp.get("stage") or "",
+                              "root": {"id": root["id"], "goal": root.get("goal") or root["request"][:200]}
+                              if root is not t else None}
+        return goals[tid]
+    busy = []
+    for e in running:
+        busy.append({**e, "task": task_of(e.get("task_id"))})
+    monitor._init(db)
+    last = db.all("SELECT m.model, m.source, m.at, m.task_id, m.ok, substr(m.output, 1, 300) AS output, "
+                  "substr(m.thinking, 1, 300) AS thinking, m.latency_ms FROM model_calls m "
+                  "JOIN (SELECT model, MAX(id) AS id FROM model_calls WHERE model<>'—' GROUP BY model) x ON x.id=m.id")
+    stats = monitor.stats(db)
+    busy_models = {e["model"] for e in running}
+    roster = []
+    for r in sorted(last, key=lambda r: -r["at"]):
+        roster.append({"model": r["model"], "source": r["source"], "busy": r["model"] in busy_models,
+                       "last_at": r["at"], "last_ok": bool(r["ok"]), "last_output": r["output"],
+                       "last_thinking": r["thinking"], "last_task": task_of(r["task_id"]),
+                       "stats": stats.get(r["model"], {"calls": 0, "failed": 0, "avg_ms": 0})})
+    tasks = []
+    for t in db.all("SELECT id FROM tasks WHERE status IN ('running','waiting') ORDER BY id DESC LIMIT 20"):
+        info = task_of(t["id"])
+        ev = db.one("SELECT event, detail, at FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT 1", (t["id"],))
+        if info:
+            tasks.append({**info, "last_event": dict(ev) if ev else None})
+    return {"now": now, "busy": busy, "roster": roster, "tasks": tasks}

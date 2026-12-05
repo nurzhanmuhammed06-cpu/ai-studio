@@ -96,7 +96,7 @@ function localStorageGet(k) { try { return localStorage.getItem(k); } catch { re
 function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
 
 // ---------- navigation ----------
-const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", models: "Модели", settings: "Настройки" };
+const TITLES = { chat: "Чат", tasks: "Задачи", plan: "План", monitor: "Монитор", live: "Работа моделей", models: "Модели", settings: "Настройки" };
 function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
@@ -109,7 +109,7 @@ $("#menuBtn").addEventListener("click", () => { $("#sidebar").classList.add("ope
 $("#scrim").addEventListener("click", closeMenu);
 function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("open"); }
 function refreshView() {
-  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, models: loadModels, settings: loadSettings })[S.view]?.();
+  ({ chat: () => S.conv && loadMessages(), tasks: loadTasks, plan: loadPlan, monitor: loadMonitor, live: loadLive, models: loadModels, settings: loadSettings })[S.view]?.();
 }
 
 // ---------- conversations ----------
@@ -635,3 +635,46 @@ function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on)
 
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 boot();
+
+// ---------- live: what every model and agent is doing right now ----------
+const LIVE_OPEN = new Set();  // cards whose request the owner unfolded
+let liveTimer = null;
+const secs = (v) => v < 60 ? Math.floor(v) + " с" : Math.floor(v / 60) + " мин " + Math.floor(v % 60) + " с";
+function taskLine(t) {
+  if (!t) return '<span class="muted">без задачи</span>';
+  const root = t.root ? ` <span class="muted">· для #${t.root.id} ${esc(t.root.goal.slice(0, 60))}</span>` : "";
+  return `<a data-open-task="${t.id}">#${t.id}</a> <span class="pill">${esc(KIND[t.kind] || t.kind)}</span> ${esc(t.goal.slice(0, 120))}${t.stage ? ` <span class="pill">этап: ${esc(t.stage)}</span>` : ""}${root}`;
+}
+async function loadLive() {
+  clearTimeout(liveTimer);
+  let d;
+  try { d = await api("/api/live"); } catch { d = null; }
+  if (S.view !== "live") return;
+  if (d) {
+    const busy = d.busy;
+    $("#liveBusy").innerHTML = busy.map((e) => {
+      const src = e.source === "agent" ? "агент-программист" : "модель";
+      const tried = e.tried.length > 1 ? `<div class="small muted">пробовал по очереди: ${e.tried.map(esc).join(" → ")}</div>` : "";
+      const out = e.output ? `<div class="small muted">Что делает (вывод в реальном времени):</div><pre class="stream" data-stream="${e.id}">${esc(e.output.slice(-6000))}</pre>`
+        : '<div class="small muted">ждёт ответа модели…</div>';
+      const think = e.thinking ? `<div class="small muted">Как думает:</div><pre class="stream think">${esc(e.thinking.slice(-3000))}</pre>` : "";
+      const open = LIVE_OPEN.has(e.id);
+      return `<div class="card live-card"><div class="top"><span class="dot on pulse"></span><b>${esc(e.model === "—" ? "выбирает модель" : e.model)}</b> <span class="pill">${src}</span><span class="muted small" style="margin-left:auto">${secs(e.elapsed_s)}</span></div>
+        <div class="small">${taskLine(e.task)}</div>${tried}
+        <details data-live="${e.id}" ${open ? "open" : ""}><summary class="small">Что ему поручили</summary><pre class="stream">${esc(e.prompt.slice(-4000))}</pre></details>
+        ${think}${out}</div>`;
+    }).join("") || '<div class="muted">Сейчас никто не работает — Bruce свободен.</div>';
+    $$("#liveBusy pre[data-stream]").forEach((p) => (p.scrollTop = p.scrollHeight));
+    $("#badgeLive").textContent = busy.length; $("#badgeLive").classList.toggle("hidden", !busy.length);
+    $("#liveTasks").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top">${taskLine(t)} ${pill(t.status)}</div>${t.last_event ? `<div class="sub">${esc(t.last_event.event)}${t.last_event.detail ? ": " + esc(t.last_event.detail.slice(0, 200)) : ""} · ${ago(t.last_event.at)}</div>` : ""}</div>`).join("") || '<div class="muted">Нет задач в работе.</div>';
+    $("#liveRoster").innerHTML = d.roster.map((m) => `<div class="card model ${m.busy ? "busy" : ""}"><div class="top"><span class="dot ${m.busy ? "on pulse" : m.last_ok ? "" : "bad"}"></span><b>${esc(m.model)}</b><span class="pill">${m.source === "agent" ? "агент" : "модель"}</span></div>
+      <div class="small muted">${m.busy ? "работает сейчас" : "последний раз " + ago(m.last_at)} · за сутки ${m.stats.calls} выз., ошибок ${m.stats.failed}, в среднем ${ms(m.stats.avg_ms)}</div>
+      ${m.last_task ? `<div class="small">Последняя задача: ${taskLine(m.last_task)}</div>` : ""}
+      ${m.last_thinking ? `<div class="small muted">Думал: ${esc(m.last_thinking.slice(0, 200))}</div>` : ""}
+      ${m.last_output ? `<div class="small">Ответил: ${esc(m.last_output.slice(0, 200))}</div>` : ""}
+      <a class="small" data-calls-of="${esc(m.model)}">все вызовы</a></div>`).join("") || '<div class="muted">Модели ещё ничего не делали.</div>';
+  }
+  liveTimer = setTimeout(loadLive, 1500);
+}
+$("#liveBusy").addEventListener("toggle", (e) => { const d = e.target.closest("details[data-live]"); if (d) (d.open ? LIVE_OPEN.add(+d.dataset.live) : LIVE_OPEN.delete(+d.dataset.live)); }, true);
+$("#liveRoster").addEventListener("click", (e) => { const a = e.target.closest("[data-calls-of]"); if (a) { S.callsModel = a.dataset.callsOf; go("models"); loadCalls(true); } });
