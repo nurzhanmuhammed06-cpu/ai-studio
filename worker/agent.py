@@ -921,6 +921,94 @@ def _gpu_python(job: Job, out: Path, p: dict) -> dict:
                                        "outputs": [f.name for f in files]}}
 
 
+# --- a big local model on the Kaggle GPU (op "llm"): Ollama + Qwen 3.5 35B-A3B (app/kaggle_llm.py) ---------------
+OLLAMA = "http://127.0.0.1:11434"
+LLM = {"state": "", "model": "", "lock": threading.Lock()}
+SHUTDOWN = threading.Event()  # op "shutdown": KARA switches the GPU off so the weekly quota is not spent
+
+
+def _ollama_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
+    env.update(OLLAMA_HOST="127.0.0.1:11434", OLLAMA_KEEP_ALIVE="-1", OLLAMA_MODELS=os.environ.get(
+        "OLLAMA_MODELS", "/tmp/ollama-models"), OLLAMA_CONTEXT_LENGTH=os.environ.get("KARA_LLM_CTX", "8192"))
+    return env
+
+
+def _ollama(path: str, body: dict | None = None, timeout: float = 600) -> dict:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # localhost, not through Tailscale
+    req = urllib.request.Request(OLLAMA + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8") or "{}")
+
+
+def ensure_llm(model: str, say=log) -> None:
+    """Install Ollama, start it, download the model and load it into video memory (once per notebook run)."""
+    with LLM["lock"]:
+        if LLM["state"].startswith("ready") and LLM["model"] == model:
+            return
+        LLM["model"] = model
+        try:
+            env = _ollama_env()
+            if not shutil.which("ollama"):
+                LLM["state"] = "ставлю ollama"
+                say(LLM["state"])
+                r = subprocess.run("(command -v zstd >/dev/null || (apt-get update -qq && apt-get install -y -qq "
+                                   "zstd)) && curl -fsSL https://ollama.com/install.sh | sh", shell=True, env=env,
+                                   capture_output=True, timeout=1200)
+                if r.returncode != 0 or not shutil.which("ollama"):
+                    raise RuntimeError("ollama не установилась: " + r.stderr.decode("utf-8", "replace")[-500:])
+            try:
+                _ollama("/api/version", timeout=5)
+            except OSError:
+                subprocess.Popen(["ollama", "serve"], env=env, stdout=open("/tmp/ollama.log", "w"),
+                                 stderr=subprocess.STDOUT)
+                for _ in range(60):
+                    time.sleep(1)
+                    try:
+                        _ollama("/api/version", timeout=5)
+                        break
+                    except OSError:
+                        pass
+            LLM["state"] = f"скачиваю {model}"
+            say(LLM["state"])
+            r = subprocess.run(["ollama", "pull", model], env=env, capture_output=True, timeout=3600)
+            if r.returncode != 0:
+                raise RuntimeError("модель не скачалась: " + r.stderr.decode("utf-8", "replace")[-500:])
+            LLM["state"] = "загружаю в видеопамять"
+            say(LLM["state"])
+            _ollama("/api/generate", {"model": model, "prompt": "", "keep_alive": -1}, timeout=1200)
+            LLM["state"] = f"ready:{model}"
+            say(f"модель {model} готова")
+        except Exception as e:  # noqa: BLE001 — reported in the heartbeat and in the job's error
+            LLM["state"] = f"error: {str(e)[:200]}"
+            raise
+
+
+def warm_llm(model: str) -> None:
+    threading.Thread(target=lambda: _quiet(ensure_llm, model), daemon=True).start()
+
+
+def _quiet(fn, *a) -> None:
+    try:
+        fn(*a)
+    except Exception as e:  # noqa: BLE001
+        log(f"llm: {e}")
+
+
+def _gpu_llm(job: Job, out: Path, p: dict) -> dict:
+    model = str(p.get("model") or os.environ.get("KARA_LLM") or "qwen3.5:35b-a3b")
+    ensure_llm(model, job.say)
+    job.say("думаю")
+    r = _ollama("/api/chat", {"model": model, "messages": p.get("messages") or [], "stream": False, "think": False,
+                              "keep_alive": -1, "options": {"num_predict": int(p.get("max_tokens") or 1500)}},
+                timeout=900)
+    ct, dur = int(r.get("eval_count") or 0), float(r.get("eval_duration") or 0) / 1e9
+    return {"files": [], "result": {"text": (r.get("message") or {}).get("content") or "", "model": model,
+                                    "prompt_tokens": int(r.get("prompt_eval_count") or 0), "completion_tokens": ct,
+                                    "tok_s": round(ct / dur, 1) if dur else 0}}
+
+
 def job_gpu(job: Job, work: Path, tools: dict) -> dict:
     p = job.payload
     op = p.get("op")
@@ -940,6 +1028,14 @@ def job_gpu(job: Job, work: Path, tools: dict) -> dict:
         res = _gpu_music(job, out, p)
     elif op == "python":
         res = _gpu_python(job, out, p)
+    elif op == "llm":
+        res = _gpu_llm(job, out, p)
+    elif op == "llm_warm":
+        warm_llm(str(p.get("model") or "qwen3.5:35b-a3b"))
+        res = {"result": {"started": True}}
+    elif op == "shutdown":
+        SHUTDOWN.set()
+        res = {"result": {"stopping": True}}
     else:
         return {"ok": False, "error": f"неизвестная операция: {op}"}
     return {"ok": True, **res}
@@ -1109,6 +1205,18 @@ def main() -> int:
         info["personal"] = True  # the core asks the owner before giving this computer a job (/laptop)
     all_caps = caps
     core = Core(url, token, name)
+    if args.gpu:  # the core counts the GPU hours of the week and sees the model's state even during long jobs
+        def beat() -> None:
+            while True:
+                time.sleep(20)
+                info["llm"] = LLM["state"]
+                try:
+                    core.post("/worker/heartbeat", {"capabilities": caps, "info": info}, timeout=20)
+                except (urllib.error.URLError, OSError):
+                    pass
+        threading.Thread(target=beat, daemon=True).start()
+        if os.environ.get("KARA_LLM"):
+            warm_llm(os.environ["KARA_LLM"])
     log(f"worker {name}: {', '.join(caps)} → {url}")
     while True:
         try:
@@ -1116,6 +1224,8 @@ def main() -> int:
                 paused = (not args.desktop and on_battery() and os.environ.get("LAPTOP_ON_BATTERY") != "1")
                 caps = [] if paused else all_caps
                 info["paused"] = "на батарее" if paused else ""
+            if args.gpu:
+                info["llm"] = LLM["state"]
             status, job = core.post("/worker/lease", {"capabilities": caps, "info": info})
             if not job and not args.once:  # between jobs: follow the core to a new address or version
                 follow_core(core, args.env)
@@ -1125,6 +1235,9 @@ def main() -> int:
                 log(f"job {job['id']} ({job['capability']})")
                 run_job(core, job, work, tools)
                 idle_since = time.time()
+                if SHUTDOWN.is_set():
+                    log("KARA asked to switch the GPU off")
+                    return 0
                 if args.once:
                     return 0
                 continue

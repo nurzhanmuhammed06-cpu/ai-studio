@@ -6,5 +6,6 @@ edge-tts==7.3.1
 aiohttp>=3.9  # Worker API (also an aiogram dependency)
 pillow>=10
 kaggle>=1.6
+six>=1.16  # the kaggle CLI imports it but does not always pull it in (A1: ModuleNotFoundError)
 tzdata>=2024.1  # time zones for the schedule (zoneinfo)
 cryptography>=42  # remote desktops: tickets for Guacamole (app/desktops.py)

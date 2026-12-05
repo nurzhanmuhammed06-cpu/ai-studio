@@ -116,6 +116,7 @@ class ModelSpec:
     trains_on_data: bool
     cost_per_mtok_usd: float
     local: bool = False
+    hub: bool = False  # answered by the GPU worker through the job queue (app/kaggle_llm.py), not over HTTP
 
 
 @dataclass
@@ -135,7 +136,10 @@ def load_registry(path: Path, settings: Settings) -> list[ModelSpec]:
     specs: list[ModelSpec] = []
     for m in data["models"]:
         p = providers[m["provider"]]
-        if p.get("local"):
+        if p.get("hub"):  # the big model on the Kaggle GPU: there when Kaggle is configured
+            base = "hub"
+            key = "hub" if getattr(settings, "kaggle_username", "") and getattr(settings, "kaggle_key", "") else ""
+        elif p.get("local"):
             base = getattr(settings, p["base_url_setting"], "")
             key = "ollama"
         else:
@@ -147,7 +151,7 @@ def load_registry(path: Path, settings: Settings) -> list[ModelSpec]:
             id=m["id"], provider=m["provider"], model=m["model"], base_url=base.rstrip("/"), api_key=key,
             quality=m["quality"], context=m["context"], competencies=m["competencies"], rpm=m["rpm"],
             rpd=m["rpd"], trains_on_data=m["trains_on_data"], cost_per_mtok_usd=m["cost_per_mtok_usd"],
-            local=bool(p.get("local")),
+            local=bool(p.get("local") or p.get("hub")), hub=bool(p.get("hub")),
         ))
     return specs
 
@@ -170,6 +174,7 @@ class ModelRouter:
         self._minute: dict[str, deque[float]] = defaultdict(deque)
         self._sems: dict[str, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(max_concurrency_per_provider))
         self._cooldown_until: dict[str, float] = {}
+        self.hub_llm = None  # app/kaggle_llm.KaggleLLM, set by app/services.py
         self._load_health()
 
     # ---- mode -----------------------------------------------------------
@@ -247,6 +252,8 @@ class ModelRouter:
                 continue
             if self._cooldown_until.get(m.id, 0) > now:
                 continue
+            if m.hub and not (self.hub_llm is not None and self.hub_llm.ready()):
+                continue  # the Kaggle GPU is off or the model is still loading
             if not self._within_limits(m, now, minute_window=minute_window):
                 continue
             out.append(m)
@@ -394,6 +401,8 @@ class ModelRouter:
 
     async def _call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int, task_id: int | None,
                     timeout_s: float | None = None) -> ChatResult:
+        if m.hub:
+            return await self._hub_call(m, messages, max_tokens, task_id)
         if m.local:
             # a local model on the server's CPU writes a few tokens a second: it is the last resort when every
             # cloud model rests, so it gets time to answer and a shorter answer instead of the cloud's 30 s
@@ -429,6 +438,26 @@ class ModelRouter:
             except Exception as e:
                 self._record(m, task_id, 0, 0, 0.0, started, False, _short(e))
                 raise
+
+    async def _hub_call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int,
+                        task_id: int | None) -> ChatResult:
+        """The big model on the Kaggle GPU: the question goes into the GPU job queue, the worker answers."""
+        self._minute[m.id].append(time.time())
+        started = time.perf_counter()
+        from .. import monitor
+        monitor.live_model(m.id)
+        try:
+            if self.hub_llm is None:
+                raise RuntimeError("модель на Kaggle не подключена")
+            r = await self.hub_llm.chat(m.model, messages, min(max_tokens, LOCAL_MAX_TOKENS * 2))
+            pt, ct = int(r.get("prompt_tokens") or 0), int(r.get("completion_tokens") or 0)
+            if r.get("tok_s"):
+                self.db.set_setting("kaggle_llm_tok_s", float(r["tok_s"]))
+            self._record(m, task_id, pt, ct, 0.0, started, True, None)
+            return ChatResult(text=str(r.get("text") or ""), model_id=m.id, prompt_tokens=pt, completion_tokens=ct)
+        except Exception as e:
+            self._record(m, task_id, 0, 0, 0.0, started, False, _short(e))
+            raise
 
     def _record(self, m: ModelSpec, task_id, pt, ct, cost, started, ok: bool, err: str | None) -> None:
         self.db.execute(

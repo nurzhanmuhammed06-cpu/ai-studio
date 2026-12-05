@@ -8,7 +8,7 @@ keys stay out of reach.
     python sandbox_mcp.py <config.json>     # {"url": ..., "token": ..., "cwd": "<folder under projects>"}
 
 With {"bruce": {"url", "token"}, "task": id, "agent": name} in the config it also offers KARA's own tools
-(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `deepnote_python`, `bruce_chat` and `wait`.
+(app/agent_tools.py): `server`, `env`, `windows`, `gpu_python`, `kaggle`, `deepnote_python`, `bruce_chat` and `wait`.
 
 The config file is written per run with mode 0600 and deleted afterwards (app/cli_agents.Terminal).
 """
@@ -69,6 +69,14 @@ BRUCE_TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string"}, "timeout": {"type": "number", "description": "seconds, default 1800"}},
          "required": ["code"]}},
+    {"name": "kaggle", "description": (
+        "The Kaggle GPU and the big local model on it (Qwen 3.5 35B-A3B on 2x T4): `status` (is the GPU up, the "
+        "model's state, GPU hours used this week of ~30, the model's weekly cap); `start` switches the GPU on "
+        "and loads the model (3-8 min + 5-10 min); `stop` switches the GPU off so the quota is not spent; `ask` "
+        "sends `prompt` to the model (only when it is running) and returns its answer and speed."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "start", "stop", "ask"]}, "prompt": {"type": "string"}},
+         "required": ["action"]}},
     {"name": "deepnote_python", "description": (
         "Run Python 3 code on a Deepnote CPU machine with 5 GB RAM (2 vCPU, pandas/numpy/matplotlib preinstalled, "
         "pip install allowed): for data too big for this sandbox. Printed text and shown plots (PNG) come back. "

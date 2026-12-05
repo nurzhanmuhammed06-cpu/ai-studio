@@ -63,7 +63,8 @@ sh(d + "/tailscale --socket=/tmp/tailscaled.sock up --authkey=" + CFG["authkey"]
 sh("pip install -q faster-whisper spandrel diffusers accelerate")
 urllib.request.urlretrieve(CFG["agent_url"], "/tmp/agent.py")
 env = {**os.environ, "CORE_URL": CFG["core"], "WORKER_TOKEN": CFG["token"], "WORKER_NAME": CFG.get("name", "kaggle-gpu"),
-       "WORK_DIR": "/tmp/wayne", "http_proxy": "http://localhost:1055", "HTTP_PROXY": "http://localhost:1055"}
+       "WORK_DIR": "/tmp/wayne", "http_proxy": "http://localhost:1055", "HTTP_PROXY": "http://localhost:1055",
+       "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1", "KARA_LLM": CFG.get("llm", "")}
 code = subprocess.run([sys.executable, "/tmp/agent.py", "--gpu", "--idle-exit", str(CFG["idle"])], env=env).returncode
 if CFG.get("after"):  # e.g. a Lightning Studio switches itself off, so its credits are not spent idle
     sh(CFG["after"])
@@ -105,11 +106,15 @@ class KaggleGPU:
             env["KAGGLE_KEY"] = self.s.kaggle_key
         return env
 
-    def write_kernel(self, branch: str) -> Path:
+    def write_kernel(self, branch: str, llm: str = "") -> Path:
+        """llm: a model name — the notebook also starts the big local model (app/kaggle_llm.py) and stays up
+        longer between questions."""
+        from .kaggle_llm import LLM_IDLE_S
         k = self.dir / "kernel"
         k.mkdir(parents=True, exist_ok=True)
+        idle = max(int(self.s.gpu_idle_exit_s), LLM_IDLE_S) if llm else int(self.s.gpu_idle_exit_s)
         cfg = {"core": self.core_url(), "token": self.s.worker_token, "authkey": self.s.tailscale_authkey,
-               "idle": int(self.s.gpu_idle_exit_s), "agent_url": AGENT_URL.format(branch=branch)}
+               "idle": idle, "agent_url": AGENT_URL.format(branch=branch), "llm": llm}
         (k / "wayne_gpu.py").write_text(BOOT % {"cfg": json.dumps(cfg)}, encoding="utf-8")
         meta = {"id": f"{self.s.kaggle_username}/{KERNEL_SLUG}", "title": KERNEL_SLUG, "code_file": "wayne_gpu.py",
                 "language": "python", "kernel_type": "script", "is_private": True, "enable_gpu": True,
@@ -132,8 +137,8 @@ class KaggleGPU:
                 text = text.replace(secret, "***")
         return proc.returncode, text.strip()
 
-    async def launch(self, branch: str = "") -> tuple[bool, str]:
-        k = self.write_kernel(branch or agent_branch())
+    async def launch(self, branch: str = "", llm: str = "") -> tuple[bool, str]:
+        k = self.write_kernel(branch or agent_branch(), llm)
         try:
             code, out = await self._run("kernels", "push", "-p", str(k))
         finally:
@@ -141,6 +146,7 @@ class KaggleGPU:
         ok = code == 0 and not re.search(r"error|invalid|denied|unauthori", out, re.I)
         if ok:
             self.db.set_setting("gpu_launched_at", time.time())
+            self.db.set_setting("gpu_launches", int(self.db.get_setting("gpu_launches", 0) or 0) + 1)
         return ok, out[-600:]
 
     async def status(self) -> str:
@@ -325,9 +331,13 @@ class GpuRunner:
             db.set_setting(f"gpu_rest:{where}", now)
             db.set_setting("gpu_launched_at", 0)
             failures.append(f"{where}: не вышла на связь за {BOOT_WAIT_S // 60} мин ({status[:150]})")
+        from .kaggle_llm import QUOTA_MARGIN_H, quota_left_h
         for x in ready:
             name = self._name(x)
             if now - float(db.get_setting(f"gpu_rest:{name}", 0) or 0) < PROVIDER_REST_S:
+                continue
+            if name == "kaggle" and quota_left_h(db) < QUOTA_MARGIN_H:
+                failures.append("kaggle: недельная квота (≈30 ч) израсходована, жду следующей недели")
                 continue
             ok, out = await x.launch()
             if ok:

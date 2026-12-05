@@ -64,6 +64,11 @@
   делает действия и снимок экрана через ctypes (user32 SendInput, gdi32 BitBlt, свой PNG-кодер). Ядро даёт
   снимок со шкалой (Pillow, ширина до 1280, координаты масштабируются обратно) модели vision → до 5 действий
   за шаг, до 40 шагов; рискованные шаги (`confirm` от модели, слова RISKY, пароли/карты) — через «Да».
+- **Локальная ИИ на Kaggle** (`app/kaggle_llm.py`, op `llm`/`llm_warm`/`shutdown` в `worker/agent.py`):
+  Qwen 3.5 35B-A3B под Ollama на 2× T4; роутер — модель `kaggle-qwen35` (провайдер `kaggle`, `hub: true`):
+  вопрос идёт в очередь GPU-заданий, отвечает воркер. Доступна, только когда воркер сообщает `llm=ready`.
+  Часы GPU за неделю считаются по heartbeat (квота ≈30 ч, при исчерпании Kaggle не запускается), лимит модели
+  `kaggle_llm_week_h` (10 ч). Владелец: /kaggle, /kaggle start|stop|limit N; агенты: инструмент `kaggle`.
 - **GPU Kaggle** (`app/gpu.py`, `job_gpu` в `worker/agent.py`, docs/10-gpu.md): задачи `gen` (SDXL), `music`
   (MusicGen), `upscale` (Real-ESRGAN через spandrel), `subs` (faster-whisper; для видео ffmpeg вшивает .srt).
   `KaggleGPU` пушит приватный блокнот `wayne-gpu` CLI `kaggle` (KAGGLE_USERNAME/KEY), блокнот ставит Tailscale

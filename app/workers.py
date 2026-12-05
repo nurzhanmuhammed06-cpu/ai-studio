@@ -62,6 +62,7 @@ class WorkerHub:
         self.db = db
         self.files_dir = Path(files_dir)
         self.lease_s, self.online_s = lease_s, online_s
+        self.on_gpu_up = None  # called when a GPU worker comes up (app/kaggle_llm.KaggleLLM.pending_warm)
         with db._lock:
             db.conn.executescript(SCHEMA)
 
@@ -70,6 +71,9 @@ class WorkerHub:
                   now: float | None = None) -> None:
         now = now or time.time()
         prev = self.db.one("SELECT last_seen FROM workers WHERE name=?", (name,))
+        if prev and "gpu" in capabilities and 0 < now - prev["last_seen"] <= self.online_s:
+            from .kaggle_llm import add_gpu_time  # the week's Kaggle GPU hours (quota ≈30 h)
+            add_gpu_time(self.db, now - prev["last_seen"], llm=bool((info or {}).get("llm")), now=now)
         if not prev or now - prev["last_seen"] > self.online_s:
             # a worker just came up (e.g. the VM finished booting): tasks waiting for it re-check now
             self.db.execute("UPDATE tasks SET not_before=0 WHERE status='pending' AND kind IN "
@@ -78,6 +82,11 @@ class WorkerHub:
             "INSERT INTO workers(name, capabilities, info, last_seen) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE "
             "SET capabilities=excluded.capabilities, info=excluded.info, last_seen=excluded.last_seen",
             (name, json.dumps(sorted(set(capabilities))), json.dumps(info or {}, ensure_ascii=False)[:4000], now))
+        if "gpu" in capabilities and (not prev or now - prev["last_seen"] > self.online_s) and self.on_gpu_up:
+            try:
+                self.on_gpu_up()
+            except Exception:  # noqa: BLE001 — a hook never breaks the worker's heartbeat
+                pass
 
     def list(self, now: float | None = None) -> list[dict[str, Any]]:
         now = now or time.time()
@@ -279,6 +288,10 @@ class WorkerHub:
     def cancel_task_jobs(self, task_id: int) -> None:
         self.db.execute("UPDATE remote_jobs SET status='cancelled', updated_at=? WHERE task_id=? "
                         "AND status IN ('queued','leased')", (time.time(), task_id))
+
+    def cancel_job(self, job_id: int) -> None:
+        self.db.execute("UPDATE remote_jobs SET status='cancelled', updated_at=? WHERE id=? "
+                        "AND status IN ('queued','leased')", (time.time(), job_id))
 
     def is_cancelled(self, job_id: int) -> bool:
         j = self.get(job_id)

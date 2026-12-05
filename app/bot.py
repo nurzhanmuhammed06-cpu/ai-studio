@@ -65,7 +65,7 @@ HELP = """<b>KARA</b> · Autonomous AI Studio
 <b>Windows-машина Azure</b>: /vm (статус) · /vm start · /vm stop (KARA и сам включает её под задачу и выключает после)
 <b>Монтаж</b>: пришлите видео/фото/музыку (попадут в корзину /bin) → /edit что сделать · /recut ID правки · /trailer ID_игры — трейлер Unity-игры
 Стоки (Pixabay) монтажёр ищет сам; мемы (GIPHY) — если попросите: «/edit … с мемами»
-<b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu
+<b>Видеокарта Kaggle</b> (бесплатно, включается сама): /gen картинка нейросетью · /music музыка · фото с подписью «увеличь» · видео/аудио с подписью «субтитры» · /gpu · /kaggle большая локальная ИИ (Qwen 35B)
 <b>Рабочие</b>: /workers · /laptop (ваш ноутбук: on/ask/off) · /win команда (PowerShell на Windows-машине) · /pc задача (KARA сама кликает и печатает на экране Windows-машины)
 <b>Unity · Blender · Photoshop/GIMP</b>: /unity игра · /blender сцена · /image картинка — или просто «сделай в юнити …»
 <b>Память</b>: /memory [раздел] /remember [раздел:] текст /forget ID /new (новый диалог)
@@ -76,7 +76,7 @@ HELP = """<b>KARA</b> · Autonomous AI Studio
 BOT_COMMANDS = [
     ("ping", "Проверить доступность"), ("status", "Состояние системы"), ("tasks", "Последние задачи"), ("queue", "Очередь"),
     ("health", "Здоровье сервера"), ("update", "Обновить KARA"), ("model", "Выбрать ИИ-модель"), ("models", "Доступные модели"), ("providers", "Состояние провайдеров"), ("usage", "Использование моделей"),
-    ("deep", "Игра как студия: этапы и плейтест"), ("mega", "Огромный проект на дни"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "KARA о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (KARA Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
+    ("deep", "Игра как студия: этапы и плейтест"), ("mega", "Огромный проект на дни"), ("project", "Быстрый проект"), ("video", "Ролик для YouTube"), ("web", "Задача в браузере"), ("code", "Агент-программист"), ("approvals", "Ждут вашего «Да»"), ("vm", "Windows-машина Azure"), ("unity", "Игра на Unity"), ("blender", "Сцена в Blender"), ("image", "Картинка в Photoshop/GIMP"), ("win", "Команда на Windows-машине"), ("pc", "Управлять экраном Windows"), ("edit", "Смонтировать видео"), ("bin", "Монтажная корзина"), ("recut", "Перемонтировать"), ("trailer", "Трейлер Unity-игры"), ("upgrade", "Самоулучшение"), ("bugs", "Ошибки и их авто-исправление"), ("self", "KARA о себе: факты и уроки"), ("selftest", "Самопроверка сервера"), ("report", "Отчёт за сутки"), ("bench", "Экзамен моделей (KARA Bench)"), ("reflect", "Разобрать неудачи сейчас"), ("laptop", "Мой ноутбук: можно ли брать"), ("gen", "Картинка нейросетью"), ("music", "Музыка нейросетью"), ("gpu", "Видеокарта Kaggle"), ("kaggle", "Локальная ИИ на Kaggle"), ("workers", "Рабочие"), ("resources", "Ресурсы"), ("trials", "Сроки trial"), ("budget", "Бюджет"),
     ("memory", "Что я помню"), ("new", "Начать новый диалог"), ("accounts", "Аккаунты и ключи"),
     ("agents", "Агенты на сервере: ask/trust/off"), ("setenv", "Записать ключ в .env"),
     ("schedule", "Задания по расписанию"), ("brain", "Мозг: ChatGPT или бесплатные"), ("agy", "Antigravity вкл/выкл"), ("copilot", "GitHub Copilot вкл/выкл"), ("gpt", "ChatGPT/Codex вкл/выкл"), ("claude", "Claude Code вкл/выкл"), ("claude_status", "Claude Code"), ("emergency_stop", "Аварийная остановка"), ("help", "Помощь"),
@@ -1003,6 +1003,26 @@ def build_router(s: Services) -> Router:
                 status += f"\nСейчас запускается {getattr(x, 'title', 'Kaggle')}: {await x.status()}"
         await m.answer(f"🎛 GPU: {state}{status}\n\n/gen картинка · /music музыка · фото с подписью «увеличь» · "
                        "видео или аудио с подписью «субтитры»", parse_mode=None)
+
+    @r.message(Command("kaggle"))
+    async def kaggle_cmd(m: Message):
+        kl = s.kaggle_llm
+        if kl is None:
+            await m.answer("Kaggle не подключён.", parse_mode=None)
+            return
+        arg = (m.text or "").split(maxsplit=2)[1:]
+        sub = arg[0].lower() if arg else ""
+        if sub in ("start", "on", "запусти", "включи", "старт"):
+            text = await kl.start()
+        elif sub in ("stop", "off", "стоп", "выключи"):
+            text = kl.stop()
+        elif sub in ("limit", "лимит") and len(arg) > 1 and arg[1].replace(".", "", 1).isdigit():
+            s.db.set_setting("kaggle_llm_week_h", max(1.0, min(float(arg[1]), 30.0)))
+            text = f"Лимит локальной модели: {float(s.db.get_setting('kaggle_llm_week_h')):g} ч в неделю."
+        else:
+            text = (kl.status() + "\n\n/kaggle start — включить модель · /kaggle stop — выключить видеокарту · "
+                    "/kaggle limit 10 — часов в неделю для модели · /model kaggle-qwen35 — отвечать ею всегда")
+        await m.answer(text, parse_mode=None)
 
     @r.message(F.document | F.photo | F.audio | F.voice | F.video | F.video_note)
     async def files(m: Message):

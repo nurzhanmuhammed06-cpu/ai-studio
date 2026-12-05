@@ -55,6 +55,7 @@ class Services:
     bot: Any = None  # the Telegram bot (set in main): approvals delete their messages in both places
     terminal: Any = None  # the agents' terminal (app/cli_agents.Terminal)
     agent_tools: Any = None  # KARA's tools for the agents (app/agent_tools.py; its server starts in main)
+    kaggle_llm: Any = None  # the big local model on the Kaggle GPU (app/kaggle_llm.py)
 
 
 def merge_handlers(*groups: dict[str, Any]) -> dict[str, Any]:
@@ -113,6 +114,10 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     kaggle = KaggleGPU(settings, db, settings.data_dir / "kaggle", settings.kaggle_cli_path)
     lightning = LightningGPU(settings, db, settings.data_dir / "lightning")
     gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects", extra=[lightning])
+    from .kaggle_llm import KaggleLLM
+    kaggle_llm = KaggleLLM(hub, db, kaggle)
+    router.hub_llm = kaggle_llm  # Qwen 3.5 35B on the Kaggle GPU as a router model (data/models.yaml: kaggle)
+    hub.on_gpu_up = kaggle_llm.pending_warm
     from .editor import VideoEditor
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl
@@ -136,7 +141,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     svc = Services(settings, db, tasks, security, router, claude, resources, manager, memory, executor, modes,
                     vm=vm, projects=projects, videos=videos,
                     codex=codex, claude_agent=claude_agent, antigravity=antigravity, copilot=copilot, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade,
-                    terminal=terminal)
+                    terminal=terminal, kaggle_llm=kaggle_llm)
     from . import upgrade as _upgrade_mod
 
     async def _probe():

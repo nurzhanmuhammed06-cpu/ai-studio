@@ -22,6 +22,8 @@ providers:
   ollama:
     base_url_setting: ollama_base_url
     local: true
+  kaggle:  # Qwen 3.5 35B-A3B on Kaggle's free 2× T4 (app/kaggle_llm.py): only while /kaggle start keeps it up
+    hub: true
 
 models:
   # gemini-2.5-* is closed to new users since late 2026; "-latest" aliases follow Google's current model.
@@ -119,6 +121,16 @@ models:
     trains_on_data: true
     cost_per_mtok_usd: 0
   # On the server's own CPU (Ollama, A1): unlimited and free, slow (~6 tokens/s) — tried after every cloud model.
+  - id: kaggle-qwen35
+    provider: kaggle
+    model: qwen3.5:35b-a3b
+    quality: 7
+    context: 8192
+    competencies: [writing, reasoning, coding, private]
+    rpm: 30
+    rpd: 5000
+    trains_on_data: false
+    cost_per_mtok_usd: 0
   - id: ollama-local
     provider: ollama
     model: qwen3.5:9b

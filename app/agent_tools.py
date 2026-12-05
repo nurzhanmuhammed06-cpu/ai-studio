@@ -9,6 +9,7 @@ Next to the sandbox terminal (`run`), the agents' MCP server (app/sandbox_mcp.py
                  asks the owner «Да» and writes the key into .env (the value stays out of tasks, history, logs).
 - `windows`    — PowerShell on the Windows machine (the existing `remote` task: the VM is switched on if needed).
 - `gpu_python` — Python on the GPU (the Kaggle worker): CUDA, torch; files written to ./out come back.
+- `kaggle`     — the Kaggle GPU and the big local model on it (app/kaggle_llm.py): status, start, stop, ask.
 - `deepnote_python` — Python on Deepnote's 5 GB CPU machine (app/deepnote.py): pandas, big data, plots.
 - `bruce_chat` — write to the live KARA as the owner would (in the web chat «🤖 Проверки агентов») and get
                  his answer: to check a change on the running bot. Commands that change permissions, keys or
@@ -95,7 +96,7 @@ class AgentTools:
                 self.s.tasks.note(tid, "agent_step", host.mask(self.s, str(args.get("text") or ""))[:500])
             return web.json_response({"ok": True})
         fn = {"server": self.server, "windows": self.windows, "gpu_python": self.gpu_python,
-              "deepnote_python": self.deepnote_python, "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env}.get(name)
+              "kaggle": self.kaggle, "deepnote_python": self.deepnote_python, "bruce_chat": self.bruce_chat, "wait": self.wait, "env": self.env}.get(name)
         if fn is None:
             raise web.HTTPNotFound(text="no such tool")
         caller = self.s.tasks.get(int(args.get("task") or 0)) if str(args.get("task") or "").isdigit() else None
@@ -188,6 +189,26 @@ class AgentTools:
         tid = self._task("python на видеокарте", "agent_gpu", "Python на видеокарте (агент)", caller,
                          code=code, timeout=int(a.get("timeout") or 1800))
         return await self._await(tid, 600)
+
+    async def kaggle(self, a: dict[str, Any], caller) -> tuple[str, bool]:
+        kl = getattr(self.s, "kaggle_llm", None)
+        if kl is None:
+            return "Kaggle не подключён", True
+        action = str(a.get("action") or "status")
+        if action == "start":
+            text = await kl.start()
+            return text, text.startswith(("⛔", "🔴"))
+        if action == "stop":
+            return kl.stop("агент выключил"), False
+        if action == "ask":
+            prompt = str(a.get("prompt") or "").strip()
+            if not prompt:
+                return "пустой prompt", True
+            if not kl.ready():
+                return "модель на Kaggle не запущена: сначала action=start и подожди, пока status скажет «работает»", True
+            r = await kl.chat(kl.model, [{"role": "user", "content": prompt}], 1500)
+            return f"{r.get('text') or ''}\n\n({r.get('tok_s', '?')} ток/с)", False
+        return kl.status(), False
 
     async def deepnote_python(self, a: dict[str, Any], caller) -> tuple[str, bool]:
         from . import deepnote

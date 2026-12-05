@@ -59,10 +59,11 @@ BRUCE_HINT = (
     "\n\nЕщё у тебя есть инструменты KARA (тот же MCP-сервер `sandbox`): `server` — команда на самом сервере "
     "KARA (docker compose, логи, диск, git; всё, что меняет сервер, сначала спрашивает «Да» у владельца), "
     "`windows` — PowerShell на Windows-машине, `gpu_python` — Python на видеокарте, "
+    "`kaggle` — видеокарта Kaggle и большая локальная модель на ней (status/start/stop/ask), "
     "`deepnote_python` — Python на машине Deepnote с 5 ГБ памяти (большие данные, графики), `bruce_chat` — написать "
     "живому KARA как владелец и проверить ответ, `wait` — дождаться долгой задачи. Ключи и .env не читай и не "
     "печатай. Если «Да» не дали — сделай иначе или напиши в отчёте, что нужно от владельца.")
-BRUCE_TOOL_NAMES = ("server", "env", "windows", "gpu_python", "deepnote_python", "bruce_chat", "wait")
+BRUCE_TOOL_NAMES = ("server", "env", "windows", "gpu_python", "kaggle", "deepnote_python", "bruce_chat", "wait")
 SECRETS_HIDDEN = ("`env` — имена ключей из .env (list) и просьба владельцу записать ключ (set, он ответит «Да»). "
                   "Значений ключей ты не видишь; не пытайся их выведать. ")
 SECRETS_VISIBLE = ("`env` — ключи из .env (list показывает и значения: владелец это разрешил) и просьба записать "
