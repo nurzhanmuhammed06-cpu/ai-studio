@@ -1,64 +1,64 @@
-# hosts: a1
-# 2026-12-05T07:33:56Z
-cd ~/ai-studio
-sudo docker compose exec -T studio python - </dev/null <<'PY' 2>&1 | sed -E 's/data=[A-Za-z0-9%+\/=]+/data=***/g' | tail -60
-import asyncio, base64, io, httpx
-from app.config import get_settings
-from app import desktops as dk
-from app.azure_vm import AzureVM
-st = get_settings()
-async def deepnote():
-    h = {"Authorization": f"Bearer {st.deepnote_api_key}"}
-    async with httpx.AsyncClient(base_url="https://api.deepnote.com/v2", headers=h, timeout=30) as c:
-        for path in ("/me", "/machine-types", "/projects?pageSize=5"):
-            r = await c.get(path)
-            j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-            print("deepnote", path, r.status_code, (j.get("message") or "")[:150], "keys:", list(j)[:6])
-            if path == "/me" and r.status_code == 200:
-                print("  accessLevel:", j.get("accessLevel"), "| workspace keys:", list((j.get("workspace") or {}))[:8])
-            if path == "/machine-types" and r.status_code == 200:
-                for m in j.get("machineTypes", [])[:8]:
-                    print("  machine:", {k: m.get(k) for k in list(m)[:8]})
-async def shot(pg, did, wait):
-    r = await pg.request.post(f"http://127.0.0.1:8787/api/desktops/{did}/open", headers={"X-Bruce": "1"})
-    print(did, "open", r.status)
-    if r.status != 200:
-        print(await r.text()); return
-    await pg.goto("http://127.0.0.1:8787" + (await r.json())["url"])
-    await pg.wait_for_timeout(wait)
-    print(did, "canvas:", await pg.evaluate("document.querySelectorAll('canvas').length"),
-          "| text:", (await pg.inner_text("body"))[:160].replace("\n", " "))
-    png = await pg.screenshot()
-    from PIL import Image
-    im = Image.open(io.BytesIO(png)).convert("RGB"); im.thumbnail((800, 800)); b = io.BytesIO(); im.save(b, "JPEG", quality=55)
-    print(f"IMG64-{did}:" + base64.b64encode(b.getvalue()).decode())
-async def main():
-    try:
-        await deepnote()
-    except Exception as e:
-        print("deepnote error", type(e).__name__, str(e)[:200])
-    from playwright.async_api import async_playwright
-    vm = AzureVM.from_settings(st)
-    before = (await vm.status()).power if vm else "none"
-    print("vm power before:", before)
-    async with async_playwright() as p:
-        b = await p.chromium.launch(args=["--no-sandbox"])
-        pg = await b.new_page(viewport={"width": 1280, "height": 760})
-        pg.on("console", lambda m: print("console:", m.type, m.text[:160]) if m.type == "error" and "unload" not in m.text else None)
-        await pg.request.post("http://127.0.0.1:8787/api/login", data={"password": st.web_password})
-        await shot(pg, "a1", 12000)
-        if vm:
-            if before != "running":
-                await vm.start(); print("vm start requested")
-            w = dk.find(st, "windows")
-            for i in range(40):
-                if await dk.reachable(w.host, w.port, 3):
-                    print("rdp reachable after", i * 10, "s"); break
-                await asyncio.sleep(10)
-            await asyncio.sleep(25)
-            await shot(pg, "windows", 25000)
-            if before != "running":
-                await vm.stop(); print("vm stop (back to", before, ")")
-        await b.close()
-asyncio.run(main())
-PY
+# hosts: a1 aws
+# 2026-12-05T07:36:49Z
+setkv() { grep -q "^$1=" .env && sudo sed -i "s|^$1=.*|$1=$2|" .env || echo "$1=$2" | sudo tee -a .env >/dev/null; }
+case "$(hostname)" in
+wayne-a1)
+  cd ~/ai-studio
+  setkv AWS_DESKTOP_HOST 100.87.101.81
+  umask 077; mkdir -p /tmp/kdrop-send; grep -m1 '^DESKTOP_VNC_PASSWORD=' .env | cut -d= -f2- > /tmp/kdrop-send/kara-vnc.txt
+  sudo tailscale file cp /tmp/kdrop-send/kara-vnc.txt ip-172-31-12-156: && echo "sent to aws"; rm -rf /tmp/kdrop-send
+  sudo docker compose up -d studio </dev/null 2>&1 | tail -1
+  ;;
+ip-172-31-12-156)
+  cd ~/ai-studio || { echo "no repo"; exit 0; }
+  for k in TELEGRAM_BOT_TOKEN OWNER_TELEGRAM_IDS; do grep -q "^$k=." .env && echo "$k set" || echo "$k MISSING"; done
+  git fetch -q origin claude/quirky-thompson-kfy9b6 && git checkout FETCH_HEAD -- desktop scripts/kara_watchdog.sh && echo "files ok"
+  sudo install -D -m 0755 scripts/kara_watchdog.sh /usr/local/lib/kara/kara_watchdog.sh
+  sudo tee /etc/systemd/system/kara-watchdog.service >/dev/null <<UNIT
+[Unit]
+Description=Watch KARA's main server and tell the owner in Telegram when it is silent
+After=network-online.target tailscaled.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/kara/kara_watchdog.sh $HOME/ai-studio
+UNIT
+  sudo tee /etc/systemd/system/kara-watchdog.timer >/dev/null <<UNIT
+[Unit]
+Description=KARA watchdog every 5 minutes
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+UNIT
+  sudo systemctl daemon-reload && sudo systemctl enable --now kara-watchdog.timer && echo "watchdog timer on"
+  sudo systemctl start kara-watchdog.service; sudo cat /var/lib/kara-watchdog/fails 2>/dev/null
+  mkdir -p /tmp/kdrop; sudo timeout 150 tailscale file get --wait /tmp/kdrop 2>&1 | tail -1
+  if [ -s /tmp/kdrop/kara-vnc.txt ]; then
+    umask 077; printf 'DESKTOP_VNC_PASSWORD=%s\n' "$(sudo cat /tmp/kdrop/kara-vnc.txt)" > ~/kara-desktop.env; sudo rm -f /tmp/kdrop/kara-vnc.txt; echo "password received"
+  fi
+  free -m | sed -n 2p; df -h / | tail -1
+  sudo docker build -q -t kara-desktop desktop 2>&1 | tail -2
+  mkdir -p ~/kara-desktop && sudo chown 1000:1000 ~/kara-desktop
+  sudo docker rm -f kara-desktop >/dev/null 2>&1
+  sudo docker run -d --name kara-desktop --restart unless-stopped -p 5901:5901 --env-file ~/kara-desktop.env \
+    -v "$HOME/kara-desktop:/home/kara" --shm-size 1g --memory 2g kara-desktop | cut -c1-12
+  # VNC only over Tailscale (the cloud firewall should already block it; this makes sure)
+  sudo tee /etc/systemd/system/kara-desktop-fw.service >/dev/null <<UNIT
+[Unit]
+Description=Allow KARA's desktop (VNC 5901) only from Tailscale
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -p tcp --dport 5901 ! -i tailscale0 -j DROP 2>/dev/null || iptables -I DOCKER-USER -p tcp --dport 5901 ! -i tailscale0 -j DROP'
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo systemctl daemon-reload && sudo systemctl enable --now kara-desktop-fw.service && echo "fw on"
+  sudo iptables -S DOCKER-USER | head -5
+  sleep 15; sudo docker ps --format '{{.Names}} {{.Status}}'; sudo docker logs --tail 3 kara-desktop 2>&1 | tail -3
+  free -m | sed -n 2p
+  ;;
+esac
