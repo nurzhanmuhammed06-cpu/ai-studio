@@ -1,32 +1,23 @@
 # hosts: a1
-# 2026-12-05T19:35:36Z
+# 2026-12-05T19:43:38Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 cat > /tmp/q.py <<'PY'
-import asyncio, time, shutil
-from pathlib import Path
+import asyncio, json
 from app.config import Settings
 from app.services import build_services
-from app import upgrade
 async def main():
     s = Settings()
     sv = await build_services(s) if asyncio.iscoroutinefunction(build_services) else build_services(s)
-    work = s.data_dir / "projects" / "upgrade-check"
-    shutil.rmtree(work, ignore_errors=True)
-    upgrade.snapshot(Path("/srv"), work)
-    (work / ".upgrade").mkdir(parents=True, exist_ok=True)
-    (work / ".upgrade" / "exam.sh").write_text(upgrade.EXAM_SH)
-    sb = sv.manager.sandbox
-    t = time.time()
-    r = await sb.run("upgrade-check", "bash .upgrade/exam.sh install", 600)
-    print("install", r["code"], f"{time.time()-t:.0f}s", (r["stdout"] + r["stderr"])[-200:].replace(chr(10), " "))
-    t = time.time()
+    r = await sv.manager.sandbox.run("scratch/check", "curl -s -o /dev/null -w '%{http_code} %{time_total}s' https://en.wikipedia.org/wiki/Astana; echo; curl -s -o /dev/null -w '%{http_code}' https://pypi.org/simple/requests/", 60)
+    print("sandbox internet:", r.get("stdout", "").replace(chr(10), " | "), r.get("stderr", "")[:200])
+    for w in sv.workers.list():
+        print("worker", w.get("name"), {k: w.get(k) for k in ("caps", "info", "last_seen", "os", "cpu", "ram") if k in w})
     try:
-        r = await sb.run("upgrade-check", "bash .upgrade/exam.sh", 1500)
-        out = r["stdout"] + r["stderr"]
-        print("exam code", r["code"], f"{time.time()-t:.0f}s")
-        print(out[-1500:])
+        st = await sv.remote.vm.status() if sv.remote.vm else None
+        print("azure vm:", st)
     except Exception as e:
-        print("exam ERR", type(e).__name__, e, f"{time.time()-t:.0f}s")
+        print("azure vm err", e)
 asyncio.run(main())
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -40
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -12
+echo "colibri cpu now: $(ps -C coli -o %cpu=,rss= | head -3 | tr '\n' ' ')"; nproc; free -g | head -2
