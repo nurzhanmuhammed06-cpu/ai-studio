@@ -211,3 +211,18 @@ def test_tables_are_made_in_every_new_database():
         bugs.all_(d)
         d.close()
         del d
+
+
+@pytest.mark.asyncio
+async def test_the_owners_series_goes_before_the_bugs(make_services):
+    """06.12.2026: bug control started a cycle on an old bug every time upgrade control was free, so the owner's
+    series never began. The owner's own items go first; the bugs wait."""
+    s, _ = make_services([spec("p", "p")])
+    db = s.db
+    db.set_setting("bugs_scanned_at", time.time())
+    bugs.record(db, "KeyError: 'x'", trace=TRACE.format(line=3), where="edit")
+    up.set_enabled(db, up.su.update_dir(s.settings.data_dir), True)
+    ns = up.add_series(db, ["задача владельца"])
+    assert bugs.tick(s) is None
+    up.update_item(db, ns[0], status="kept")  # the series is done: the bugs' turn
+    assert bugs.tick(s)

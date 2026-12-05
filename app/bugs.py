@@ -421,6 +421,9 @@ def tick(s, now: float | None = None) -> str | None:
         return None
     if any(i.get("bug") for i in upgrade.ideas(db)):
         return None  # a bug is already queued: upgrade.tick takes it
+    due = upgrade.due_owner_item(db, now)
+    if due and not due.get("bug"):
+        return None  # the owner's own item (a series, a timed one) goes first; bugs wait for it (06.12.2026)
     busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")
     if busy and busy["n"]:
         return None
