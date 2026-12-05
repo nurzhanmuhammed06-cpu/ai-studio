@@ -123,9 +123,12 @@ function refreshView() {
 
 // ---------- conversations ----------
 async function loadConvs() {
-  S.convs = await api("/api/convs");
-  $("#convs").innerHTML = S.convs.map((c) => `<div class="conv ${c.id === S.conv ? "active" : ""}" data-id="${c.id}"><span class="t">${esc(c.title)}</span><button class="x" data-del="${c.id}" title="Удалить">✕</button></div>`).join("") || '<div class="muted small" style="padding:8px">Пока нет чатов</div>';
+  const q = ($("#convSearch")?.value || "").trim();
+  S.convs = await api("/api/convs" + (q ? "?q=" + encodeURIComponent(q) : ""));
+  $("#convs").innerHTML = S.convs.map((c) => `<div class="conv ${c.id === S.conv ? "active" : ""}" data-id="${c.id}"><span class="t">${esc(c.title)}</span><button class="x" data-del="${c.id}" title="Удалить">✕</button></div>`).join("") || `<div class="muted small" style="padding:8px">${$("#convSearch")?.value.trim() ? "Ничего не нашлось" : "Пока нет чатов"}</div>`;
 }
+let convSearchT = 0;
+$("#convSearch")?.addEventListener("input", () => { clearTimeout(convSearchT); convSearchT = setTimeout(loadConvs, 300); });
 $("#convs").addEventListener("click", async (e) => {
   const del = e.target.dataset.del;
   if (del) { e.stopPropagation(); if (!confirm("Удалить этот чат? Задачи останутся.")) return; await api("/api/convs/" + del, { method: "DELETE" }); if (+del === S.conv) S.conv = null; await loadConvs(); S.conv ? openConv(S.conv) : (S.convs[0] ? openConv(S.convs[0].id) : renderEmpty()); return; }

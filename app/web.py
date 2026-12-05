@@ -356,9 +356,14 @@ class WebApp:
     async def me(self, _request: web.Request):
         return web.json_response({"ok": True, "name": "Bruce", "commands": all_commands()})
 
-    async def convs(self, _request: web.Request):
+    async def convs(self, request: web.Request):
+        q = request.query.get("q", "").strip()[:200].replace("%", "").replace("_", "")
+        where, params = "", ()
+        if q:  # search: the title or any message of the chat
+            where = ("WHERE c.title LIKE ? OR EXISTS(SELECT 1 FROM web_messages m WHERE m.conv_id=c.id AND m.text LIKE ?)")
+            params = (f"%{q}%", f"%{q}%")
         rows = self.db.all("SELECT c.*, (SELECT text FROM web_messages m WHERE m.conv_id=c.id ORDER BY id DESC "
-                           "LIMIT 1) AS last FROM web_convs c ORDER BY updated_at DESC LIMIT 200")
+                           f"LIMIT 1) AS last FROM web_convs c {where} ORDER BY updated_at DESC LIMIT 200", params)
         return web.json_response(rows)
 
     def _new_conv(self, title: str) -> int:

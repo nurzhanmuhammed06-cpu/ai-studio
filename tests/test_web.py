@@ -311,3 +311,18 @@ async def test_owner_hint_reaches_the_next_calls_of_the_task_and_its_steps(clien
     assert "поле 30×30" not in s.manager._system("x", False, s.tasks.get(other))
     ev = s.db.all("SELECT detail FROM task_events WHERE task_id=?", (root,))
     assert any("подсказка владельца" in (e["detail"] or "") for e in ev)
+
+
+@pytest.mark.asyncio
+async def test_search_chats_by_title_and_text(client):
+    c, s, _ = client
+    await login(c)
+    a = (await (await c.post("/api/convs", json={"title": "Игра змейка"}, headers=H)).json())["id"]
+    b = (await (await c.post("/api/convs", json={"title": "Разное"}, headers=H)).json())["id"]
+    s.db.execute("INSERT INTO web_messages(conv_id, role, text, at) VALUES(?,?,?,?)",
+                 (b, "user", "сделай логотип для кафе", 1.0))
+    ids = lambda r: [x["id"] for x in r]  # noqa: E731
+    assert ids(await (await c.get("/api/convs?q=змейка")).json()) == [a]
+    assert ids(await (await c.get("/api/convs?q=логотип")).json()) == [b]
+    assert ids(await (await c.get("/api/convs?q=100%25")).json()) == []
+    assert set(ids(await (await c.get("/api/convs")).json())) >= {a, b}
