@@ -39,6 +39,12 @@ async def test_bench_scores_models_and_moves_them_in_the_queue(make_services):
     assert res["good"] == {"passed": 12, "total": 12, "share": 1.0}
     assert res["bad"]["passed"] == 0
     assert bench.bonus(s.db, "good") == 2 and bench.bonus(s.db, "bad") == -2
+    # the owner (05.12.2026): on the rating's first day the strong model still leads, the exam counts gradually
+    assert r.facts_weight() < 0.01 and [m.id for m in r.candidates()] == ["bad", "good"]
+    import time
+    s.db.set_setting("rating_since", time.time() - 7 * 86400)  # a week on: the exam counts by half
+    assert r.bench_bonus("good") == 1 and r.effective_quality(r.models[0]) == 6
+    s.db.set_setting("rating_since", time.time() - 15 * 86400)  # two weeks on: in full
     assert [m.id for m in r.candidates()] == ["good", "bad"]  # 5+2 > 7-2
     assert not bench.due(s.db) and "good: 12/12" in bench.report(res)
     rows = s.db.all("SELECT * FROM bench_results WHERE model='good'")

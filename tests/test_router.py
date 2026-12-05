@@ -217,3 +217,14 @@ def test_json_prompts_are_recognised():
     assert wants_json([{"role": "system", "content": 'Ответь ТОЛЬКО JSON: {"a":1}'}])
     assert wants_json([{"role": "user", "content": "верни в формате JSON список"}])
     assert not wants_json([{"role": "user", "content": "что такое JSON?"}])
+
+
+def test_thinking_calls_go_to_the_strongest_not_the_fastest(db, settings):
+    """The owner (05.12.2026): hard work must not go to light models. In the balanced mode a fast model gets a
+    speed bonus for everyday calls, but not for thinking calls (min_quality ≥ 8)."""
+    from app.router import ModelRouter, RouterMode
+    from .conftest import spec
+    r = ModelRouter(db, [spec("strong", "a", quality=9), spec("quick", "b", quality=8, comps=("fast",))])
+    r.set_mode(RouterMode.BALANCED)
+    assert [m.id for m in r.candidates()][0] == "quick"
+    assert [m.id for m in r.candidates(min_quality=8)] == ["strong", "quick"]

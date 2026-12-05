@@ -500,7 +500,9 @@ async function loadRating() {
       <td>${m.calls_24h}${m.fail_24h ? ` <span style="color:var(--bad)">(−${m.fail_24h})</span>` : ""} / ${m.calls_7d}</td>
       <td class="small">${m.avg_ms_7d ? ms(m.avg_ms_7d) : "—"}</td><td>${m.up || m.down ? `👍 ${m.up} · 👎 ${m.down}` : '<span class="muted">—</span>'}</td>
       <td class="small muted">${esc(m.competencies.join(", "))}</td></tr>`).join("");
-  $("#ratingInfo").textContent = d.bench_at ? `Последний экзамен KARA Bench: ${back(d.bench_at)}. Экзамен проходит раз в неделю, когда KARA свободна.` : "Экзамен KARA Bench ещё не проводился: он проходит раз в неделю, когда KARA свободна.";
+  const f = d.facts || {weight: 1};
+  const ramp = f.weight < 1 ? `Факты (экзамен, ошибки за неделю) сейчас весят ${Math.round(100 * f.weight)}%: сначала впереди сильные модели, а рейтинг по фактам набирает силу постепенно и будет учитываться полностью ${new Date(f.full_at * 1000).toLocaleDateString("ru-RU")}. ` : "Рейтинг полностью по фактам. ";
+  $("#ratingInfo").textContent = ramp + (d.bench_at ? `Последний экзамен KARA Bench: ${back(d.bench_at)}. Экзамен проходит раз в неделю, когда KARA свободна.` : "Экзамен KARA Bench ещё не проводился: он проходит раз в неделю, когда KARA свободна.");
 }
 
 async function loadModels() {

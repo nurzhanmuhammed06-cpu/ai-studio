@@ -437,6 +437,7 @@ async def test_limits_are_detailed_and_the_rating_ranks_models_by_facts(client):
     r = await (await c.get("/api/rating")).json()
     top = r["models"][0]
     assert top["place"] == 1 and {"effective", "ok_7d", "bench", "calls_7d", "up", "down"} <= set(top)
+    assert r["facts"]["weight"] == 0 and r["facts"]["ramp_days"] == 14  # the rating starts with strength first
     me = next(y for y in r["models"] if y["id"] == m.id)
     assert me["calls_7d"] == 4 and me["ok_7d"] == 0.75
     page = await (await c.get("/static/index.html")).text()

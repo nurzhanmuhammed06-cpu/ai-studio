@@ -255,6 +255,9 @@ class ModelRouter:
     # ---- the rating by facts (plan 4.2) -----------------------------------
     RATING_WINDOW_S = 24 * 3600
     RATING_MIN_CALLS = 5
+    # The owner (05.12.2026): at first the strong models lead, the facts (the exam, the week's record) take over
+    # gradually over two weeks, so KARA does not hand hard work to light models just to build up their rating.
+    RATING_RAMP_DAYS = 14
 
     def reliability(self, now: float | None = None) -> dict[str, dict[str, float]]:
         """Each model's real record over the last day from the call log: calls, share of failures, median
@@ -284,14 +287,33 @@ class ModelRouter:
             return 0
         return 3 if r["fail"] > 0.5 else 1 if r["fail"] > 0.25 else 0
 
-    def effective_quality(self, m: ModelSpec) -> int:
-        """Configured quality, minus today's failures, plus the weekly KARA Bench result (plan 4.1/4.2)."""
+    def facts_weight(self, now: float | None = None) -> float:
+        """0…1: how much the facts (the exam, the week's record) weigh against the configured strength. 0 on the
+        day the rating starts, 1 after RATING_RAMP_DAYS; the start is remembered in the database."""
+        now = now or time.time()
+        try:
+            since = self.db.get_setting("rating_since")
+            if not since:
+                since = now
+                self.db.set_setting("rating_since", since)
+        except Exception:  # noqa: BLE001 — a bare router in tests
+            return 1.0
+        return max(0.0, min(1.0, (now - float(since)) / (self.RATING_RAMP_DAYS * 86400)))
+
+    def bench_bonus(self, model_id: str) -> float:
+        """The KARA Bench points (-2…+2), scaled by facts_weight while the rating is young."""
         from .. import bench
         try:
-            b = bench.bonus(self.db, m.id)
+            b = bench.bonus(self.db, model_id)
         except Exception:  # noqa: BLE001
             b = 0
-        return m.quality - self.penalty(m.id) + b
+        return round(b * self.facts_weight(), 1)
+
+    def effective_quality(self, m: ModelSpec) -> float:
+        """Configured quality, minus today's failures (in full: a failing model is a fact at once), plus the weekly
+        KARA Bench result, which counts gradually over the first two weeks (plan 4.1/4.2)."""
+        q = m.quality - self.penalty(m.id) + self.bench_bonus(m.id)
+        return int(q) if q == int(q) else round(q, 1)
 
     # ---- selection ------------------------------------------------------
     def candidates(self, competency: str | None = None, *, sensitive: bool = False,
@@ -325,7 +347,9 @@ class ModelRouter:
         if mode == RouterMode.QUALITY_FIRST:
             key = lambda m: (m.local, -has(m), -q[m.id])
         elif mode == RouterMode.BALANCED:
-            key = lambda m: (m.local, -has(m), -(q[m.id] + (2 if "fast" in m.competencies else 0)))
+            # speed counts for everyday calls; thinking calls (min_quality ≥ 8) go to the strongest, not the fastest
+            fast = 2 if min_quality < 8 else 0
+            key = lambda m: (m.local, -has(m), -(q[m.id] + (fast if "fast" in m.competencies else 0)))
         elif mode == RouterMode.COST_OPTIMIZED:
             key = lambda m: (m.cost_per_mtok_usd, -has(m), not m.local, -q[m.id])
         elif mode == RouterMode.LOCAL_FIRST:

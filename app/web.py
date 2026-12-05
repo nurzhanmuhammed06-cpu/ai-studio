@@ -364,6 +364,7 @@ def rating_view(s, now: float | None = None) -> list[dict[str, Any]]:
             "SELECT model, COUNT(*) AS n, SUM(ok=0) AS bad, AVG(CASE WHEN ok=1 THEN latency_ms END) AS lat "
             "FROM model_calls WHERE source='model' AND at>? GROUP BY model", (since,))}
     d1, d7 = stats(now - 86400), stats(now - 7 * 86400)
+    fw = r.facts_weight(now)
     try:
         votes = {x["model"]: x for x in db.all(
             "SELECT t.model AS model, SUM(f.good=1) AS up, SUM(f.good=0) AS down FROM feedback f JOIN tasks t "
@@ -376,20 +377,29 @@ def rating_view(s, now: float | None = None) -> list[dict[str, Any]]:
         n7 = int(w.get("n") or 0)
         ok7 = (n7 - int(w.get("bad") or 0)) / n7 if n7 else None
         eff = r.effective_quality(m)
-        # one number to sort by: the queue's quality, then the week's record, then speed
-        score = eff * 10 + (round(ok7 * 10) if ok7 is not None else 5) + (1 if (w.get("lat") or 9e9) < 5000 else 0)
+        # one number to sort by: the queue's quality, then the week's record (counted gradually over the first two
+        # weeks, as the exam is: at first the strong models lead), then speed
+        score = round(eff * 10 + fw * (ok7 * 10 if ok7 is not None else 5) + (1 if (w.get("lat") or 9e9) < 5000 else 0))
         out.append({"id": m.id, "provider": m.provider, "model": m.model, "local": m.local,
                     "quality": m.quality, "effective": eff, "penalty": r.penalty(m.id),
                     "bench": {"passed": b.get("passed"), "total": b.get("total"), "share": b.get("share")}
-                    if b else None, "bench_bonus": bench.bonus(db, m.id),
+                    if b else None, "bench_bonus": r.bench_bonus(m.id),
                     "calls_24h": int(a.get("n") or 0), "fail_24h": int(a.get("bad") or 0),
                     "calls_7d": n7, "ok_7d": None if ok7 is None else round(ok7, 3),
                     "avg_ms_7d": int(w.get("lat") or 0), "up": int(v.get("up") or 0), "down": int(v.get("down") or 0),
                     "competencies": m.competencies, "score": score})
-    out.sort(key=lambda x: (-x["score"], -x["calls_7d"]))
+    out.sort(key=lambda x: (-x["score"], -x["quality"], -x["calls_7d"]))
     for i, x in enumerate(out, 1):
         x["place"] = i
     return out
+
+
+def rating_facts(s, now: float | None = None) -> dict[str, Any]:
+    """How much the facts weigh in the rating now and when they count in full."""
+    r, now = s.router, now or time.time()
+    w = r.facts_weight(now)
+    since = float(s.db.get_setting("rating_since") or now)
+    return {"weight": round(w, 3), "full_at": since + r.RATING_RAMP_DAYS * 86400, "ramp_days": r.RATING_RAMP_DAYS}
 
 
 def settings_view(s) -> dict[str, Any]:
@@ -863,7 +873,8 @@ class WebApp:
         return web.json_response(limits_view(self.s))
 
     async def rating(self, _request: web.Request):
-        return web.json_response({"models": rating_view(self.s), "bench_at": self.db.get_setting("bench_last")})
+        return web.json_response({"models": rating_view(self.s), "bench_at": self.db.get_setting("bench_last"),
+                                  "facts": rating_facts(self.s)})
 
     async def models(self, _request: web.Request):
         r = self.s.router
