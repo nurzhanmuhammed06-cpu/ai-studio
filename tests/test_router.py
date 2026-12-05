@@ -91,23 +91,23 @@ async def test_the_local_model_answers_one_question_at_a_time(db, settings):
 
 
 def test_new_providers_join_only_with_their_keys(settings):
-    """The owner's list (docs/ai_studio_model_options.md): Z.AI, Hugging Face, Cohere, Alibaba, DeepSeek,
-    Scaleway (Cloudflare: the owner will not use it). Paid ones are blocked by a zero budget."""
+    """The owner's list (docs/ai_studio_model_options.md): Z.AI, Cohere, Alibaba, DeepSeek,
+    Scaleway (Cloudflare and Hugging Face: the owner will not use them). Paid ones are blocked by a zero budget."""
     import tempfile
 
     from app.db import Database
     from app.router import ModelRouter, load_registry
-    new = {"zai", "huggingface", "cohere", "dashscope", "deepseek", "scaleway"}
+    new = {"zai", "cohere", "dashscope", "deepseek", "scaleway"}
     assert not {m.provider for m in load_registry("data/models.yaml", settings)} & new
-    for k in ("zai_api_key", "huggingface_api_key", "cohere_api_key", "dashscope_api_key", "deepseek_api_key",
+    for k in ("zai_api_key", "cohere_api_key", "dashscope_api_key", "deepseek_api_key",
               "scaleway_api_key"):
         setattr(settings, k, "x")
     models = load_registry("data/models.yaml", settings)
-    assert new <= {m.provider for m in models} and "cloudflare" not in {m.provider for m in models}
+    assert new <= {m.provider for m in models} and not {"cloudflare", "huggingface"} & {m.provider for m in models}
     assert "x" in settings.secret_values()  # the new keys are masked in logs
     r = ModelRouter(Database(tempfile.mktemp(suffix=".db")), models)
     free = {m.provider for m in r.candidates()}
-    assert {"zai", "huggingface", "cohere"} <= free
+    assert {"zai", "cohere"} <= free
     assert not free & {"dashscope", "deepseek", "scaleway"}  # paid: off while the budget is 0
 
 

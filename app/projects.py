@@ -133,11 +133,57 @@ def make_zip(root: Path, dest: Path) -> Path:
 
 # ---- builder -------------------------------------------------------------------------------------------
 
+AGENT_PROMPT = (
+    "Сделай этот проект полностью своими методами и инструментами, как сделал бы сам: создай или измени файлы, "
+    "проверь, что всё запускается (сайт открывается, игра работает, программа выполняется). Не публикуй и не "
+    "отправляй ничего наружу. В конце кратко по-русски: что сделано и как запустить.\n\nЗадача: {request}\n\n"
+    "Черновой план KARA (это только подсказка — меняй как считаешь лучше):\n{plan}"
+)
+SKIP_PARTS = ("node_modules", ".git", "__pycache__", ".venv")
+
+
 class ProjectBuilder:
     def __init__(self, manager, tasks, base_dir: Path):
         self.m = manager
         self.tasks = tasks
         self.base = Path(base_dir)
+        # Codex / Antigravity / Copilot / Claude Code (services.py): the owner (05.12.2026) — «если модели умеют
+        # создавать приложения, игры, сайты лучше, пусть используют свои методы»: an agent builds the project with
+        # its own tools first, KARA's file-by-file writing on the free models is the fallback
+        self.agents: list = []
+
+    def _actual_files(self, root: Path, plan: dict[str, Any]) -> list[dict[str, str]]:
+        """The plan's file list as it is on disk after an agent worked (it may add, rename or drop files)."""
+        purpose = {f["path"]: f.get("purpose", "") for f in plan["files"]}
+        files = [f.relative_to(root).as_posix() for f in sorted(root.rglob("*"))
+                 if f.is_file() and not any(p in f.parts for p in SKIP_PARTS)][:400]
+        return [{"path": x, "purpose": purpose.get(x, "")} for x in files]
+
+    async def _by_agent(self, task: dict[str, Any], root: Path, plan: dict[str, Any]):
+        """One of the strong agents builds or edits the project in its own way; None if none could."""
+        from .cli_agents import delegate
+        from .manager import pin_of
+        cp = task.get("checkpoint") or {}
+        if not self.agents or cp.get("delegated"):
+            return None
+        skip: set[str] = set()
+        pin = pin_of(self.tasks, task)
+        agents = self.agents
+        if pin in ("claude-code", "antigravity", "copilot", "codex", "chatgpt"):
+            prefer = "codex" if pin == "chatgpt" else pin
+            agents = sorted(self.agents, key=lambda a: a.name != prefer)
+            if pin == "claude-code":
+                self.m.claude.approve(task["id"])
+        elif pin:  # the owner chose the free models for this task
+            skip = {a.name for a in self.agents}
+        draft = "\n".join(f"- {f['path']}: {f.get('purpose', '')}" for f in plan["files"][:60])
+        res, tried = await delegate(agents, AGENT_PROMPT.format(request=task["request"],
+                                                                plan=f"{plan['name']} ({plan['engine']})\n{draft}"),
+                                    root, task, self.tasks.note, skip=skip, must_change=True)
+        self.tasks.update_checkpoint(task["id"], delegated=True, agent=res.agent if res else None)
+        if not res and tried:
+            self.tasks.note(task["id"], "handoff", f"{', '.join(tried)}: не получилось — пишу сама")
+        return res
 
     @property
     def handlers(self):
@@ -290,6 +336,22 @@ class ProjectBuilder:
                 raise RuntimeError(f"не удалось разобрать план проекта: {e}") from e  # retried
             self.tasks.update_checkpoint(task["id"], plan=plan, done=[])
             self.tasks.note(task["id"], "project_plan", f"{plan['name']}: {len(plan['files'])} файлов")
+            cp = (self.tasks.get(task["id"]) or task).get("checkpoint") or {}
+        task = {**task, "checkpoint": cp}
+        res = await self._by_agent(task, root, plan)
+        if res or cp.get("agent"):
+            # a strong agent built it in its own way: KARA only checks syntax, runs it and takes a screenshot (a
+            # weaker free model rewriting the agent's work would make it worse)
+            plan = {**plan, "files": self._actual_files(root, plan)}
+            self.tasks.update_checkpoint(task["id"], plan=plan)
+            paths = [f["path"] for f in plan["files"]]
+            problems = await self._check_and_fix(task, root, plan, paths, task["request"])
+            shot, runtime = await self._run_and_shoot(task, task["id"], plan, task["request"])
+            problems += [f"при запуске: {e[:200]}" for e in runtime[:3]]
+            self.tasks.update_checkpoint(task["id"], screenshot=shot)
+            who = (res.agent if res else cp.get("agent")) or "агент"
+            out = self._finish(task["id"], plan, problems, f"Проект готов ({who}, своими методами):", shot)
+            return out + (f"\n\n{res.text[:1500]}" if res else "")
         done = list(cp.get("done") or [])
         for f in plan["files"]:
             if f["path"] in done:
@@ -315,6 +377,20 @@ class ProjectBuilder:
         root = self.dir_for(pid) if pid else None
         if not plan or not root or not root.exists():
             raise PermanentError(f"Проект #{pid} не найден или ещё не готов.")
+        if self.agents and not cp.get("delegated"):
+            before = {f["path"]: (root / f["path"]).stat().st_mtime_ns for f in self._actual_files(root, plan)}
+            res = await self._by_agent(task, root, plan)
+            if res:
+                plan = {**plan, "files": self._actual_files(root, plan)}
+                self.tasks.update_checkpoint(pid, plan=plan)
+                changed = [f["path"] for f in plan["files"]
+                           if before.get(f["path"]) != (root / f["path"]).stat().st_mtime_ns]
+                problems = await self._check_and_fix(task, root, plan, changed, task["request"])
+                shot, runtime = await self._run_and_shoot(task, pid, plan, task["request"])
+                problems += [f"при запуске: {e[:200]}" for e in runtime[:3]]
+                out = self._finish(pid, plan, problems, f"Проект обновлён ({res.agent}, своими методами):", shot)
+                self.tasks.update_checkpoint(task["id"], zip=str(self.zip_for(pid)), screenshot=shot)
+                return ("Изменены: " + (", ".join(changed[:30]) or "—") + "\n" + out + f"\n\n{res.text[:1500]}")
         todo = cp.get("todo")
         if todo is None:
             files = "\n".join(f"- {x['path']}: {x['purpose']}" for x in plan["files"][:400])

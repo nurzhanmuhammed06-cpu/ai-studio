@@ -30,7 +30,9 @@ TOOL = {
         "git; internet for package installs). Returns the exit code, stdout and stderr. Use it to run tests, "
         "linters, scripts and builds, install dependencies and inspect errors. Each call is a fresh shell in "
         "the same folder: files persist, environment variables and `cd` do not. No interactive programs; start "
-        "servers only with `timeout N ...` or in the background. Default timeout 120 s, at most 600 s."),
+        "servers only with `timeout N ...` or in the background. Default timeout 120 s, at most 600 s. "
+        "KARA's own full documentation and source code (a read-only copy, no secrets) is at /work/_kara: start "
+        "with `cat /work/_kara/INDEX.md`, search with `grep -rn`."),
     "inputSchema": {
         "type": "object",
         "properties": {

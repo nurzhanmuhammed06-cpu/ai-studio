@@ -41,7 +41,6 @@ class Settings(BaseSettings):
     mistral_api_key: str = ""
     # more model providers (data/models.yaml); each is used only when its key is set (/setenv NAME value)
     zai_api_key: str = ""             # Z.AI (GLM): glm-4.5-flash is free
-    huggingface_api_key: str = ""     # Hugging Face Inference Providers (small monthly free credit)
     cohere_api_key: str = ""          # Cohere (trial key: limited calls)
     dashscope_api_key: str = ""       # Alibaba Cloud Model Studio (Qwen): paid after the trial
     deepseek_api_key: str = ""        # DeepSeek: paid
@@ -131,7 +130,7 @@ class Settings(BaseSettings):
     def secret_values(self) -> list[str]:
         names = [
             "telegram_bot_token", "gemini_api_key", "groq_api_key", "cerebras_api_key",
-            "openrouter_api_key", "github_models_token", "mistral_api_key", "zai_api_key", "huggingface_api_key", "cohere_api_key", "dashscope_api_key", "deepseek_api_key", "scaleway_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "camber_api_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password", "guac_json_key", "win_rdp_password", "desktop_vnc_password", "aws_desktop_vnc_password", "deepnote_api_key",
+            "openrouter_api_key", "github_models_token", "mistral_api_key", "zai_api_key", "cohere_api_key", "dashscope_api_key", "deepseek_api_key", "scaleway_api_key", "azure_client_secret", "azure_vm_relay_url", "sandbox_token", "worker_token", "kaggle_key", "camber_api_key", "tailscale_authkey", "pixabay_api_key", "giphy_api_key", "web_password", "guac_json_key", "win_rdp_password", "desktop_vnc_password", "aws_desktop_vnc_password", "deepnote_api_key",
         ]
         return [getattr(self, n) for n in names if getattr(self, n)]
 

@@ -174,3 +174,53 @@ def test_import_unity_and_construct(make_services, tmp_path):
     plan2 = s.projects.import_zip(c3, tid2)
     assert plan2["engine"] == "construct3"
     assert "game/eventSheets/Main.json" in [f["path"] for f in plan2["files"]]
+
+
+async def test_a_strong_agent_builds_a_site_in_its_own_way_first(make_services):
+    """The owner (05.12.2026): «если модели умеют создавать приложения, игры, сайты лучше — пусть используют свои
+    методы». A site goes to an agent (Codex, Antigravity…) first; KARA does not rewrite its files, only checks."""
+    from app.cli_agents import AgentResult
+
+    def responder(messages):
+        if "Спроектируй" in messages[0]["content"]:
+            return json.dumps({"name": "site", "engine": "html5", "summary": "Сайт", "run": "открыть index.html",
+                               "files": [{"path": "index.html", "purpose": "страница"}]})
+        raise AssertionError("the free models must not write the files: " + messages[-1]["content"][:80])
+
+    class Agent:
+        name = "codex"
+
+        def __init__(self):
+            self.prompts = []
+
+        def allowed(self, task):
+            return True
+
+        async def run(self, prompt, cwd, task_id, timeout_s):
+            self.prompts.append(prompt)
+            (cwd / "index.html").write_text("<html><body>Кофейня</body></html>")
+            (cwd / "style.css").write_text("body{color:#333}")
+            return AgentResult("codex", True, "Сделал сайт кофейни: index.html и style.css")
+
+    s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=responder))
+    agent = Agent()
+    s.projects.agents = [agent]
+    tid = s.tasks.create("сделай сайт кофейни", kind="project", chat_id=OWNER)
+    s.executor.start()
+    await s.executor.run_until_idle()
+    t = s.tasks.get(tid)
+    assert t["status"] == "completed", t["error"]
+    assert "своими методами" in t["result"] and "codex" in t["result"]
+    assert "сайт кофейни" in agent.prompts[0] and "index.html" in agent.prompts[0]  # KARA's draft as a hint
+    assert {f["path"] for f in t["checkpoint"]["plan"]["files"]} == {"index.html", "style.css"}
+    with zipfile.ZipFile(t["checkpoint"]["zip"]) as z:
+        assert sorted(z.namelist()) == ["index.html", "style.css"]
+
+    eid = s.tasks.create("сделай фон тёмным", kind="project_edit", chat_id=OWNER)
+    s.tasks.checkpoint(eid, {"project": tid})
+    s.executor.wake()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    e = s.tasks.get(eid)
+    assert e["status"] == "completed", e["error"]
+    assert "своими методами" in e["result"] and len(agent.prompts) == 2

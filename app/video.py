@@ -333,6 +333,7 @@ class VideoBuilder:
         self.base = Path(base_dir)
         self.tts = tts
         self.render = renderer
+        self.native = None  # NativeMedia: Gemini's voice and Lyria's music go first when they work (services.py)
 
     @property
     def handlers(self):
@@ -394,9 +395,53 @@ class VideoBuilder:
         better["review"] = {**script["review"], "rewritten": True}
         return better
 
+    def _native_ok(self) -> bool:
+        return self.native is not None and self.native.ready() and self.tts is speak
+
+    async def _say(self, tid: int, scenes: list[dict[str, Any]], voiced: list[int], i: int, root: Path) -> None:
+        """Scene i's narration into s{i}.mp3. Gemini's voice is better than KARA's own (Edge TTS), so it goes first;
+        one video keeps one voice: if Gemini stops answering midway, the scenes already spoken are re-spoken with
+        KARA's own voice."""
+        cp = (self.tasks.get(tid) or {}).get("checkpoint") or {}
+        out = root / f"s{i:02}.mp3"
+        text = scenes[i - 1]["narration"]
+        if self._native_ok() and cp.get("voice") != "own":
+            wav = out.with_suffix(".wav")
+            try:
+                model = await self.native.speech(text, wav)
+                await run(["ffmpeg", "-y", "-i", str(wav), "-b:a", "192k", str(out)], 120)
+                wav.unlink(missing_ok=True)
+                if cp.get("voice") != "gemini":
+                    self.tasks.update_checkpoint(tid, voice="gemini")
+                    self.tasks.note(tid, "video_voice", f"голос: Gemini ({model})")
+                return
+            except PermanentError:
+                raise
+            except Exception as e:  # noqa: BLE001 — KARA's own voice takes over
+                self.tasks.update_checkpoint(tid, voice="own")
+                self.tasks.note(tid, "video_voice", f"голос Gemini недоступен ({str(e)[:150]}): свой голос")
+                for j in voiced:  # one voice per video
+                    await self.tts(scenes[j - 1]["narration"], root / f"s{j:02}.mp3")
+                    await asyncio.sleep(SCENE_PAUSE_S)
+        elif voiced and self.tts in (edge_tts, speak):
+            await asyncio.sleep(SCENE_PAUSE_S)  # Edge TTS throttles back-to-back requests
+        await self.tts(text, out)
+
     async def _music(self, script: dict[str, Any], root: Path) -> dict[str, Any] | None:
-        """Background music under CC0 / CC BY (Openverse), or None (the video then has voice only)."""
+        """Background music: Lyria RealTime writes it for the video's mood (better than a library track, free on
+        the Gemini key); else a track under CC0 / CC BY (Openverse); else None (the video has voice only)."""
         from . import assets
+        if self._native_ok():
+            wav, mp3 = root / "music.wav", root / "music.mp3"
+            try:
+                await self.native.music(f"{script.get('music') or 'calm background music'}, instrumental, "
+                                        "background for a YouTube video", 60, wav)
+                await run(["ffmpeg", "-y", "-i", str(wav), "-b:a", "192k", str(mp3)], 120)
+                wav.unlink(missing_ok=True)
+                return {"path": str(mp3), "credit": "сгенерирована Google Lyria RealTime для этого ролика",
+                        "license": "generated"}
+            except Exception:  # noqa: BLE001 — the library below
+                wav.unlink(missing_ok=True)
         for q in [script.get("music"), "calm background music", "ambient"]:
             if not q:
                 continue
@@ -497,9 +542,7 @@ class VideoBuilder:
         palette = tid % len(PALETTES)
         for i, sc in enumerate(scenes, 1):
             if i not in voiced:
-                if voiced and self.tts in (edge_tts, speak):
-                    await asyncio.sleep(SCENE_PAUSE_S)  # Edge TTS throttles back-to-back requests
-                await self.tts(sc["narration"], root / f"s{i:02}.mp3")
+                await self._say(tid, scenes, voiced, i, root)
                 voiced.append(i)
                 self.tasks.update_checkpoint(tid, voiced=voiced)
             if i not in slides:

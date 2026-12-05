@@ -104,6 +104,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     for agent in (codex, antigravity, copilot, claude_agent):
         agent.terminal = terminal
     manager.sandbox = coder.sandbox
+    projects.agents = coder.agents  # sites, apps, quick games: an agent builds them in its own way first
     deep = DeepProject(manager, tasks, coder, settings.data_dir / "projects")
     from .mega import MegaProject
     mega = MegaProject(manager, tasks, coder, settings.data_dir / "projects", db=db)
@@ -115,6 +116,9 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     camber = CamberGPU(settings, db, settings.data_dir / "camber", kaggle)  # the second GPU (docs/10-gpu.md)
     gpu = GpuRunner(manager, tasks, hub, kaggle, settings.data_dir / "projects", extra=[camber])
     remote.gpu = gpu  # game pictures from SDXL on the free GPU (app/remote.py)
+    from .native_media import NativeMedia
+    native = NativeMedia(db, settings.gemini_api_key)  # the models' own generators when better (Lyria, Gemini TTS)
+    videos.native = gpu.native = native
     from .kaggle_llm import KaggleLLM
     kaggle_llm = KaggleLLM(hub, db, kaggle)
     router.hub_llm = kaggle_llm  # Qwen 3.5 35B on the Kaggle GPU as a router model (data/models.yaml: kaggle)

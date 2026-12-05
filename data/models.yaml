@@ -23,9 +23,6 @@ providers:
   zai:
     base_url: https://api.z.ai/api/paas/v4
     key_setting: zai_api_key
-  huggingface:
-    base_url: https://router.huggingface.co/v1
-    key_setting: huggingface_api_key
   cohere:
     base_url: https://api.cohere.ai/compatibility/v1
     key_setting: cohere_api_key
@@ -258,16 +255,6 @@ models:
     rpm: 10
     rpd: 1000
     trains_on_data: true
-    cost_per_mtok_usd: 0
-  - id: hf-gpt-oss-120b
-    provider: huggingface
-    model: openai/gpt-oss-120b
-    quality: 8
-    context: 128000
-    competencies: [reasoning, coding, math, writing]
-    rpm: 10
-    rpd: 30  # a small free credit each month
-    trains_on_data: false
     cost_per_mtok_usd: 0
   - id: cohere-command-a
     provider: cohere

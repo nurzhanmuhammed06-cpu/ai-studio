@@ -6,6 +6,7 @@ import contextlib
 import logging
 import sys
 import time
+from pathlib import Path
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
@@ -282,6 +283,9 @@ async def run() -> None:
     from .self_update import mark_booted, update_dir
     mark_booted(update_dir(settings.data_dir))  # the host updater waits for this before calling an update good
     s.executor.start()
+    from . import kara_docs  # KARA's docs and code (no secrets) for every model with a terminal: /work/_kara
+    asyncio.get_running_loop().run_in_executor(None, kara_docs.refresh, Path(__file__).resolve().parents[1],
+                                               settings.data_dir / "projects")
     try:
         await s.agent_tools.start()  # the agents' server / Windows / GPU / live-chat tools (127.0.0.1 only)
     except OSError as e:

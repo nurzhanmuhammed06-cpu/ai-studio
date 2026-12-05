@@ -396,6 +396,7 @@ class GpuRunner:
         self.m, self.tasks, self.hub, self.k, self.base = manager, tasks, hub, launcher, Path(base)
         # in order: Kaggle first (30 free GPU hours a week), then any extra GPU places (none at the moment)
         self.launchers = [x for x in [launcher, *(extra or [])] if x is not None]
+        self.native = None  # NativeMedia: Lyria's music and Gemini's pictures go first when they work
 
     def _name(self, launcher) -> str:
         return getattr(launcher, "name", "kaggle")
@@ -495,11 +496,51 @@ class GpuRunner:
             params = ({"prompt": task["request"]} if op == "video" else
                       await self._params(task, op) if op in ("image", "music") else {})
             self.tasks.update_checkpoint(tid, params=params)
+        if op in ("image", "music") and not cp.get("native_failed"):
+            text = await self._native(task, op, params)
+            if text:
+                return text
         payload = {**params, "op": op, "inputs": [f.name for f in files]}
         job = await self._job(task, payload, f"gpu:{tid}", files)
         if job["status"] != "done":
             raise PermanentError(f"🎛 Видеокарта: {(job['error'] or 'задание не выполнено')[:1500]}")
         return await self._finish(task, op, params, job, files)
+
+    async def _native(self, task: dict[str, Any], op: str, params: dict[str, Any]) -> str | None:
+        """The model's own generator when it is better than KARA's GPU (app/native_media.py): Lyria for music,
+        Gemini for pictures. None → the GPU does it (the generator rests, refused, or the owner named the GPU)."""
+        from . import native_media as nm
+        n = self.native
+        if n is None or not n.ready() or nm.OWN_TOOL_RE.search(task.get("request") or ""):
+            return None
+        tid = task["id"]
+        out = self.base / f"{tid}-{op}"
+        title = params.get("title") or ""
+        try:
+            if op == "music":
+                secs = int(params.get("seconds") or 30)
+                secs = max(10, min(nm.MAX_MUSIC_S, secs))
+                wav, mp3 = out / "music.wav", out / "music.mp3"
+                await n.music(str(params.get("prompt") or task["request"]), secs, wav, bpm=params.get("bpm"))
+                upd: dict[str, Any] = {"audio": str(mp3) if await ffmpeg("-i", str(wav), "-b:a", "192k", str(mp3))
+                                       else str(wav)}
+                text = (f"🎵 {title or 'Музыка'} готова: {secs} с (Google Lyria RealTime, бесплатно — лучше "
+                        f"MusicGen и без видеокарты).\nОписание: {str(params.get('prompt', ''))[:300]}\n"
+                        "В звуке есть невидимый водяной знак Google (SynthID).")
+            else:
+                files, model = await n.image(str(params.get("prompt") or task["request"]), out,
+                                             int(params.get("count") or 1))
+                upd = {"screenshot": str(files[0])}
+                text = (f"🎨 {title or 'Картинки'} готовы: {len(files)} шт. (Gemini, {model}).\n"
+                        f"Промпт: {str(params.get('prompt', ''))[:400]}")
+        except Exception as e:  # noqa: BLE001 — KARA's GPU takes over
+            self.tasks.update_checkpoint(tid, native_failed=str(e)[:300])
+            self.tasks.note(tid, "native", f"встроенный генератор недоступен ({str(e)[:200]}): видеокарта")
+            return None
+        from .projects import make_zip
+        upd["zip"] = str(make_zip(out, self.base / f"{tid}-{op}.zip"))
+        self.tasks.update_checkpoint(tid, **upd)
+        return text
 
     async def _finish(self, task: dict[str, Any], op: str, params: dict[str, Any], job: dict[str, Any],
                       files: list[Path]) -> str:
