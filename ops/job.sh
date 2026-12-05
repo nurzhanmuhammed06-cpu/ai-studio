@@ -1,20 +1,27 @@
 # hosts: a1
-# 2026-12-05T19:12:31Z
+# 2026-12-05T19:15:56Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
-sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
 cat > /tmp/q.py <<'PY'
-import asyncio
+import asyncio, httpx, json
 from app.config import Settings
-from app.services import build_services
+s = Settings()
 async def main():
-    s = Settings()
-    sv = await build_services(s) if asyncio.iscoroutinefunction(build_services) else build_services(s)
-    from app.web import rating_view, rating_facts
-    print("facts", rating_facts(sv))
-    for r in rating_view(sv)[:8]: print(r["place"], r["id"], "q", r["quality"], "eff", r["effective"], "score", r["score"])
-    print("mode", sv.router.mode.value, "strong order:", [m.id for m in sv.router.candidates(min_quality=8)][:5])
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.post("https://api.mistral.ai/v1/chat/completions", headers={"Authorization": "Bearer " + s.mistral_api_key},
+                         json={"model": "mistral-small-latest", "messages": [{"role": "user", "content": "Столица Франции одним словом"}], "max_tokens": 10})
+        print("mistral", r.status_code, r.text[:160])
+        r = await c.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": s.gemini_api_key, "pageSize": 1000})
+        for m in r.json().get("models", []):
+            n = m["name"]; meth = m.get("supportedGenerationMethods", [])
+            if any(w in n for w in ("image", "imagen", "tts", "lyria", "veo", "audio", "live", "music")):
+                print("gem", n, meth)
+        r = await c.get("https://openrouter.ai/api/v1/models")
+        for m in r.json().get("data", []):
+            out = (m.get("architecture") or {}).get("output_modalities") or []
+            if any(x in out for x in ("image", "audio", "video")):
+                p = m.get("pricing") or {}
+                free = all(float(p.get(k) or 0) == 0 for k in ("prompt", "completion", "image", "request"))
+                print("or", m["id"], out, "FREE" if free else "paid")
 asyncio.run(main())
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -12
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -60
