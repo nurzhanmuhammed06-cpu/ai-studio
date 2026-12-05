@@ -1,7 +1,7 @@
 // KARA service worker: makes the web app installable as an app (Android, Windows, macOS).
 // It caches only the app's own shell (page, styles, script, icon); all data always comes from the server live.
-const SHELL = "bruce-shell-v1";
-const FILES = ["/", "/static/app.css", "/static/app.js", "/static/icon.svg", "/static/manifest.webmanifest"];
+const SHELL = "bruce-shell-v2";
+const FILES = ["/", "/static/app.css", "/static/app.js", "/static/icon.svg", "/static/icon-192.png", "/static/manifest.webmanifest"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== SHELL).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", (e) => {

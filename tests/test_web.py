@@ -47,6 +47,9 @@ async def test_login_required_and_wrong_password_locks(client):
     assert (await c.get("/api/convs")).status == 401
     assert (await c.get("/")).status == 200  # the page itself loads (it shows the login form)
     assert (await c.get("/sw.js")).status == 200 and (await c.get("/static/manifest.webmanifest")).status == 200
+    manifest = await (await c.get("/static/manifest.webmanifest")).json(content_type=None)
+    for icon in manifest["icons"] + [{"src": "/static/apple-touch-icon.png"}]:  # every app icon is really served
+        assert (await c.get(icon["src"])).status == 200, icon["src"]
     for _ in range(5):
         assert (await c.post("/api/login", json={"password": "nope"})).status == 401
     assert (await c.post("/api/login", json={"password": "correct horse"})).status == 429  # locked
