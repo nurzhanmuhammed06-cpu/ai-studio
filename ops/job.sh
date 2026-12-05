@@ -1,12 +1,6 @@
 # hosts: a1
-# 2026-12-05T19:33:39Z
+# 2026-12-05T19:34:54Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
-sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
-sleep 20
-echo "_kara files: $(sudo find var/projects/_kara -type f | wc -l); secrets: $(sudo find var/projects/_kara -name '.env*' | wc -l)"
-sudo docker compose exec -T sandbox sh -c 'head -5 /work/_kara/INDEX.md; ls /work/_kara | head -20'
 cat > /tmp/q.py <<'PY'
 import asyncio, time
 from pathlib import Path
