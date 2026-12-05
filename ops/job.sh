@@ -1,21 +1,36 @@
 # hosts: a1
-# 2026-12-05T02:41:42Z
+# 2026-12-05T02:47:14Z
 cd ~/ai-studio
-sudo docker compose exec -T studio python -c "
-import sqlite3,time;c=sqlite3.connect('/srv/var/studio.db');t=time.time()-48*3600
-print('== failed tasks with no model')
-for r in c.execute(\"SELECT t.id,t.kind,t.status,substr(t.goal,1,60),substr(replace(e.detail,char(10),' '),1,200),e.at FROM task_events e JOIN tasks t ON t.id=e.task_id WHERE e.at>? AND e.detail LIKE '%Нет доступной модели%' ORDER BY e.id DESC LIMIT 8\",(t,)): print(r)
-print('== settings with cooldown/limits')
-for r in c.execute(\"SELECT key, substr(value,1,300) FROM settings WHERE key LIKE '%cool%' OR key LIKE '%bench%' OR key LIKE '%limit%' OR key LIKE '%disabled%'\"): print(r)
-" </dev/null
-sudo docker compose exec -T -e PYTHONPATH=/srv studio python -c "
-from app.config import Settings
-from app.router.router import load_registry
-s=Settings()
-try:
-    ms=load_registry('data/models.yaml', s)
-except Exception as e:
-    print('load_models', e); ms=[]
-for m in ms: print(m.id, m.provider, 'q', m.quality, 'comps', m.competencies, 'rpm', m.rpm, 'rpd', m.rpd, 'cost', m.cost_per_mtok_usd)
-" </dev/null 2>&1 | tail -20
-grep -oE '^(GEMINI|GOOGLE|GROQ|CEREBRAS|OPENROUTER|GITHUB|MISTRAL|NVIDIA|SAMBANOVA|TOGETHER|HF|COHERE)[A-Z_]*=.' .env | sed 's/=.$/=<set>/' | sort -u
+sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
+for i in $(seq 1 120); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
+sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
+git log --oneline -2 | tail -1
+sleep 25
+sudo python3 - <<'PY'
+import json, re, urllib.request, http.cookiejar
+pw = re.search(r"^WEB_PASSWORD=(.*)$", open(".env").read(), re.M).group(1).strip().strip('"')
+B = "http://100.118.221.5:8787"
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def call(path, data=None):
+    req = urllib.request.Request(B + path, data=json.dumps(data).encode() if data is not None else None,
+                                 headers={"Content-Type": "application/json", "X-Bruce": "1"})
+    return json.loads(op.open(req, timeout=60).read() or b"{}")
+call("/api/login", {"password": pw}); del pw
+cid = call("/api/convs", {"title": "Тест самоулучшения 2: Camber"})["id"]
+text = ("Добавь себе GPU-место Camber (ключ CAMBER_API_KEY уже записан в .env; Lightning не используем) (cambercloud.com). У владельца бесплатный студенческий план из "
+        "GitHub Student Pack: 40 часов вычислений в месяц, GPU NVIDIA L4. Сначала изучи документацию "
+        "docs.cambercloud.com (CLI camber, вход через переменную CAMBER_API_KEY, узлы XSMALL с GPU). "
+        "Сделай в app/gpu.py класс CamberGPU по образцу LightningGPU: ключ CAMBER_API_KEY в config (в списке "
+        "секретов, владелец даст его через /setenv), CLI ставится лениво в data/camber, задание с GPU запускает "
+        "тот же boot-скрипт рабочего, после работы задание останавливается. Без ключа место молча пропускается; "
+        "если запуск заданий из CLI в документации не описан — место честно пишет в /gpu, что ждёт уточнения. "
+        "Добавь Camber в GpuRunner после Lightning, в /gpu и в docs/10-gpu.md. Ключ нигде не печатать. "
+        "Тесты с подменой CLI: успешный запуск, нет ключа, ошибка Camber → переход к следующему месту. "
+        "Никаких настоящих запусков и трат в тестах.")
+r = call(f"/api/convs/{cid}/send", {"text": text})
+print("send:", r)
+import time; time.sleep(20)
+msgs = call(f"/api/convs/{cid}/messages")
+for m in (msgs.get("messages") or msgs if isinstance(msgs, list) else msgs.get("messages", []))[-3:]:
+    print(m.get("role"), "|", str(m.get("text"))[:600])
+PY
