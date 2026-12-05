@@ -1,28 +1,26 @@
 # hosts: a1
-# 2026-12-05T16:17:44Z
+# 2026-12-05T16:23:38Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
+sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
+for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
+sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
+git log --oneline -1
 cat > /tmp/q.py <<'PY'
-import time
+import asyncio, os
+from pathlib import Path
+from app import video
+async def main():
+    await video.speak("Привет! Это проверка нового голоса KARA для роликов.", Path("/tmp/v1.mp3"))
+    print("speak ok", os.path.getsize("/tmp/v1.mp3"))
+    await video.google_tts("Это запасной голос Google. Он включается, если Microsoft не отвечает.", Path("/tmp/v2.mp3"))
+    print("google ok", os.path.getsize("/tmp/v2.mp3"), round(await video.duration_s(Path("/tmp/v2.mp3")), 1), "s")
+asyncio.run(main())
 from app.db import Database
-from app import monitor
-db = Database("/srv/var/studio.db")
-t=time.time(); monitor.stats(db, 24); print("stats %.2fs" % (time.time()-t))
-print(db.all("SELECT count(*) n FROM model_calls")[0], db.all("SELECT count(*) n FROM usage")[0])
-print(db.all("SELECT sql FROM sqlite_master WHERE tbl_name IN ('model_calls','usage') AND type='index'"))
-t=time.time(); db.all("SELECT * FROM usage WHERE ts > ?", (time.time()-86400,)) if 0 else None
-import os; print("db size MB", os.path.getsize("/srv/var/studio.db")//2**20)
+from app.config import Settings
+from app.gpu import CamberGPU
+db = Database("/srv/var/studio.db"); s = Settings()
+CamberGPU(s, db, s.data_dir / "camber", None)._ask_owner_for_plan()
+from app import owner_requests as o
+for r in o.open_requests(db): print("open:", r["id"], r["title"])
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -8
-for i in 1 2 3; do sudo docker compose exec -T studio python -c "
-import time,urllib.request
-t=time.time()
-try: urllib.request.urlopen('http://127.0.0.1:8080/api/models', timeout=30)
-except Exception as e: print(type(e).__name__, str(e)[:80])
-print('api %.2fs'%(time.time()-t))"; done
-sudo docker compose exec -T studio python -c "
-import time,urllib.request
-for u in ('/api/feed','/api/live','/api/limits'):
-  t=time.time()
-  try: urllib.request.urlopen('http://127.0.0.1:8080'+u, timeout=30)
-  except Exception as e: pass
-  print(u,'%.2fs'%(time.time()-t))"
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -6
