@@ -158,3 +158,23 @@ def test_proposal_is_found_inside_wrappers_and_garbage_is_not_nothing_to_improve
     from app.cli_agents import AntigravityAgent
     pretty = json.dumps({"response": '{"title":"Y"}', "x": 1}, indent=2)
     assert AntigravityAgent.parse(None, pretty) == '{"title":"Y"}'
+
+
+def test_the_same_idea_with_other_numbers_is_not_written_again(db):
+    """The owner (05.12.2026): the plan had the same items three times — only the numbers in them differed."""
+    a = "Добавить в app/video.py альтернативный TTS-фолбэк при NoAudioReceived (video: 1/3 готово, 2 провала)"
+    b = "Добавить альтернативный TTS-фолбэк в app/video.py при NoAudioReceived (video: 2/5 готово, 3 провала)"
+    c = "Проанализировать и сократить причины 11 событий handoff на границе app/intent.py, app/dispatch.py и app/router"
+    d = "Проанализировать и сократить причины 27 событий handoff на границе app/intent.py, app/dispatch.py и app/router"
+    assert up.same_idea(a, b) and up.same_idea(c, d) and not up.same_idea(a, c)
+    first = up.add_bruce_ideas(db, [a, c])
+    assert len(first) == 2 and up.add_bruce_ideas(db, [b, d]) == []
+    assert [i["text"] for i in up.ideas(db)] == [b, d]  # the waiting items got the fresher numbers
+    # duplicates already in the plan (written before this fix) are folded into the earliest item
+    n1 = up.add_idea(db, a, source="bruce")
+    n2 = up.add_idea(db, "Добавить в app/video.py альтернативный TTS-фолбэк при NoAudioReceived (video: 0/2)",
+                     source="bruce")
+    up.add_idea(db, "мой пункт про TTS-фолбэк в app/video.py при NoAudioReceived", source="владелец")
+    pairs = up.dedupe_plan(db)
+    assert sorted(pairs) == sorted([(n1, first[0]), (n2, first[0])])
+    assert len([i for i in up.ideas(db) if "TTS" in i["text"]]) == 2  # KARA's one + the owner's own

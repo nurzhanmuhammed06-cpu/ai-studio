@@ -434,20 +434,68 @@ def _step_no(i: dict[str, Any]) -> int:
     return int(m.group(1)) if m else int(i["n"])
 
 
+SAME_IDEA = 0.55  # share of common words above which two ideas are the same one
+
+
+def _idea_words(text: str) -> set[str]:
+    """Words of an idea without numbers: «9 событий handoff» and «27 событий handoff» are the same idea."""
+    return {w for w in re.findall(r"[a-zа-яё_]+", (text or "").lower()) if len(w) > 2}
+
+
+def _idea_key(text: str) -> str:
+    return " ".join(sorted(_idea_words(text))) or (text or "").strip().lower()
+
+
+def same_idea(a: str, b: str) -> bool:
+    wa, wb = _idea_words(a), _idea_words(b)
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= SAME_IDEA
+
+
 def add_bruce_ideas(db, texts: Any) -> list[int]:
-    """Ideas the cycle found for later: queued at the end, marked as KARA's (the owner sees and may dismiss them)."""
+    """Ideas the cycle found for later: queued at the end, marked as KARA's (the owner sees and may dismiss them).
+    An idea already waiting in the plan (the same words, other numbers) is not added again: the waiting item gets
+    the fresher text instead (the owner, 05.12.2026: the same item was written three times)."""
     if not isinstance(texts, list):
         return []
-    have = {i["text"].strip().lower() for i in plan(db)}
+    items = plan(db)
+    done = {_idea_key(i["text"]) for i in items}
     queued = sum(1 for i in ideas(db) if i.get("source") == "bruce")
     out = []
     for t in texts[:NEXT_MAX]:
         t = str(t or "").strip()
-        if not t or t.lower() in have or queued >= BRUCE_QUEUED_MAX:
+        if not t:
+            continue
+        twin = next((i for i in items if i.get("status") in OPEN and same_idea(i["text"], t)), None)
+        if twin:
+            if twin.get("source") != "владелец" and twin.get("status") == "queued":
+                update_item(db, twin["n"], text=t[:1000])
+            continue
+        if _idea_key(t) in done or queued >= BRUCE_QUEUED_MAX:
             continue
         out.append(add_idea(db, t, source="bruce", priority="low"))
+        items = plan(db)
         queued += 1
     return out
+
+
+def dedupe_plan(db) -> list[tuple[int, int]]:
+    """Removes waiting KARA ideas that repeat an earlier waiting one: the earlier item stays (its place in the
+    queue) and takes the newest text. Returns (removed, kept) pairs."""
+    items = plan(db)
+    pairs = []
+    waiting = [i for i in items
+               if i.get("status") == "queued" and i.get("source") != "владелец" and not i.get("parent")]
+    for k, i in enumerate(waiting):
+        if i.get("status") != "queued":
+            continue
+        for j in waiting[k + 1:]:
+            if j.get("status") == "queued" and same_idea(i["text"], j["text"]):
+                i["text"] = j["text"]
+                j["status"], j["result"], j["finished_at"] = "dismissed", f"повтор пункта {i['n']}", time.time()
+                pairs.append((int(j["n"]), int(i["n"])))
+    if pairs:
+        _save(db, items)
+    return pairs
 
 
 STATUS_RU = {"queued": "🕓 в очереди", "working": "⚙️ в работе", "dismissed": "✕ убрано", "deployed": "✅ выкачено", "kept": "🟢 прижилось", "reverted": "↩️ откачено", "rejected": "🚫 отклонено",
