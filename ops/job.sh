@@ -1,8 +1,7 @@
 # hosts: a1
-# 2026-12-05T14:21:37Z
+# 2026-12-05T14:22:29Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-sudo docker inspect ai-studio-studio-1 --format 'restarts={{.RestartCount}} started={{.State.StartedAt}}'
-git log --oneline -5
-sudo docker compose logs --since 2h studio 2>&1 | grep -iE "kernels|kaggle|Traceback|Error|starting|shutdown|upgrade" | tail -40 | cut -c1-300
-ls -la var/update/ 2>/dev/null | tail -5
-sudo cat var/update/result.json 2>/dev/null | head -c 600
+free -g | head -2; df -h / | tail -1; grep -o -m1 'asimddp\|dotprod' /proc/cpuinfo | head -1; nproc
+cd ~ && (test -d colibri || git clone -q --depth 1 https://github.com/JustVugg/colibri) && cd colibri && git log --oneline -1
+ls; ls c | head -40
+sed -n 1,80p c/setup.sh 2>/dev/null | head -80
