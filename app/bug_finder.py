@@ -38,6 +38,7 @@ SAFE_COMMANDS = ("/help", "/status", "/health", "/tasks", "/approvals", "/models
                  "/schedule", "/upgrade", "/claude_status", "/vm")
 FAILED_REPLY = ("Команда не выполнилась", "Traceback", "Internal Server Error")
 CONV_TITLE = "🔎 Bug finder"
+UI_VIEWS = ("chat", "tasks", "plan", "monitor", "live", "models", "settings")
 MANUAL = "по команде"
 AFTER_START = "после запуска: проверяю новую версию"
 TEST_CONV_TITLE = "🔎 Bug finder: проверка (удалится сама)"
@@ -250,7 +251,7 @@ class BugFinder:
             await page.click("#loginForm button")
             await page.wait_for_selector("#app:not(.hidden)", timeout=20_000)
             logged_in["v"] = True
-            for view in ("chat", "tasks", "plan", "monitor", "models", "settings"):
+            for view in UI_VIEWS:
                 self.checked += 1
                 if opts.get("is_mobile"):
                     await page.click("#menuBtn")
@@ -259,9 +260,18 @@ class BugFinder:
                 await page.wait_for_timeout(900)
                 if await page.locator(f"#view-{view}").is_hidden():
                     errors.append(f"вкладка «{view}» не открылась")
-            wide = await page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2")
-            if wide:
-                errors.append("страница шире экрана (горизонтальная прокрутка)")
+                    continue
+                if await page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2"):
+                    errors.append(f"вкладка «{view}» шире экрана (горизонтальная прокрутка)")
+                if view == "tasks":  # the task card too: the most used window
+                    await page.click('#taskFilter [data-f="all"]')
+                    await page.wait_for_timeout(600)
+                    row = page.locator("#taskList [data-open-task]").first
+                    if await row.count():
+                        self.checked += 1
+                        await row.click()
+                        await page.wait_for_selector("#modal:not(.hidden)", timeout=10_000)
+                        await page.click("#modalClose")
         except Exception as e:  # noqa: BLE001
             errors.append(f"интерфейс не прошёл проверку: {type(e).__name__}: {str(e)[:300]}")
         finally:

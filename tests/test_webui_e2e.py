@@ -356,6 +356,13 @@ async def test_live_view_shows_what_each_model_does_right_now(app):
         roster = await page.inner_text("#liveRoster")
         assert "groq-gpt-oss" in roster and "Сначала нужно поле" in roster and "Игра змейка" in roster
         assert await page.inner_text("#badgeLive") == "1"
+        # «Остановить» on the card cancels the whole task (the fixture answers confirm() with «OK»)
+        await page.click(f'.live-card [data-cancel="{tid}"]')
+        for _ in range(100):
+            if s.tasks.get(tid)["status"] == "cancelled":
+                break
+            await asyncio.sleep(0.05)
+        assert s.tasks.get(tid)["status"] == "cancelled"
     finally:
         monitor.live_end(lid)
     await page.wait_for_selector("#liveBusy >> text=Bruce свободен")
