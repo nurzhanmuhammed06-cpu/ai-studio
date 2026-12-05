@@ -1,19 +1,14 @@
 # hosts: a1
-# 2026-12-05T03:22:54Z
+# 2026-12-05T03:24:06Z
 cd ~/ai-studio
-sudo docker compose exec -T studio sh -c 'codex login status 2>&1 | head -3; ls -la ${CODEX_HOME:-$HOME/.codex} 2>/dev/null | grep -c auth; python3 - <<PY
-import json,os,base64
-p=os.path.join(os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex")),"auth.json")
-try:
-    d=json.load(open(p)); t=(d.get("tokens") or {}).get("id_token","")
-    pl=json.loads(base64.urlsafe_b64decode(t.split(".")[1]+"==")) if t else {}
-    a=pl.get("https://api.openai.com/auth",{})
-    print("auth mode:", d.get("auth_mode") or ("apikey" if d.get("OPENAI_API_KEY") else "chatgpt"), "| plan:", a.get("chatgpt_plan_type"))
-except Exception as e: print("auth.json:", type(e).__name__)
-PY' </dev/null
-sudo docker compose exec -T studio python -c "
-import sqlite3;c=sqlite3.connect('/srv/var/studio.db')
-for r in c.execute(\"SELECT id,status,substr(request,1,70) FROM tasks WHERE kind='upgrade' AND id>=79 ORDER BY id\"): print(r)
-for r in c.execute(\"SELECT task_id,event,substr(replace(coalesce(detail,''),char(10),' '),1,200),datetime(at,'unixepoch') FROM task_events WHERE task_id>=79 AND event IN ('agent_start','handoff','exam','agent_step','completed','failed') ORDER BY id DESC LIMIT 10\"): print(r)
-for r in c.execute(\"SELECT model,source,ok,datetime(at,'unixepoch') FROM model_calls WHERE task_id>=79 ORDER BY id DESC LIMIT 6\"): print(r)
-" </dev/null
+T=$(mktemp -d); git archive HEAD | tar -x -C "$T"
+sudo timeout 1500 docker compose run --rm --no-deps -T -u 0 --entrypoint bash -v "$T:/work" -w /work sandbox -c '
+python -m venv /tmp/v >/dev/null && /tmp/v/bin/pip install -q --disable-pip-version-check -r requirements-dev.txt >/tmp/pip.log 2>&1 || tail -5 /tmp/pip.log
+echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"; ls /opt/pw-browsers 2>&1 | head
+start=$(date +%s)
+timeout 700 /tmp/v/bin/python -m pytest -p no:cacheprovider -o addopts="" -v --durations=15 2>&1 > /tmp/out.txt; echo "pytest rc $? after $(( $(date +%s)-start ))s"
+grep -cE "PASSED|FAILED|ERROR" /tmp/out.txt; tail -5 /tmp/out.txt | cut -c1-200
+echo "## last tests started"; grep -E "::" /tmp/out.txt | tail -4 | cut -c1-200
+echo "## slowest"; sed -n "/slowest/,/====/p" /tmp/out.txt | head -18 | cut -c1-160
+' </dev/null
+sudo rm -rf "$T"
