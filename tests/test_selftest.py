@@ -37,3 +37,19 @@ async def test_a_broken_part_is_a_failed_check_not_a_crash(make_services):
     assert res["модели"][0] == "fail"           # every model failed: reported, the other checks still ran
     assert res["саморефлексия"][0] == "ok"
     assert "❌ модели" in selftest.report([(st, n, d) for n, (st, d) in res.items()])
+
+
+async def test_daily_self_check_tells_only_new_problems(make_services):
+    """Plan 6.3: once a day; the owner hears about a problem when it appears, not every day while it lasts."""
+    s, _ = make_services([spec("p", "p")], FakeLLM(responder=lambda m: "ок"))
+    T = 1.8e9
+    s.manager.sandbox = FakeSandbox(code=1)  # the sandbox is broken
+    assert selftest.due(s.db, now=T)
+    msg = await selftest.daily(s, now=T)
+    assert msg and "песочница" in msg and "/selftest" in msg and "веб и интерфейс" not in msg
+    assert not selftest.due(s.db, now=T + 3600) and selftest.due(s.db, now=T + selftest.DAILY_S)
+    assert await selftest.daily(s, now=T + 1000) is None  # still broken, already told
+    s.manager.sandbox = FakeSandbox()  # fixed
+    assert await selftest.daily(s, now=T + 2000) is None
+    s.manager.sandbox = FakeSandbox(code=1)  # broken again: a new problem
+    assert "песочница" in (await selftest.daily(s, now=T + 3000) or "")

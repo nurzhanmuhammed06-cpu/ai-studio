@@ -164,6 +164,22 @@ async def bugfinder_watch(s, bot: Bot, interval_s: float = 60) -> None:
             log.exception("bug finder patrol failed")
 
 
+async def selftest_watch(s, bot: Bot, interval_s: float = 900) -> None:
+    """Self-diagnosis once a day (plan 6.3, app/selftest.py): the owner hears only about new problems."""
+    from . import selftest
+    await asyncio.sleep(1800)  # not in the busy minutes after a start (the bug finder patrols then)
+    while True:
+        try:
+            busy = s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running'")["n"]
+            if selftest.due(s.db) and not busy:
+                msg = await selftest.daily(s)
+                if msg:
+                    await tell_owner(s, bot, msg)
+        except Exception:  # noqa: BLE001
+            log.exception("daily self-check failed")
+        await asyncio.sleep(interval_s)
+
+
 async def reflect_watch(s, interval_s: float = 600) -> None:
     """Self-reflection (app/reflect.py): once a day Bruce reviews what went wrong and writes lessons."""
     from . import reflect
@@ -224,7 +240,7 @@ async def run() -> None:
         log.warning("agent tools not started: %s", e)
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
                         upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot),
-                        reflect_watch(s))
+                        reflect_watch(s), selftest_watch(s, bot))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve

@@ -145,6 +145,31 @@ def report(results: list[Check]) -> str:
     return head + "\n\n" + "\n".join(f"{ICON[st]} {name}: {detail}" for st, name, detail in results)
 
 
+DAILY_S = 24 * 3600
+DAILY_SKIP = ("веб и интерфейс",)  # the bug finder patrols the web on its own schedule
+
+
+def due(db, now: float | None = None) -> bool:
+    now = now or time.time()
+    return now - float(db.get_setting("selftest_daily_at") or 0) >= DAILY_S
+
+
+async def daily(s, now: float | None = None) -> str | None:
+    """Plan 6.3, self-diagnosis once a day: the owner hears only about problems that are new since the last
+    day (a disk filling up, a worker gone, the sandbox without its browser); the full report is in /selftest."""
+    now = now or time.time()
+    results = await run(s, skip=DAILY_SKIP)
+    s.db.set_setting("selftest_daily_at", now)
+    bad = {f"{name}: {detail}"[:300] for st, name, detail in results if st == "fail"}
+    seen = set(s.db.get_setting("selftest_daily_bad") or [])
+    s.db.set_setting("selftest_daily_bad", sorted({b.split(":", 1)[0] for b in bad}))
+    fresh = sorted(b for b in bad if b.split(":", 1)[0] not in seen)
+    if not fresh:
+        return None
+    return ("🩺 Ежедневная самопроверка нашла новое:\n" + "\n".join(f"❌ {b}" for b in fresh) +
+            "\n\nПолный отчёт: /selftest")
+
+
 _running: dict[int, Any] = {}
 
 
