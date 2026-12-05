@@ -158,3 +158,21 @@ async def test_settings_home_and_files_in_the_web_app(client, tmp_path):
     home = await (await c.get("/api/home")).json()
     assert home["today"]["done"] == 1 and home["work"]["limit"] == 6 and home["name"] == "Ника"
     assert home["recent"][0]["id"] == tid and home["files"] == 1
+
+
+async def test_a_paid_model_without_a_budget_is_shown_as_off(client):
+    """The owner, 05.12.2026: «раз уж дипсик платный, то почему он в веб-приложении стоит?» — it stays listed
+    (ready for a budget) but is marked off and is not counted in the free allowance."""
+    c, s = client
+    from .conftest import spec as mk
+    paid = mk("deep", "d")
+    paid.cost_per_mtok_usd = 0.6
+    s.router.models.append(paid)
+    assert "бюджет $0" in s.router.off_reason(paid)
+    assert "deep" not in {m.id for m in s.router.candidates()}
+    lim = await (await c.get("/api/limits")).json()
+    row = next(m for m in lim["models"] if m["id"] == "deep")
+    assert row["off"] and "бюджет" in row["off"]
+    assert next(m for m in lim["models"] if m["id"] == "p")["off"] is None
+    mods = await (await c.get("/api/models")).json()
+    assert next(m for m in mods["models"] if m["id"] == "deep")["off"]

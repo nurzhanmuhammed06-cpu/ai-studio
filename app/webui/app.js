@@ -531,16 +531,16 @@ async function loadLimits() {
 // every model's remaining allowance as a card: visible on a phone without scrolling the wide table (06.12.2026)
 function renderLimitLeft() {
   const d = S.limits; if (!d) return;
-  const order = (m) => (m.local ? 2 : 0) + (m.state === "paused" || m.left === 0 ? 1 : 0);
+  const order = (m) => (m.off ? 4 : 0) + (m.local ? 2 : 0) + (m.state === "paused" || m.left === 0 ? 1 : 0);
   const ms_ = [...d.models].sort((a, b) => order(a) - order(b) || (b.left / (b.rpd || 1)) - (a.left / (a.rpd || 1)) || a.id.localeCompare(b.id));
   $("#limitLeft").innerHTML = ms_.map((m) => {
     const pct = m.rpd ? Math.round(100 * m.left / m.rpd) : 100;
-    const lvl = m.local ? "" : pct <= 10 ? "bad" : pct <= 35 ? "warn" : "ok";
-    const st = m.state === "paused" ? `пауза, вернётся через ${left(Date.now() / 1000 + m.resume_in_s)}`
+    const lvl = m.off ? "off" : m.local ? "" : pct <= 10 ? "bad" : pct <= 35 ? "warn" : "ok";
+    const st = m.off ? m.off : m.state === "paused" ? `пауза, вернётся через ${left(Date.now() / 1000 + m.resume_in_s)}`
       : m.left === 0 && !m.local ? (m.free_at ? `исчерпан, место освободится ${back(m.free_at)}` : "исчерпан на сутки")
       : `в минуту: ${m.minute} из ${m.rpm}`;
     return `<div class="lcard ${lvl}"><div class="lh"><b>${esc(m.id)}</b><span class="muted small">${esc(m.provider)}</span></div>
-      <div class="lnum">${m.local ? "без лимита" : `<b>${m.left}</b> из ${m.rpd}`}</div>
+      <div class="lnum">${m.off ? "не используется" : m.local ? "без лимита" : `<b>${m.left}</b> из ${m.rpd}`}</div>
       <div class="lbar"><i style="width:${m.local ? 100 : pct}%"></i></div><div class="muted small">${st}</div></div>`;
   }).join("") || '<div class="muted">Нет подключённых моделей.</div>';
 }
@@ -552,10 +552,10 @@ function renderLimitModels() {
   const rows = d.models.filter((m) => !f || (m.id + " " + m.provider + " " + m.model).toLowerCase().includes(f));
   const key = { used: (m) => -(m.day / (m.rpd || 1)), left: (m) => -m.left, day: (m) => -m.day, provider: (m) => m.provider + m.id };
   rows.sort((a, b) => { const x = key[sort](a), y = key[sort](b); return x < y ? -1 : x > y ? 1 : 0; });
-  const st = (m) => m.state === "paused" ? `<span style="color:var(--warn,#e0a030)">пауза ${left(Date.now() / 1000 + m.resume_in_s)}</span><br><span class="muted">${esc(KIND_RU[m.kind] || m.kind || "")}</span>`
+  const st = (m) => m.off ? `<span class="muted">${esc(m.off)}</span>` : m.state === "paused" ? `<span style="color:var(--warn,#e0a030)">пауза ${left(Date.now() / 1000 + m.resume_in_s)}</span><br><span class="muted">${esc(KIND_RU[m.kind] || m.kind || "")}</span>`
     : m.left === 0 && !m.local ? `<span style="color:var(--bad)">лимит на сутки</span>${m.free_at ? `<br><span class="muted">место освободится ${back(m.free_at)}</span>` : ""}`
     : m.kind === "ok" || m.state === "ready" ? "✓ работает" : m.state === "untested" || !m.state ? '<span class="muted">ещё не вызывалась</span>' : esc(KIND_RU[m.kind] || m.kind);
-  $("#limitModels").innerHTML = "<tr><th>Модель</th><th>В минуту</th><th>За час</th><th>За сутки · осталось</th><th>Токены (вход / выход)</th><th>Ошибки · из них лимиты</th><th>Скорость</th><th>Состояние</th></tr>" + rows.map((m) => `<tr>
+  $("#limitModels").innerHTML = "<tr><th>Модель</th><th>В минуту</th><th>За час</th><th>За сутки · осталось</th><th>Токены (вход / выход)</th><th>Ошибки · из них лимиты</th><th>Скорость</th><th>Состояние</th></tr>" + rows.map((m) => `<tr${m.off ? ' class="off"' : ""}>
       <td><b>${esc(m.id)}</b>${m.local ? ' <span class="pill">локальная</span>' : ""}${m.paid ? ` <span class="pill">платная $${m.price}/млн</span>` : ""}${m.trains_on_data ? ' <span class="pill" title="провайдер может учиться на запросах">данные</span>' : ""}<div class="muted small">${esc(m.provider)} · ${esc(m.model)} · контекст ${num(m.context)}</div></td>
       <td>${m.minute} / ${m.rpm}${bar(m.minute, m.rpm)}</td><td>${m.hour}</td>
       <td>${m.day} / ${m.rpd} · <b>${m.local ? "∞" : m.left}</b>${bar(m.day, m.rpd)}</td>
@@ -603,10 +603,10 @@ async function loadModels() {
   const stateRu = { paused: "пауза", ok: "в порядке", ready: "готова", untested: "ещё не вызывалась", rate_limit: "лимит", error: "ошибка" };
   $("#modelCards").innerHTML = d.models.sort((a, b) => b.stats.calls - a.stats.calls || b.quality - a.quality).map((m) => {
     const hs = m.health.state || "untested", dot = hs === "paused" ? (["auth", "unsupported"].includes(m.health.kind) ? "bad" : "warn") : hs === "ok" || hs === "ready" || m.stats.calls ? "on" : "";
-    return `<div class="mcard" data-model="${esc(m.id)}"><div class="h"><span class="dot ${dot}"></span><span>${esc(m.id)}</span>${m.local ? '<span class="pill">локальная</span>' : ""}</div>
+    return `<div class="mcard${m.off ? " off" : ""}" data-model="${esc(m.id)}"><div class="h"><span class="dot ${dot}"></span><span>${esc(m.id)}</span>${m.local ? '<span class="pill">локальная</span>' : ""}</div>
       <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="качество ${m.quality}"><i style="width:${m.quality * 10}%"></i></div>
       <div class="nums"><div><b>${m.stats.calls}</b>вызовов</div><div><b>${m.stats.failed}</b>ошибок</div><div><b>${ms(m.stats.avg_ms)}</b>в среднем</div></div>
-      <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · учится на данных" : ""}${m.health.effective_quality !== undefined && m.health.effective_quality < m.health.quality ? ` · <span style="color:var(--bad)" title="рейтинг по фактам: за сутки ошибок ${Math.round(100 * m.health.fail_24h)}% из ${m.health.calls_24h} вызовов">рейтинг q${m.health.effective_quality} (ошибок ${Math.round(100 * m.health.fail_24h)}%)</span>` : ""}</div>
+      <div class="muted small">${m.off ? esc(m.off) : stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · учится на данных" : ""}${m.health.effective_quality !== undefined && m.health.effective_quality < m.health.quality ? ` · <span style="color:var(--bad)" title="рейтинг по фактам: за сутки ошибок ${Math.round(100 * m.health.fail_24h)}% из ${m.health.calls_24h} вызовов">рейтинг q${m.health.effective_quality} (ошибок ${Math.round(100 * m.health.fail_24h)}%)</span>` : ""}</div>
       ${m.health.last_error ? `<div class="small" style="color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.health.last_error)}</div>` : ""}${m.health.was_error ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(m.health.was_error)}">была ошибка ${ago(m.health.error_at)}: ${esc(m.health.was_error)}</div>` : ""}</div>`;
   }).join("");
   await loadCalls(true);

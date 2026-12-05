@@ -385,7 +385,7 @@ def limits_view(s, now: float | None = None) -> dict[str, Any]:
             free_at = (oldest["at"] if oldest else u["first"]) + 86400
         models.append({"id": m.id, "provider": m.provider, "model": m.model, "local": m.local,
                        "quality": m.quality, "context": m.context, "trains_on_data": m.trains_on_data,
-                       "paid": m.cost_per_mtok_usd > 0, "price": m.cost_per_mtok_usd,
+                       "off": r.off_reason(m), "paid": m.cost_per_mtok_usd > 0, "price": m.cost_per_mtok_usd,
                        "minute": sum(1 for t in q if now - t <= 60), "rpm": m.rpm,
                        "hour": int(hour.get((m.provider, m.model), 0)),
                        "day": n, "rpd": m.rpd, "left": max(0, m.rpd - n), "free_at": free_at,
@@ -403,7 +403,8 @@ def limits_view(s, now: float | None = None) -> dict[str, Any]:
         p["failed"] += int(u.get("bad") or 0)
         p["tokens"] += int(u.get("pin") or 0) + int(u.get("pout") or 0)
         p["paused"] += 1 if h.get("state") == "paused" else 0
-    total_left = sum(x["left"] for x in models if not x["paid"] and not x["local"] and x["state"] != "paused")
+    total_left = sum(x["left"] for x in models if not x["off"] and not x["paid"] and not x["local"]
+                     and x["state"] != "paused")
 
     def last_limit(name: str) -> str | None:
         row = db.one("SELECT COALESCE(error, '') || ' ' || COALESCE(output, '') AS t FROM model_calls "
@@ -986,7 +987,8 @@ class WebApp:
         for m in r.models:
             models.append({"id": m.id, "provider": m.provider, "model": m.model, "quality": m.quality,
                            "competencies": m.competencies, "rpm": m.rpm, "rpd": m.rpd, "local": m.local,
-                           "trains_on_data": m.trains_on_data, "health": health.get(m.id, {}),
+                           "trains_on_data": m.trains_on_data, "off": r.off_reason(m),
+                           "health": health.get(m.id, {}),
                            "stats": st.get(m.id, {"calls": 0, "failed": 0, "avg_ms": 0, "last": None})})
         known = {m["id"] for m in models}
         brains = {"chatgpt": "ChatGPT (ваша подписка)", "antigravity": "Antigravity (Google)",

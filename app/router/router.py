@@ -335,7 +335,7 @@ class ModelRouter:
                 continue
             if competency == "vision" and "vision" not in m.competencies:
                 continue  # a picture cannot go to a text-only model
-            if m.cost_per_mtok_usd > 0 and self.month_cost() >= self.monthly_budget_usd:
+            if self.off_reason(m):
                 continue
             if self._cooldown_until.get(m.id, 0) > now:
                 continue
@@ -379,6 +379,15 @@ class ModelRouter:
             (m.provider, m.model, now - 86400),
         )["n"]
         return day < m.rpd
+
+    def off_reason(self, m: ModelSpec) -> str | None:
+        """Why a model is not used at all now (shown in the web app), else None."""
+        if m.cost_per_mtok_usd > 0 and self.month_cost() >= self.monthly_budget_usd:
+            b = self.monthly_budget_usd or 0
+            return f"выключена: платная, бюджет ${b:g}" + (" (нужно ваше «Да, бюджет $N»)" if not b else " исчерпан")
+        if m.local and not m.hub and not self.local_on():
+            return "выключена в настройках"
+        return None
 
     def month_cost(self) -> float:
         start = time.time() - 30 * 86400

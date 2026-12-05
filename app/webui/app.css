@@ -523,3 +523,6 @@ input[type=range] { padding: 0; accent-color: var(--accent); width: min(220px, 4
 .sidebar { overflow-y: auto; }
 .nav a { padding: 7px 10px; }
 .convs { flex: 1 0 auto; min-height: 180px; overflow: visible; }
+
+/* models KARA does not use now (paid with budget 0, local switched off) */
+.mcard.off, .lcard.off, tr.off { opacity: .5; }
