@@ -1,5 +1,5 @@
 # hosts: a1
-# 2026-12-05T08:36:12Z
+# 2026-12-05T09:01:31Z
 cd ~/ai-studio
 echo "## update"; sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
 for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
