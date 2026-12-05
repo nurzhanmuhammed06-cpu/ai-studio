@@ -462,3 +462,74 @@ async def test_weakening_tests_needs_the_owners_yes(make_services, tmp_path):
     finally:
         await s.executor.stop()
     assert "отклонено" in s.tasks.get(tid)["result"] and "владелец не разрешил" in s.tasks.get(tid)["result"]
+
+
+@pytest.mark.asyncio
+async def test_synthetic_canary_when_there_are_too_few_own_tasks(make_services):
+    """Plan 2.5: a personal bot often has fewer than 4 tasks in the watch, so the share of failures says nothing.
+    Then the live self-checks run again; one that passed before the deploy and fails now → revert."""
+    s, _ = make_services([spec("p", "p", comps=("reasoning",))])
+    d = su.update_dir(s.settings.data_dir)
+    d.mkdir(parents=True)
+    (d / "installed").write_text("1")
+    results = {"now": ["веб и интерфейс"]}
+
+    async def fake_probe():
+        return results["now"]
+    s.upgrade.probe = fake_probe
+    t0 = time.time()
+
+    def arm(base):
+        s.db.set_setting("upgrade_canary", {"task": 1, "title": "Правка веба", "rev": "ccc", "since": t0,
+                                            "base_rate": 0.0, "base_n": 0, "len": 60, "base_probe": base})
+    # before the watch is over: nothing runs
+    arm([])
+    assert await up.canary_probe(s, now=t0 + 10) is False and up.tick(s, now=t0 + 10) is None
+    # watch over, one own task only: tick waits for the probe instead of deciding by one task
+    x = s.tasks.create("t", chat_id=OWNER)
+    s.db.execute("UPDATE tasks SET status='completed', updated_at=? WHERE id=?", (t0 + 5, x))
+    assert up.tick(s, now=t0 + 61) is None and s.db.get_setting("upgrade_canary") is not None
+    assert await up.canary_probe(s, now=t0 + 61) is True
+    assert await up.canary_probe(s, now=t0 + 62) is False  # once
+    msg = up.tick(s, now=t0 + 62)
+    assert msg and "откатываю" in msg and "веб и интерфейс" in msg
+    assert json.loads((d / "request.json").read_text())["rev"] == "ccc"
+    (d / "request.json").unlink()
+    # a check that was already failing before the change is not the change's fault
+    arm(["веб и интерфейс"])
+    assert await up.canary_probe(s, now=t0 + 61) is True
+    assert up.tick(s, now=t0 + 62) is None and not (d / "request.json").exists()
+    assert up.journal(s.db)[-1]["status"] == "kept"
+    # the probe itself crashes: no verdict from it, the change stays
+    async def broken():
+        raise RuntimeError("нет сети")
+    s.upgrade.probe = broken
+    arm([])
+    assert await up.canary_probe(s, now=t0 + 61) is True
+    assert up.tick(s, now=t0 + 62) is None and not (d / "request.json").exists()
+    # no baseline (old canary records, or the probe failed before the deploy): judged by tasks as before
+    arm(None)
+    assert await up.canary_probe(s, now=t0 + 61) is False
+    assert up.tick(s, now=t0 + 62) is None and up.journal(s.db)[-1]["status"] == "kept"
+    # enough own tasks: the share of failures decides, the probe is not needed
+    s.upgrade.probe = fake_probe
+    arm([])
+    for i in range(4):
+        y = s.tasks.create(f"u{i}", chat_id=OWNER)
+        s.db.execute("UPDATE tasks SET status='completed', updated_at=? WHERE id=?", (t0 + 6, y))
+    assert await up.canary_probe(s, now=t0 + 61) is False
+    assert up.tick(s, now=t0 + 62) is None and up.journal(s.db)[-1]["status"] == "kept"
+
+
+@pytest.mark.asyncio
+async def test_probe_runs_only_the_code_checks(make_services, monkeypatch):
+    from app import selftest
+    s, _ = make_services([spec("p", "p", comps=("reasoning",))])
+    seen = {}
+
+    async def fake_run(_s, skip=()):
+        seen["skip"] = skip
+        return [("fail", "модели", "x"), ("ok", "база данных", ""), ("warn", "песочница", "")]
+    monkeypatch.setattr(selftest, "run", fake_run)
+    assert await up.probe(s) == ["модели"]
+    assert "рабочие" in seen["skip"] and "диск и память" in seen["skip"] and "модели" not in seen["skip"]

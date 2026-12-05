@@ -182,6 +182,10 @@ async def upgrade_watch(s, bot: Bot, interval_s: float = 300) -> None:
     from . import bugs, upgrade
     owner = s.settings.owner_telegram_ids[0]
     while True:
+        try:
+            await upgrade.canary_probe(s)  # the synthetic canary: before tick() decides keep / revert
+        except Exception:  # noqa: BLE001
+            log.exception("synthetic canary failed")
         for tick in (bugs.tick, upgrade.tick):
             try:
                 msg = tick(s)

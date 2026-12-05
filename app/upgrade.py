@@ -15,7 +15,10 @@ One cycle (a task of kind "upgrade", started by the schedule, /upgrade now, or a
 6. check    — the change as a patch: not empty, not huge, no secrets, text files only; a second model reviews it;
 7. deploy   — the patch goes to the host watchdog (scripts/wayne_updater.sh, installed outside the repository):
               git apply + commit, rebuild, restart; a version that does not start is rolled back by the host;
-8. canary   — for CANARY_S the share of failed tasks is compared with the week before; worse → the host reverts
+8. canary   — for CANARY_S the share of failed tasks is compared with the week before; worse → the host reverts.
+              With too few own tasks to judge (a personal bot), the synthetic canary decides: the live self-checks
+              that depend on the code (database, sandbox, a model answer, the web app patrol, reflection) run
+              before the deploy and after the watch; a check that newly fails → revert.
               the commit (git revert), the journal says why.
 Every step is in the journal (/upgrade); the owner's stop (/upgrade off) also writes var/update/upgrade.off,
 which the host watchdog checks itself — so the stop works whatever the bot's code becomes.
@@ -586,6 +589,7 @@ class UpgradeControl:
         self.projects = Path(projects_dir)
         self.src = Path(src_root or Path(__file__).resolve().parents[1])
         self.update_dir = su.update_dir(settings.data_dir)
+        self.probe = None  # async () -> list of failed live checks; wired in services (the synthetic canary)
         self.claude = claude  # ClaudeCodeReserve: upgrade work may use the owner's Claude Code
         self.agents: list = []  # set by build_services: the coding CLIs, for choosing who writes the upgrade
 
@@ -870,6 +874,8 @@ class UpgradeControl:
                 return self._end(task, title, "failed", "сторож на сервере не установлен: "
                                                         "sudo bash scripts/install_updater.sh")
             if not cp.get("requested_at"):
+                if self.probe is not None and "base_probe" not in cp:
+                    cp = self.tasks.update_checkpoint(tid, base_probe=await safe_probe(self.probe))
                 if not su.request(self.update_dir, task.get("chat_id") or 0, action="self",
                                   patch=f"patches/{tid}.patch", message=title, task=tid):
                     raise Deferred("сервер занят другим обновлением", time.time() + 300)
@@ -887,7 +893,8 @@ class UpgradeControl:
             watch = BUG_CANARY_S if planned and planned.get("bug") else CANARY_S
             self.db.set_setting("upgrade_canary", {"task": tid, "title": title, "rev": res.get("new"),
                                                    "old": res.get("old"), "since": time.time(),
-                                                   "base_rate": rate, "base_n": n, "len": watch})
+                                                   "base_rate": rate, "base_n": n, "len": watch,
+                                                   "base_probe": cp.get("base_probe")})
             ex = cp.get("exam") or {}
             detail = (f"{prop.get('why', '')[:250]}\nФайлы: {', '.join(cp.get('changed') or [])[:300]}\n"
                       f"Тесты: {ex.get('passed')} прошли. Ревью: {cp.get('review', '')[:200]}\n"
@@ -940,15 +947,21 @@ def tick(s, now: float | None = None) -> str | None:
     can = db.get_setting("upgrade_canary")
     if can and now - float(can["since"]) >= float(can.get("len") or CANARY_S):
         n, rate = failure_rate(db, float(can["since"]), now)
-        worse = n >= 4 and rate > float(can.get("base_rate") or 0) + 0.2
-        if worse and can.get("rev"):
+        few = n < MIN_OWN_TASKS
+        if few and can.get("base_probe") is not None and "probe" not in can:
+            return None  # too few own tasks to judge: wait for the synthetic canary (canary_probe)
+        worse = not few and rate > float(can.get("base_rate") or 0) + 0.2
+        broke = new_failures(can) if few else []
+        if (worse or broke) and can.get("rev"):
             if not su.request(d, 0, action="revert", rev=can["rev"], message=can["title"]):
                 return None  # the host is busy: try again on the next tick
             db.set_setting("upgrade_canary", None)
-            log_entry(db, can["task"], can["title"], "reverted",
-                      f"после правки провалилось {rate:.0%} задач (было {float(can['base_rate']):.0%}) — откатываю")
-            finish_item(db, can["task"], "reverted", f"провалов {rate:.0%} — откачено")
-            return f"↩️ Upgrade control: «{can['title']}» ухудшило работу ({rate:.0%} провалов) — откатываю."
+            why = (f"после правки провалилось {rate:.0%} задач (было {float(can['base_rate']):.0%})" if worse else
+                   f"своих задач мало ({n}), а самопроверка после правки сломалась: {', '.join(broke)}")
+            log_entry(db, can["task"], can["title"], "reverted", why + " — откатываю")
+            finish_item(db, can["task"], "reverted", (f"провалов {rate:.0%}" if worse else
+                                                      "сломалось: " + ", ".join(broke)) + " — откачено")
+            return f"↩️ Upgrade control: «{can['title']}» ухудшило работу ({why}) — откатываю."
         db.set_setting("upgrade_canary", None)
         log_entry(db, can["task"], can["title"], "kept", f"задач после правки: {n}, провалов {rate:.0%}")
         finish_item(db, can["task"], "kept", f"прижилось: задач {n}, провалов {rate:.0%}")
@@ -965,6 +978,54 @@ def tick(s, now: float | None = None) -> str | None:
         return None  # the owner's work first
     start_cycle(s, item_n=timed["n"] if timed else None)
     return None
+
+
+MIN_OWN_TASKS = 4  # fewer own tasks in the watch than this: the share of failures says nothing
+PROBE_CHECKS = ("база данных", "песочница", "модели", "веб и интерфейс", "саморефлексия")
+
+
+async def probe(s) -> list[str]:
+    """Synthetic traffic for the canary: the live self-checks that depend on Bruce's code (not on the weather:
+    workers, disk, installed agents). Returns the names of the checks that failed."""
+    from . import selftest
+    skip = tuple(name for name, _ in selftest.CHECKS if name not in PROBE_CHECKS)
+    return sorted(name for st, name, _ in await selftest.run(s, skip=skip) if st == "fail")
+
+
+async def safe_probe(fn) -> list[str] | None:
+    """None = could not check (then the canary judges by tasks alone)."""
+    try:
+        res = await fn()
+        return sorted(str(x) for x in res) if res is not None else None
+    except Exception:  # noqa: BLE001
+        log.exception("synthetic canary probe failed")
+        return None
+
+
+def new_failures(can: dict[str, Any]) -> list[str]:
+    if can.get("probe") is None or can.get("base_probe") is None:
+        return []
+    return sorted(set(can["probe"]) - set(can["base_probe"]))
+
+
+async def canary_probe(s, now: float | None = None) -> bool:
+    """The synthetic canary (plan 2.5): when the watch is over and there were too few own tasks to judge, run
+    the same live checks as before the deploy and leave the result for tick(). True if it ran."""
+    now = now or time.time()
+    can = s.db.get_setting("upgrade_canary")
+    if not can or "probe" in can or can.get("base_probe") is None or getattr(s.upgrade, "probe", None) is None:
+        return False
+    if now - float(can["since"]) < float(can.get("len") or CANARY_S):
+        return False
+    if failure_rate(s.db, float(can["since"]), now)[0] >= MIN_OWN_TASKS:
+        return False
+    res = await safe_probe(s.upgrade.probe)
+    fresh = s.db.get_setting("upgrade_canary")
+    if not fresh or fresh.get("task") != can.get("task"):
+        return False
+    fresh["probe"] = res if res is not None else list(fresh["base_probe"])  # could not check: no verdict
+    s.db.set_setting("upgrade_canary", fresh)
+    return True
 
 
 def reconcile(db) -> None:

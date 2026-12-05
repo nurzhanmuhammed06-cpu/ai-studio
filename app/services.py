@@ -133,6 +133,11 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
                     vm=vm, projects=projects, videos=videos,
                     codex=codex, claude_agent=claude_agent, antigravity=antigravity, copilot=copilot, workers=hub, remote=remote, gpu=gpu, upgrade=upgrade,
                     terminal=terminal)
+    from . import upgrade as _upgrade_mod
+
+    async def _probe():
+        return await _upgrade_mod.probe(svc)
+    upgrade.probe = _probe  # the synthetic canary (plan 2.5): live self-checks before and after a change
     # Bruce's hands for the agents and the owner: commands on the server, keys into .env (app/host.py),
     # Windows / GPU / live chat tools for the coding agents (app/agent_tools.py)
     from .agent_tools import AgentGpu, AgentTools
