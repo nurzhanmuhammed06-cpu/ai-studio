@@ -1089,6 +1089,12 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
     if word in ("bugs", "ошибки"):
         from . import bugs
         return bugs.command(s, rest, chat=chat), None
+    if word == "bench":
+        from . import bench
+
+        async def tell_b(text: str) -> None:
+            say_in_chat(s.db, chat, text)
+        return ("📏 Bench запущен, итог придёт сюда." if bench.start(s, tell_b) else "📏 Bench уже идёт.", None)
     if word in ("report", "отчёт", "отчет"):
         from . import digest
         return digest.build(s)[:4000], None

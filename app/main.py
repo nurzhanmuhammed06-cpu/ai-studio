@@ -193,6 +193,20 @@ async def digest_watch(s, bot: Bot, interval_s: float = 300) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def bench_watch(s, bot: Bot, interval_s: float = 1800) -> None:
+    """Bruce Bench once a week when idle (plan 4.1, app/bench.py): the models' scores feed the queue order."""
+    from . import bench
+    await asyncio.sleep(3600)
+    while True:
+        try:
+            busy = s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('running','pending')")["n"]
+            if bench.due(s.db) and not busy:
+                await bench.run(s.router, s.db)
+        except Exception:  # noqa: BLE001
+            log.exception("bench failed")
+        await asyncio.sleep(interval_s)
+
+
 async def reflect_watch(s, interval_s: float = 600) -> None:
     """Self-reflection (app/reflect.py): once a day Bruce reviews what went wrong and writes lessons."""
     from . import reflect
@@ -253,7 +267,8 @@ async def run() -> None:
         log.warning("agent tools not started: %s", e)
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
                         upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot),
-                        reflect_watch(s), selftest_watch(s, bot), digest_watch(s, bot))
+                        reflect_watch(s), selftest_watch(s, bot), digest_watch(s, bot),
+                        bench_watch(s, bot))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve
