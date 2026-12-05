@@ -11,7 +11,10 @@ function reportError(message, stack) {
 }
 window.addEventListener("error", (e) => reportError(e.message, e.error?.stack));
 window.addEventListener("unhandledrejection", (e) => { const r = e.reason; if (r?.message === "login") return; reportError(r?.message || String(r), r?.stack); });
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// no emoji in the web app (the owner, 06.12.2026): texts from the server (task results, statuses) lose them too
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{2712}\u{2714}\u{2716}\u{2718}-\u{27A3}\u{27A5}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]\s?/gu;
+const noEmoji = (s) => String(s ?? "").replace(EMOJI, "");
+const esc = (s) => noEmoji(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const S = { view: "chat", conv: null, convs: [], commands: [], lastEvent: 0, lastCall: 0, tasks: {}, attached: [],
   taskFilter: "active", callsModel: null, palIdx: 0, busy: false, feedTimer: null, online: false, settings: null };
 
@@ -40,7 +43,7 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
-function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.remove("hidden"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.add("hidden"), 3000); }
+function toast(t) { const el = $("#toast"); el.textContent = noEmoji(t); el.classList.remove("hidden"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.add("hidden"), 3000); }
 const fileUrl = (p, dl) => "/api/file?path=" + encodeURIComponent(p) + (dl ? "&dl=1" : "");
 const ago = (t) => { if (!t) return "—"; const s = Date.now() / 1000 - t; if (s < 60) return "только что"; if (s < 3600) return Math.floor(s / 60) + " мин назад"; if (s < 86400) return Math.floor(s / 3600) + " ч назад"; return new Date(t * 1000).toLocaleDateString("ru"); };
 const hhmm = (t) => new Date(t * 1000).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
@@ -142,7 +145,7 @@ function go(view) {
   S.view = view; localStorageSet("bruce.view", view);
   $$(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
   $$("[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
-  $("#title").textContent = view === "chat" ? (S.convs.find((c) => c.id === S.conv)?.title || "Чат") : TITLES[view];
+  $("#title").textContent = noEmoji(view === "chat" ? (S.convs.find((c) => c.id === S.conv)?.title || "Чат") : TITLES[view]);
   closeMenu(); refreshView();
 }
 $$("[data-view]").forEach((a) => a.addEventListener("click", () => go(a.dataset.view)));
@@ -198,7 +201,7 @@ async function loadMessages(scroll) {
   if (scroll || nearBottom) box.scrollTop = box.scrollHeight;
 }
 function renderMsg(m) {
-  const files = m.files?.length ? `<div class="files">${m.files.map((f) => `<a class="file-chip" href="${fileUrl(f)}" target="_blank">📎 ${esc(base(f))}</a>`).join("")}</div>` : "";
+  const files = m.files?.length ? `<div class="files">${m.files.map((f) => `<a class="file-chip" href="${fileUrl(f)}" target="_blank">${esc(base(f))}</a>`).join("")}</div>` : "";
   if (m.role === "user") return `<div class="msg user">${esc(m.text)}${files}</div>`;
   const t = m.task_id ? S.tasks[m.task_id] : null;
   let body = m.text ? `<div class="md">${md(m.text)}</div>` : "";
@@ -220,7 +223,7 @@ function taskCard(t) {
   const res = t.status === "completed" && t.result ? `<div class="result md">${md(t.result.length > 3000 ? t.result.slice(0, 3000) + "\n…" : t.result)}</div>`
     : t.status === "failed" ? `<div class="result" style="color:var(--bad)">${esc(t.error || "")}</div>` : "";
   return `<div class="tcard" data-task="${t.id}"><div class="head"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="goal">${esc(t.goal || "")}</span>${pill(t.status, t)}</div>
-    ${t.deferred_reason && live ? `<div class="muted small" style="margin-top:6px">⏳ ${esc(t.deferred_reason)}</div>` : ""}
+    ${t.deferred_reason && live ? `<div class="muted small" style="margin-top:6px">${esc(t.deferred_reason)}</div>` : ""}
     ${live && t.last_step ? `<div class="small step" style="margin-top:6px">▶ ${esc(t.last_step.text)} <span class="muted">· ${ago(t.last_step.at)}</span></div>` : ""}
     ${live && t.stage ? `<div class="muted small">этап: ${esc(STAGE[t.stage] || t.stage)}</div>` : ""}
     ${askBox(t)}${res}${mediaBox(t.media)}
@@ -230,11 +233,11 @@ function taskCard(t) {
 function rateBox(t) {
   if (t.status !== "completed" || ["chat", "step", "reflect"].includes(t.kind)) return "";
   const r = t.rating;
-  return `<span class="rate" style="margin-left:auto"><button class="icon-btn ${r === true ? "on" : ""}" data-rate="${t.id}" data-good="1" title="Понравилось">👍</button><button class="icon-btn ${r === false ? "on" : ""}" data-rate="${t.id}" data-good="0" title="Не то">👎</button></span>`;
+  return `<span class="rate" style="margin-left:auto"><button class="icon-btn ${r === true ? "on" : ""}" data-rate="${t.id}" data-good="1" title="Понравилось">Хорошо</button><button class="icon-btn ${r === false ? "on" : ""}" data-rate="${t.id}" data-good="0" title="Не то">Не то</button></span>`;
 }
 function askBox(t) {
-  if (t.approval) return `<div class="ask">🔐 ${esc(t.approval.question)}<div class="row"><button class="btn small primary" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="1">Да</button><button class="btn small" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="0">Нет</button></div></div>`;
-  if (t.input_request) return `<div class="ask">✍️ ${esc(t.input_request.question)}<form class="row" data-answer="${t.id}"><input placeholder="Ваш ответ"><button class="btn small primary">Отправить</button></form></div>`;
+  if (t.approval) return `<div class="ask">${esc(t.approval.question)}<div class="row"><button class="btn small primary" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="1">Да</button><button class="btn small" data-approve="${t.id}" data-key="${esc(t.approval.key)}" data-yes="0">Нет</button></div></div>`;
+  if (t.input_request) return `<div class="ask">${esc(t.input_request.question)}<form class="row" data-answer="${t.id}"><input placeholder="Ваш ответ"><button class="btn small primary">Отправить</button></form></div>`;
   return "";
 }
 function mediaBox(media) {
@@ -244,7 +247,7 @@ function mediaBox(media) {
     if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) return `<a href="${u}" target="_blank"><img src="${u}" loading="lazy" alt=""></a>`;
     if (["mp4", "webm", "mov"].includes(ext)) return `<video src="${u}" controls preload="metadata" playsinline></video>`;
     if (["mp3", "wav", "ogg", "m4a"].includes(ext)) return `<audio src="${u}" controls preload="none"></audio>`;
-    return `<a class="file-chip" href="${fileUrl(p, 1)}">⬇️ ${esc(base(p))}</a>`;
+    return `<a class="file-chip" href="${fileUrl(p, 1)}">${esc(base(p))}</a>`;
   }).join("")}</div>`;
 }
 document.addEventListener("click", async (e) => {
@@ -255,7 +258,7 @@ document.addEventListener("click", async (e) => {
     const good = rt.dataset.good === "1";
     const note = good ? "" : (prompt("Что не так? (можно оставить пустым)") || "");
     await api(`/api/tasks/${rt.dataset.rate}/rate`, { method: "POST", body: { good, note } });
-    toast(good ? "👍 Спасибо!" : "👎 Учту при ежедневном разборе"); refreshView();
+    toast(good ? "Спасибо!" : "Учту при ежедневном разборе"); refreshView();
     if (!$("#modal").classList.contains("hidden") && rt.closest("#modal")) openTask(+rt.dataset.rate);
     return;
   }
@@ -265,7 +268,7 @@ document.addEventListener("click", async (e) => {
     const text = prompt("Подсказка для задачи (дойдёт до следующих шагов моделей и агентов):") || "";
     if (!text.trim()) return;
     await api(`/api/tasks/${hb.dataset.hint}/hint`, { method: "POST", body: { text } });
-    toast("💡 Подсказка передана"); return;
+    toast("Подсказка передана"); return;
   }
   const rr = e.target.closest("[data-retry]");
   if (rr) {
@@ -317,7 +320,7 @@ function palette() {
 }
 $("#palette").addEventListener("click", (e) => { const d = e.target.closest("[data-cmd]"); if (d) pickCommand(d.dataset.cmd); });
 function pickCommand(c) { input.value = "/" + c + " "; $("#palette").classList.add("hidden"); input.focus(); autosize(); }
-const MODES = [["💬 Чат", ""], ["🧭 Большой проект", "/deep "], ["💻 Код", "/code "], ["🌐 Браузер", "/web "], ["🎬 Монтаж", "/edit "], ["🎨 Картинка", "/gen "], ["🎮 Unity", "/unity "], ["🖥 Экран", "/pc "], ["🧬 Самоулучшение", "/upgrade now "]];
+const MODES = [["Чат", ""], ["Большой проект", "/deep "], ["Код", "/code "], ["Браузер", "/web "], ["Монтаж", "/edit "], ["Картинка", "/gen "], ["Unity", "/unity "], ["Экран", "/pc "], ["Самоулучшение", "/upgrade now "]];
 function buildChips() {
   $("#modeChips").innerHTML = MODES.map(([l, p]) => `<button data-prefix="${p}">${l}</button>`).join("");
   $("#modeChips").addEventListener("click", (e) => {
@@ -336,7 +339,7 @@ $("#fileInput").addEventListener("change", async (e) => {
   try { const r = await api("/api/upload", { method: "POST", body: fd }); S.attached.push(...r.files); renderAttached(); toast("Загружено"); }
   catch (err) { toast("Не загрузилось: " + err.message); }
 });
-function renderAttached() { $("#attached").innerHTML = S.attached.map((f, i) => `<span class="file-chip">📎 ${esc(base(f))} <a data-unattach="${i}">✕</a></span>`).join(""); }
+function renderAttached() { $("#attached").innerHTML = S.attached.map((f, i) => `<span class="file-chip">${esc(base(f))} <a data-unattach="${i}">✕</a></span>`).join(""); }
 $("#attached").addEventListener("click", (e) => { const i = e.target.dataset.unattach; if (i !== undefined) { S.attached.splice(+i, 1); renderAttached(); } });
 async function ensureConv(title) { const r = await api("/api/convs", { method: "POST", body: { title } }); S.conv = r.id; localStorageSet("bruce.conv", r.id); await loadConvs(); }
 async function send() {
@@ -368,8 +371,8 @@ async function openTask(id) {
     ${t.result ? `<h4>Результат</h4><div class="md card">${md(t.result)}</div>` : ""}${t.error ? `<h4>Ошибка</h4><pre class="block" style="color:var(--bad)">${esc(t.error)}</pre>` : ""}
     ${mediaBox(t.media)}
     <h4>Ход работы</h4><div class="timeline">${ev || '<span class="muted">пусто</span>'}</div>${kids}${calls}
-    ${ACTIVE.includes(t.status) ? `<p style="display:flex;gap:8px"><button class="btn" data-hint="${t.id}">💡 Подсказать</button><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}
-    ${["completed", "failed", "cancelled"].includes(t.status) && !["step", "reflect"].includes(t.kind) ? `<p style="display:flex;gap:8px"><button class="btn small" data-retry="${t.id}">🔁 Повторить</button><button class="btn small" data-retry="${t.id}" data-other="1">✏️ Сделай иначе</button></p>` : ""}`);
+    ${ACTIVE.includes(t.status) ? `<p style="display:flex;gap:8px"><button class="btn" data-hint="${t.id}">Подсказать</button><button class="btn danger" data-cancel="${t.id}">Отменить задачу</button></p>` : ""}
+    ${["completed", "failed", "cancelled"].includes(t.status) && !["step", "reflect"].includes(t.kind) ? `<p style="display:flex;gap:8px"><button class="btn small" data-retry="${t.id}">Повторить</button><button class="btn small" data-retry="${t.id}" data-other="1">Сделай иначе</button></p>` : ""}`);
 }
 function modal(html) { $("#modalBody").innerHTML = html; $("#modal").classList.remove("hidden"); }
 $("#modalClose").addEventListener("click", () => $("#modal").classList.add("hidden"));
@@ -386,7 +389,7 @@ async function loadTasks() {
   if (needle) q = "q=" + encodeURIComponent(needle);
   const d = await api("/api/tasks?limit=120&" + q);
   $("#taskCounts").textContent = Object.entries(d.counts).map(([k, v]) => `${STATUS[k] || k}: ${v}`).join(" · ");
-  $("#taskList").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="g">${esc(t.goal)}</span>${pill(t.status, t)}</div><div class="sub">${t.approval ? "🔐 " + esc(t.approval.question) : t.deferred_reason && ACTIVE.includes(t.status) ? "⏳ " + esc(t.deferred_reason) : esc((t.result || t.error || "").slice(0, 160))} · ${ago(t.updated_at)}${t.model ? " · " + esc(t.model) : ""}</div></div>`).join("") || '<div class="muted">Здесь пусто.</div>';
+  $("#taskList").innerHTML = d.tasks.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || t.kind}</span><span class="g">${esc(t.goal)}</span>${pill(t.status, t)}</div><div class="sub">${t.approval ? "" + esc(t.approval.question) : t.deferred_reason && ACTIVE.includes(t.status) ? "" + esc(t.deferred_reason) : esc((t.result || t.error || "").slice(0, 160))} · ${ago(t.updated_at)}${t.model ? " · " + esc(t.model) : ""}</div></div>`).join("") || '<div class="muted">Здесь пусто.</div>';
 }
 
 // ---------- monitor ----------
@@ -398,17 +401,17 @@ async function loadMonitor() {
     stat(h.running_now?.length ?? 0, "задач работает сейчас"), stat((h.tasks.pending || 0) + (h.tasks.waiting || 0), "в очереди и ждут"),
     stat(h.load_1m >= 0 ? h.load_1m : "—", "нагрузка CPU (1 мин)"), stat(memUsed.toFixed(0) + "%", `память (${h.mem_total_gb} ГБ)`, memUsed),
     stat(h.disk_used_pct + "%", `диск, свободно ${h.disk_free_gb} ГБ`, h.disk_used_pct), stat(fmtUp(h.uptime_s), "работает без перезапуска"),
-    stat(h.mode === "FULL_AUTONOMY" ? "🟢" : "⏸", h.mode), stat(h.models_configured, "моделей подключено"),
+    stat(h.mode === "FULL_AUTONOMY" ? "" : "", h.mode), stat(h.models_configured, "моделей подключено"),
   ].join("");
   $("#approvalsBox").innerHTML = sys.approvals.length ? `<h2>Ждут вашего решения</h2><div class="list">${sys.approvals.map((a) => `<div class="card"><b>#${a.task}</b> ${esc(a.question)}<div style="margin-top:8px;display:flex;gap:8px"><button class="btn small primary" data-approve="${a.task}" data-key="${esc(a.key)}" data-yes="1">Да</button><button class="btn small" data-approve="${a.task}" data-key="${esc(a.key)}" data-yes="0">Нет</button><a data-open-task="${a.task}" style="margin-left:auto">задача</a></div></div>`).join("")}</div>` : "";
   const vm = w.vm ? `<div class="machine"><div class="h"><span class="dot ${w.vm.power === "running" ? "on" : w.vm.power === "deallocated" ? "" : "warn"}"></span>Azure VM<span class="pill" style="margin-left:auto">${esc(w.vm.power)}</span></div>
-      <div class="muted small">${w.vm.billing ? "💸 сейчас тратит кредиты" : "выключена, кредиты не тратит"}${w.vm.error ? " · " + esc(w.vm.error) : ""}</div>
+      <div class="muted small">${w.vm.billing ? "сейчас тратит кредиты" : "выключена, кредиты не тратит"}${w.vm.error ? " · " + esc(w.vm.error) : ""}</div>
       <div style="display:flex;gap:8px"><button class="btn small" data-vm="start">Включить</button><button class="btn small" data-vm="stop">Выключить</button></div></div>` : "";
   const active = {}; w.jobs.filter((j) => j.status === "leased").forEach((j) => (active[j.worker] = j));
   $("#machines").innerHTML = vm + w.workers.map((x) => {
     const j = active[x.name], info = x.info || {};
     return `<div class="machine"><div class="h"><span class="dot ${x.online ? (info.paused ? "warn" : "on") : ""}"></span>${esc(x.name)}${x.personal ? ' <span class="pill">ваш ноутбук</span>' : ""}<span class="muted small" style="margin-left:auto">${x.online ? "онлайн" : "был " + ago(x.last_seen)}</span></div>
-      ${info.paused ? '<div class="small" style="color:var(--warn)">⏸ на паузе (от батареи)</div>' : ""}
+      ${info.paused ? '<div class="small" style="color:var(--warn)">на паузе (от батареи)</div>' : ""}
       ${x.personal ? `<div class="small muted">Доступ: ${{ on: "без вопросов", ask: "спрашивать", off: "запрещён" }[x.policy] || x.policy}</div>` : ""}
       <div class="caps">${(x.capabilities || []).map((c) => `<span class="pill">${esc(c)}</span>`).join("")}</div>
       ${j ? `<div class="small"><b>Задание ${j.id}</b> (${esc(j.capability)}, задача <a data-open-task="${j.task_id}">#${j.task_id}</a>): ${esc(j.progress || "работает…")}</div>` : '<div class="small muted">свободен</div>'}
@@ -416,7 +419,7 @@ async function loadMonitor() {
   }).join("") || '<div class="muted">Рабочих машин пока нет (Azure VM, ноутбук).</div>';
   $("#jobs").innerHTML = "<tr><th>ID</th><th>Машина</th><th>Что</th><th>Задача</th><th>Статус</th><th>Прогресс</th><th>Когда</th></tr>" + w.jobs.map((j) => `<tr><td>${j.id}</td><td>${esc(j.worker || "—")}</td><td>${esc(j.capability)}</td><td><a data-open-task="${j.task_id}">#${j.task_id}</a></td><td>${pill({ queued: "pending", leased: "running", done: "completed" }[j.status] || j.status)}</td><td>${esc((j.error || j.progress || "").slice(0, 80))}</td><td>${ago(j.updated_at)}</td></tr>`).join("");
   const up = sys.upgrade;
-  $("#upgradeBox").innerHTML = `<div>${esc(up.agent_line)}</div>${up.canary ? `<div class="small">🐤 на проверке: ${esc(up.canary.title)}</div>` : ""}
+  $("#upgradeBox").innerHTML = `<div>${esc(up.agent_line)}</div>${up.canary ? `<div class="small">на проверке: ${esc(up.canary.title)}</div>` : ""}
     <div class="timeline">${up.journal.map((e) => `<div><span class="tm">${new Date(e.at * 1000).toLocaleDateString("ru")}</span><span class="ev">#${e.task} ${esc(e.status)}</span><span>${esc(e.title)} <span class="muted">${esc((e.detail || "").slice(0, 160))}</span></span></div>`).join("") || '<span class="muted">циклов пока не было</span>'}</div>
     ${up.ideas.length ? `<div class="small muted">Идеи: ${up.ideas.map((i) => esc(i.text)).join(" · ")}</div>` : ""}`;
   if (!$("#feed").children.length) { S.lastEvent = 0; S.lastCall = 0; await pollFeed(true); }
@@ -440,7 +443,7 @@ function bar(used, max) {
 async function loadLimits() {
   const d = await api("/api/limits");
   const card = (a) => {
-    const st = a.rest_until ? ["warn", `⏳ лимит исчерпан — вернётся ${back(a.rest_until)} (через ${left(a.rest_until)})`]
+    const st = a.rest_until ? ["warn", `лимит исчерпан — вернётся ${back(a.rest_until)} (через ${left(a.rest_until)})`]
       : a.available === false ? ["", "не установлен"] : a.on === false ? ["", "выключен"] : ["on", "✓ доступен"];
     return `<div class="mcard"><div class="h"><span class="dot ${st[0]}"></span><span>${esc(a.label)}</span></div>
       <div class="small">${esc(st[1])}</div><div class="nums"><div><b>${a.calls_24h}</b>вызовов за сутки</div></div>
@@ -449,14 +452,14 @@ async function loadLimits() {
   };
   $("#limitAgents").innerHTML = [...d.agents, ...d.brains].map(card).join("") || '<div class="muted">Агенты не подключены.</div>';
   const u = d.upgrade, mo = d.month;
-  $("#limitBudget").innerHTML = `<div class="mcard"><div class="h">🧬 Самоулучшение</div><div class="small">запусков агентов за сутки: <b>${u.used}</b> из ${u.budget}</div>${bar(u.used, u.budget)}<div class="muted small">остальное — для ваших задач (их запусков: ${u.other})</div></div>
-    <div class="mcard"><div class="h">💳 Платные модели за 30 дней</div><div class="small"><b>$${mo.cost}</b>${mo.budget ? ` из $${mo.budget}` : " (бюджет 0 — платные не используются)"}</div>${bar(mo.cost, mo.budget)}</div>`;
+  $("#limitBudget").innerHTML = `<div class="mcard"><div class="h">Самоулучшение</div><div class="small">запусков агентов за сутки: <b>${u.used}</b> из ${u.budget}</div>${bar(u.used, u.budget)}<div class="muted small">остальное — для ваших задач (их запусков: ${u.other})</div></div>
+    <div class="mcard"><div class="h">Платные модели за 30 дней</div><div class="small"><b>$${mo.cost}</b>${mo.budget ? ` из $${mo.budget}` : " (бюджет 0 — платные не используются)"}</div>${bar(mo.cost, mo.budget)}</div>`;
   S.limits = d;
   const free = d.models.filter((m) => !m.paid && !m.local);
   const paused = d.models.filter((m) => m.state === "paused").length;
   const usedDay = free.reduce((x, m) => x + m.day, 0), capDay = free.reduce((x, m) => x + m.rpd, 0);
-  $("#limitSummary").innerHTML = `<div class="mcard"><div class="h">📦 Бесплатных запросов осталось</div><div class="nums"><div><b>${d.free_left}</b>сейчас доступно</div><div><b>${usedDay}</b>потрачено за сутки</div></div>${bar(usedDay, capDay)}</div>
-    <div class="mcard"><div class="h">🧠 Моделей</div><div class="nums"><div><b>${d.models.length}</b>подключено</div><div><b>${paused}</b>на паузе</div></div></div>`;
+  $("#limitSummary").innerHTML = `<div class="mcard"><div class="h">Бесплатных запросов осталось</div><div class="nums"><div><b>${d.free_left}</b>сейчас доступно</div><div><b>${usedDay}</b>потрачено за сутки</div></div>${bar(usedDay, capDay)}</div>
+    <div class="mcard"><div class="h">Моделей</div><div class="nums"><div><b>${d.models.length}</b>подключено</div><div><b>${paused}</b>на паузе</div></div></div>`;
   $("#limitProviders").innerHTML = "<tr><th>Провайдер</th><th>Моделей</th><th>Запросов за сутки</th><th>Токенов</th><th>Ошибок</th><th>На паузе</th></tr>" + d.providers.map((p) =>
     `<tr><td>${esc(p.provider)}</td><td>${p.models}</td><td>${p.day} / ${p.rpd}${bar(p.day, p.rpd)}</td><td>${num(p.tokens)}</td><td>${p.failed ? `<span style="color:var(--bad)">${p.failed}</span>` : 0}</td><td>${p.paused || "—"}</td></tr>`).join("");
   renderLimitModels();
@@ -469,11 +472,11 @@ function renderLimitModels() {
   const rows = d.models.filter((m) => !f || (m.id + " " + m.provider + " " + m.model).toLowerCase().includes(f));
   const key = { used: (m) => -(m.day / (m.rpd || 1)), left: (m) => -m.left, day: (m) => -m.day, provider: (m) => m.provider + m.id };
   rows.sort((a, b) => { const x = key[sort](a), y = key[sort](b); return x < y ? -1 : x > y ? 1 : 0; });
-  const st = (m) => m.state === "paused" ? `<span style="color:var(--warn,#e0a030)">⏳ пауза ${left(Date.now() / 1000 + m.resume_in_s)}</span><br><span class="muted">${esc(KIND_RU[m.kind] || m.kind || "")}</span>`
+  const st = (m) => m.state === "paused" ? `<span style="color:var(--warn,#e0a030)">пауза ${left(Date.now() / 1000 + m.resume_in_s)}</span><br><span class="muted">${esc(KIND_RU[m.kind] || m.kind || "")}</span>`
     : m.left === 0 && !m.local ? `<span style="color:var(--bad)">лимит на сутки</span>${m.free_at ? `<br><span class="muted">место освободится ${back(m.free_at)}</span>` : ""}`
     : m.kind === "ok" || m.state === "ready" ? "✓ работает" : m.state === "untested" || !m.state ? '<span class="muted">ещё не вызывалась</span>' : esc(KIND_RU[m.kind] || m.kind);
   $("#limitModels").innerHTML = "<tr><th>Модель</th><th>В минуту</th><th>За час</th><th>За сутки · осталось</th><th>Токены (вход / выход)</th><th>Ошибки · из них лимиты</th><th>Скорость</th><th>Состояние</th></tr>" + rows.map((m) => `<tr>
-      <td><b>${esc(m.id)}</b>${m.local ? ' <span class="pill">локальная</span>' : ""}${m.paid ? ` <span class="pill">платная $${m.price}/млн</span>` : ""}${m.trains_on_data ? ' <span class="pill" title="провайдер может учиться на запросах">⚠ данные</span>' : ""}<div class="muted small">${esc(m.provider)} · ${esc(m.model)} · контекст ${num(m.context)}</div></td>
+      <td><b>${esc(m.id)}</b>${m.local ? ' <span class="pill">локальная</span>' : ""}${m.paid ? ` <span class="pill">платная $${m.price}/млн</span>` : ""}${m.trains_on_data ? ' <span class="pill" title="провайдер может учиться на запросах">данные</span>' : ""}<div class="muted small">${esc(m.provider)} · ${esc(m.model)} · контекст ${num(m.context)}</div></td>
       <td>${m.minute} / ${m.rpm}${bar(m.minute, m.rpm)}</td><td>${m.hour}</td>
       <td>${m.day} / ${m.rpd} · <b>${m.local ? "∞" : m.left}</b>${bar(m.day, m.rpd)}</td>
       <td class="small">${num(m.tokens_in)} / ${num(m.tokens_out)}${m.cost ? `<br>$${m.cost}` : ""}</td>
@@ -487,7 +490,7 @@ $("#limitSort").addEventListener("change", renderLimitModels);
 // ---------- rating ----------
 async function loadRating() {
   const d = await api("/api/rating");
-  const medal = (i) => ["🥇", "🥈", "🥉"][i - 1] || i;
+  const medal = (i) => `<span class="place p${i}">${i}</span>`;
   const pct = (x) => x === null || x === undefined ? "—" : Math.round(100 * x) + "%";
   $("#ratingTop").innerHTML = d.models.slice(0, 3).map((m) => `<div class="mcard"><div class="h"><span style="font-size:1.4em">${medal(m.place)}</span><span>${esc(m.id)}</span></div>
       <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="очки в очереди ${m.effective}"><i style="width:${Math.min(100, m.effective * 10)}%"></i></div>
@@ -498,7 +501,7 @@ async function loadRating() {
       <td>${m.bench ? `${m.bench.passed}/${m.bench.total} · ${pct(m.bench.share)}` : '<span class="muted">не сдавала</span>'}</td>
       <td>${pct(m.ok_7d)}${m.ok_7d !== null ? bar(Math.round(100 * m.ok_7d), 100) : ""}</td>
       <td>${m.calls_24h}${m.fail_24h ? ` <span style="color:var(--bad)">(−${m.fail_24h})</span>` : ""} / ${m.calls_7d}</td>
-      <td class="small">${m.avg_ms_7d ? ms(m.avg_ms_7d) : "—"}</td><td>${m.up || m.down ? `👍 ${m.up} · 👎 ${m.down}` : '<span class="muted">—</span>'}</td>
+      <td class="small">${m.avg_ms_7d ? ms(m.avg_ms_7d) : "—"}</td><td>${m.up || m.down ? `${m.up} · ${m.down}` : '<span class="muted">—</span>'}</td>
       <td class="small muted">${esc(m.competencies.join(", "))}</td></tr>`).join("");
   const f = d.facts || {weight: 1};
   const ramp = f.weight < 1 ? `Факты (экзамен, ошибки за неделю) сейчас весят ${Math.round(100 * f.weight)}%: сначала впереди сильные модели, а рейтинг по фактам набирает силу постепенно и будет учитываться полностью ${new Date(f.full_at * 1000).toLocaleDateString("ru-RU")}. ` : "Рейтинг полностью по фактам. ";
@@ -523,7 +526,7 @@ async function loadModels() {
     return `<div class="mcard" data-model="${esc(m.id)}"><div class="h"><span class="dot ${dot}"></span><span>${esc(m.id)}</span>${m.local ? '<span class="pill">локальная</span>' : ""}</div>
       <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="качество ${m.quality}"><i style="width:${m.quality * 10}%"></i></div>
       <div class="nums"><div><b>${m.stats.calls}</b>вызовов</div><div><b>${m.stats.failed}</b>ошибок</div><div><b>${ms(m.stats.avg_ms)}</b>в среднем</div></div>
-      <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · ⚠ учится на данных" : ""}${m.health.effective_quality !== undefined && m.health.effective_quality < m.health.quality ? ` · <span style="color:var(--bad)" title="рейтинг по фактам: за сутки ошибок ${Math.round(100 * m.health.fail_24h)}% из ${m.health.calls_24h} вызовов">⬇ рейтинг q${m.health.effective_quality} (ошибок ${Math.round(100 * m.health.fail_24h)}%)</span>` : ""}</div>
+      <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · учится на данных" : ""}${m.health.effective_quality !== undefined && m.health.effective_quality < m.health.quality ? ` · <span style="color:var(--bad)" title="рейтинг по фактам: за сутки ошибок ${Math.round(100 * m.health.fail_24h)}% из ${m.health.calls_24h} вызовов">рейтинг q${m.health.effective_quality} (ошибок ${Math.round(100 * m.health.fail_24h)}%)</span>` : ""}</div>
       ${m.health.last_error ? `<div class="small" style="color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.health.last_error)}</div>` : ""}${m.health.was_error ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(m.health.was_error)}">была ошибка ${ago(m.health.error_at)}: ${esc(m.health.was_error)}</div>` : ""}</div>`;
   }).join("");
   await loadCalls(true);
@@ -557,15 +560,15 @@ async function openCall(id) {
 
 // ---------- remote desktops («Экраны»): Guacamole through KARA's /desk/, Tailscale only ----------
 const POWER_RU = { running: "включена", starting: "включается", stopped: "остановлена", deallocated: "выключена", deallocating: "выключается", stopping: "выключается", unknown: "нет ответа Azure" };
-// ---------- KARA's requests to the owner («🙋 Просьбы», app/owner_requests.py) ----------
-const REQ_KIND = { text: "❓ вопрос", choice: "☑️ выбор", secret: "🔑 ключ", login: "👤 логин и пароль", action: "🖐 действие" };
-const REQ_ST = { done: "✅ сделано", declined: "🚫 не смогли", cancelled: "➖ уже не нужно" };
+// ---------- KARA's requests to the owner (« Просьбы», app/owner_requests.py) ----------
+const REQ_KIND = { text: "вопрос", choice: "выбор", secret: "ключ", login: "логин и пароль", action: "действие" };
+const REQ_ST = { done: "сделано", declined: "не смогли", cancelled: "уже не нужно" };
 function reqForm(r) {
   const no = `<button type="button" class="btn small" data-req-decline>Не могу</button>`;
-  if (r.kind === "secret") return `<input type="password" name="value" autocomplete="new-password" placeholder="${esc(r.env)}" required><div class="row"><button class="btn small primary">🔒 Сохранить на сервере</button>${no}</div>`;
-  if (r.kind === "login") return `<input name="login" autocomplete="off" placeholder="логин / email" required><input type="password" name="password" autocomplete="new-password" placeholder="пароль" required><div class="row"><button class="btn small primary">🔒 Сохранить на сервере</button>${no}</div><div class="muted small">Сохранится как ${esc(r.env)}_LOGIN и ${esc(r.env)}_PASSWORD</div>`;
+  if (r.kind === "secret") return `<input type="password" name="value" autocomplete="new-password" placeholder="${esc(r.env)}" required><div class="row"><button class="btn small primary">Сохранить на сервере</button>${no}</div>`;
+  if (r.kind === "login") return `<input name="login" autocomplete="off" placeholder="логин / email" required><input type="password" name="password" autocomplete="new-password" placeholder="пароль" required><div class="row"><button class="btn small primary">Сохранить на сервере</button>${no}</div><div class="muted small">Сохранится как ${esc(r.env)}_LOGIN и ${esc(r.env)}_PASSWORD</div>`;
   if (r.kind === "choice") return `<div class="row wrap">${r.options.map((o) => `<button type="button" class="btn small" data-req-pick="${esc(o)}">${esc(o)}</button>`).join("")}${no}</div>`;
-  if (r.kind === "action") return `<input name="text" placeholder="комментарий (необязательно)"><div class="row"><button class="btn small primary">✅ Готово</button>${no}</div>`;
+  if (r.kind === "action") return `<input name="text" placeholder="комментарий (необязательно)"><div class="row"><button class="btn small primary">Готово</button>${no}</div>`;
   return `<textarea name="text" rows="2" placeholder="ваш ответ" required></textarea><div class="row"><button class="btn small primary">Ответить</button>${no}</div>`;
 }
 async function loadRequests() {
@@ -574,7 +577,7 @@ async function loadRequests() {
   $("#reqList").innerHTML = d.open.map((r) => `<form class="card req" data-req="${r.id}">
       <div class="h"><b>${REQ_KIND[r.kind] || r.kind}: ${esc(r.title)}</b><span class="muted small">${esc(r.who)}${r.task_id ? ` · <a data-open-task="${r.task_id}">задача #${r.task_id}</a>` : ""} · ${ago(r.created_at)}</span></div>
       ${r.why ? `<div class="small">${esc(r.why)}</div>` : ""}${r.how ? `<div class="small pre muted">${esc(r.how)}</div>` : ""}
-      ${reqForm(r)}</form>`).join("") || '<div class="muted">Сейчас KARA ничего от вас не нужно 🙂</div>';
+      ${reqForm(r)}</form>`).join("") || '<div class="muted">Сейчас KARA ничего от вас не нужно </div>';
   $("#reqDone").innerHTML = d.recent.map((r) => `<div class="card small"><b>${REQ_KIND[r.kind] || r.kind}: ${esc(r.title)}</b> — ${REQ_ST[r.status] || r.status}${r.answer && !["secret", "login"].includes(r.kind) ? `<div class="muted">${esc(r.answer)}</div>` : ""}</div>`).join("") || '<div class="muted">Пусто.</div>';
 }
 function setReqBadge(n) { const b = $("#badgeRequests"); b.textContent = n; b.classList.toggle("hidden", !n); }
@@ -606,17 +609,17 @@ async function loadMega() {
     const st = p.approval ? ["warn", "ждёт вашего «Да»"] : MEGA_ST[p.status] || ["", p.status];
     const ph = p.phases.map((x, i) => `<li class="mph ${x.state}"><b>${x.state === "done" ? "✓" : x.state === "now" ? "▶" : "·"} ${i + 1}. ${esc(x.title)}</b> <span class="muted small">${esc(x.goal)}</span></li>`).join("");
     const ms = p.milestones.length ? `<div class="small"><b>Этапы фазы ${p.phase + 1}:</b> ${p.milestones.map((m) => `<span class="mms ${m.state}">${m.state === "done" ? "✓" : m.state === "now" ? "▶" : "·"} ${esc(m.title)}</span>`).join(" ")}</div>` : "";
-    const rep = p.reports.length ? `<details class="small"><summary>Отчёты этапов (${p.accepted} принято из ${p.built})</summary>${p.reports.map((r) => `<div>${r.passed ? "✅" : "⚠️"} ${r.phase}.${r.milestone} ${esc(r.title)} — ${r.score}/10, раундов ${r.rounds}<br><span class="muted">${esc(r.verdict || "")}</span></div>`).join("")}</details>` : "";
+    const rep = p.reports.length ? `<details class="small"><summary>Отчёты этапов (${p.accepted} принято из ${p.built})</summary>${p.reports.map((r) => `<div>${r.passed ? "" : ""} ${r.phase}.${r.milestone} ${esc(r.title)} — ${r.score}/10, раундов ${r.rounds}<br><span class="muted">${esc(r.verdict || "")}</span></div>`).join("")}</details>` : "";
     const ask = p.approval ? `<div class="card warnbox small"><div class="pre">${esc(p.approval.question || "")}</div><div class="row"><button class="btn small primary" data-mega-yes="${esc(p.approval.key)}">Да, начинаем</button><button class="btn small" data-mega-no="${esc(p.approval.key)}">Нет</button></div></div>` : "";
     const live = ["pending", "running", "waiting"].includes(p.status);
     return `<div class="card mega" data-mega="${p.id}">
-      <div class="h"><b>🏛 #${p.id} ${esc(p.title || p.request.slice(0, 80))}</b><span class="dot ${st[0]}"></span><span class="muted small">${esc(st[1])}</span></div>
+      <div class="h"><b>#${p.id} ${esc(p.title || p.request.slice(0, 80))}</b><span class="dot ${st[0]}"></span><span class="muted small">${esc(st[1])}</span></div>
       <div class="bar"><i style="width:${p.progress}%"></i></div><div class="muted small">${p.progress}%${p.working_on ? " · сейчас: " + esc(p.working_on) : ""}${p.round ? ` · доработка ${p.round}` : ""}</div>
       ${p.vision ? `<div class="small">${esc(p.vision)}</div>` : `<div class="small muted">${esc(p.request)}</div>`}
       ${p.stack ? `<div class="muted small">Стек: ${esc(p.stack)}</div>` : ""}
       ${ask}${ph ? `<ol class="mphases">${ph}</ol>` : ""}${ms}${rep}
       ${p.error && p.status === "failed" ? `<div class="small warn-t">${esc(p.error)}</div>` : ""}
-      <div class="row">${p.zip ? `<a class="btn small" href="/api/file?dl=1&path=${encodeURIComponent(p.zip)}">⬇ Архив</a>` : ""}<button class="btn small" data-mega-open>Ход работы</button>${live ? '<button class="btn small" data-mega-stop>⏹ Остановить</button>' : ""}</div>
+      <div class="row">${p.zip ? `<a class="btn small" href="/api/file?dl=1&path=${encodeURIComponent(p.zip)}">Архив</a>` : ""}<button class="btn small" data-mega-open>Ход работы</button>${live ? '<button class="btn small" data-mega-stop>Остановить</button>' : ""}</div>
     </div>`;
   }).join("") || '<div class="muted">Мега-проектов пока нет. Опишите большой замысел выше — KARA пришлёт архитектуру на «Да».</div>';
 }
@@ -639,18 +642,18 @@ $("#megaList").addEventListener("click", async (e) => {
 async function loadDesktops() {
   const d = await api("/api/desktops");
   $("#deskNote").innerHTML = !d.gateway ? '<div class="card warnbox">Шлюз рабочих столов ещё не включён на сервере.</div>'
-    : !d.unlocked ? `<form class="card warnbox desk-lock" id="deskUnlock"><div>🔒 Вы зашли через домен. Для экранов нужен второй ключ: KARA пришлёт одноразовый код в Telegram, и этот браузер откроет экраны на 12 часов.</div>
+    : !d.unlocked ? `<form class="card warnbox desk-lock" id="deskUnlock"><div>Вы зашли через домен. Для экранов нужен второй ключ: KARA пришлёт одноразовый код в Telegram, и этот браузер откроет экраны на 12 часов.</div>
       <div class="row"><button type="button" class="btn small" id="deskCode">Получить код в Telegram</button><input id="deskCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из 6 цифр" style="width:130px"><button class="btn small primary">Открыть экраны</button></div></form>`
-    : !d.tailnet ? '<div class="muted small">🔓 Экраны открыты в этом браузере кодом из Telegram (на 12 часов).</div>' : "";
+    : !d.tailnet ? '<div class="muted small">Экраны открыты в этом браузере кодом из Telegram (на 12 часов).</div>' : "";
   $("#deskList").innerHTML = d.desktops.map((m) => {
     const off = m.vm && m.power && !["running", "starting"].includes(m.power);
     const st = m.online ? ["on", "на связи"] : off ? ["", POWER_RU[m.power] || m.power] : m.vm && m.power === "starting" ? ["warn", "включается…"] : ["bad", "не отвечает"];
     return `<div class="desk card" data-desk="${m.id}">
-      <div class="desk-ico">${m.os === "windows" ? "🪟" : "🐧"}</div>
+      <div class="desk-ico">${m.os === "windows" ? "Win" : "Linux"}</div>
       <div class="desk-body"><div class="h"><b>${esc(m.name)}</b><span class="dot ${st[0]}"></span><span class="muted small">${esc(st[1])}</span></div>
         <div class="muted small">${esc(m.note)} · ${m.protocol.toUpperCase()}</div>
         ${m.missing.length ? `<div class="small warn-t">Нужно задать в Telegram: ${m.missing.map((x) => "<code>/setenv " + esc(x) + " …</code>").join(" ")}</div>` : ""}
-        <div class="row">${off ? '<button class="btn small" data-desk-start>⏻ Включить</button>' : ""}<button class="btn small primary" data-desk-open ${!m.ready || !d.unlocked || !d.gateway ? "disabled" : ""}>Открыть экран</button></div>
+        <div class="row">${off ? '<button class="btn small" data-desk-start>Включить</button>' : ""}<button class="btn small primary" data-desk-open ${!m.ready || !d.unlocked || !d.gateway ? "disabled" : ""}>Открыть экран</button></div>
       </div></div>`;
   }).join("") || '<div class="muted">Машин пока нет.</div>';
 }
@@ -703,11 +706,11 @@ function renderSettings() {
     ${row("GitHub Copilot", "третий после Claude и Antigravity (Copilot Student, небольшой месячный лимит)", sw("copilot_on", s.copilot?.on, !s.copilot?.available))}
     ${row("ChatGPT / Codex", "агент и «мозг» через вашу подписку", sw("gpt_on", s.codex?.on, !s.codex?.available))}
     ${row("Мозг — ChatGPT", "понимание запросов, ответы и планы через ChatGPT (иначе бесплатные модели)", sw("brain_gpt", s.brain_gpt))}
-    ${row("Агенты видят ключи", "⚠ значения ключей из .env уходят провайдеру модели; включайте на время (агенты и так могут просить записать ключ через «Да»)", sw("agents_secrets", s.agents_secrets))}
+    ${row("Агенты видят ключи", "значения ключей из .env уходят провайдеру модели; включайте на время (агенты и так могут просить записать ключ через «Да»)", sw("agents_secrets", s.agents_secrets))}
     ${row("Antigravity для тяжёлых задач", "дизайн-документы, код игр, большие планы", sw("agy_brain", s.agy_brain))}
   </div>
   <div class="set-group"><h3>Самоулучшение (upgrade control)</h3>
-    ${row("Включено", up.watchdog ? "сам улучшает свой код, проверяет тестами, откатывает при ухудшении" : "⚠ сторож на сервере не установлен: sudo bash scripts/install_updater.sh", sw("upgrade_enabled", up.enabled))}
+    ${row("Включено", up.watchdog ? "сам улучшает свой код, проверяет тестами, откатывает при ухудшении" : "сторож на сервере не установлен: sudo bash scripts/install_updater.sh", sw("upgrade_enabled", up.enabled))}
     ${row("Кто пишет код", "сейчас: " + esc({ "claude-code": "Claude Code", antigravity: "Antigravity", copilot: "GitHub Copilot", codex: "ChatGPT/Codex", free: "бесплатные модели" }[up.writer] || up.writer), sel("upgrade_agent", up.agent, [["auto", "Авто (Claude → ChatGPT → Antigravity → Copilot → бесплатные)"], ["claude-code", "Claude Code"], ["antigravity", "Antigravity"], ["copilot", "GitHub Copilot"], ["codex", "ChatGPT/Codex"], ["free", "Только бесплатные"]]))}
     ${row("Как часто", "цикл раз в N часов, когда нет ваших задач", sel("upgrade_every_h", String(up.every_h), [["6", "6 ч"], ["12", "12 ч"], ["24", "24 ч"], ["48", "48 ч"]].map(([v, l]) => [v, l])))}
     ${row("Бюджет агентов", `запусков сильных агентов в сутки на самоулучшение (сегодня ${up.agent_runs ?? 0}); остальное — вашим задачам`, sel("upgrade_agent_daily", String(up.agent_daily ?? 15), [["5", "5"], ["15", "15"], ["30", "30"], ["60", "60"]]))}
@@ -723,7 +726,7 @@ function renderSettings() {
     ${row("Фон", "картинка за интерфейсом (например, KARA во весь экран)", `<label class="btn small">Выбрать<input type="file" accept="image/*" id="bgFile" hidden></label>${S.look?.bg ? ' <button class="btn small" id="bgClear">Убрать</button>' : ""}`)}
     ${S.look?.bg ? row("Насколько виден фон", "в этом браузере; правее — ярче картинка", `<input type="range" id="bgShow" min="0" max="100" value="${look2().show}">`) : ""}
     ${S.look?.bg ? row("Прозрачность панелей", "правее — сквозь панели виднее фон", `<input type="range" id="glassSel" min="0" max="100" value="${look2().glass}">`) : ""}
-    ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">🔔 включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
+    ${row("Уведомления", "когда вкладка свёрнута: «готово», «ошибка» и вопросы «Да/Нет»", !("Notification" in window) ? '<span class="muted">не поддерживаются</span>' : Notification.permission === "granted" ? '<span class="pill">включены</span>' : Notification.permission === "denied" ? '<span class="muted">запрещены в браузере</span>' : '<button class="btn small" id="notifyBtn">Включить</button>')}
   </div>
   <div class="set-group"><h3>Система</h3>
     ${row("Брать новые задачи", s.mode === "FULL_AUTONOMY" ? "работает" : "пауза: " + esc(s.mode), sw("mode", s.mode === "FULL_AUTONOMY"))}
@@ -774,7 +777,7 @@ setTheme(localStorageGet("bruce.theme") || "kara");
 // ---------- planner: the plan of improvements and scheduled tasks ----------
 const UP_ST = { queued: "в очереди", working: "в работе", deployed: "выкачено", kept: "прижилось", reverted: "откачено", rejected: "отклонено", failed: "не вышло", idle: "нечего делать", dismissed: "убрано" };
 const UP_PILL = { queued: "pending", working: "running", deployed: "completed", kept: "completed", reverted: "failed", rejected: "failed", failed: "failed", idle: "paused", dismissed: "cancelled" };
-const PRIO_RU = { high: "❗ срочно", normal: "", low: "потом" };
+const PRIO_RU = { high: "срочно", normal: "", low: "потом" };
 const fmtDT = (t) => t ? new Date(t * 1000).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const toLocalInput = (t) => { const d = new Date(t * 1000 - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 const fromLocalInput = (v) => v ? new Date(v).getTime() / 1000 : null;
@@ -782,12 +785,12 @@ let planData = null;
 async function loadPlan() {
   const d = planData = await api("/api/plan");
   const u = d.upgrade;
-  $("#upStatus").innerHTML = `${u.enabled ? "🟢 Самоулучшение включено" : "⚪ Самоулучшение выключено (включить — Настройки)"}${u.enabled && u.next_cycle_at ? ` · следующий цикл ≈ ${fmtDT(Math.max(u.next_cycle_at, d.now))}` : ""}${u.cycle ? ` · сейчас идёт цикл <a data-open-task="${u.cycle.id}">#${u.cycle.id}</a>` : ""}<br>${esc(u.agent_line)}`;
+  $("#upStatus").innerHTML = `${u.enabled ? "Самоулучшение включено" : "Самоулучшение выключено (включить — Настройки)"}${u.enabled && u.next_cycle_at ? ` · следующий цикл ≈ ${fmtDT(Math.max(u.next_cycle_at, d.now))}` : ""}${u.cycle ? ` · сейчас идёт цикл <a data-open-task="${u.cycle.id}">#${u.cycle.id}</a>` : ""}<br>${esc(u.agent_line)}`;
   $("#planList").innerHTML = u.queue.map((i, k) => `<div class="pitem ${i.status}" draggable="${i.status === "queued"}" data-n="${i.n}">
-      <span class="handle" title="перетащите">${i.status === "queued" ? "⋮⋮" : "⚙️"}</span>
+      <span class="handle" title="перетащите">${i.status === "queued" ? "⋮⋮" : "•"}</span>
       <div class="txt"><b>${k + 1}.</b> ${esc(i.text)}<div class="meta">${i.source === "bruce" ? '<span class="pill bruce">предложил KARA</span>' : i.source !== "владелец" ? `<span class="pill">${esc(i.source)}</span>` : ""}${PRIO_RU[i.priority] ? `<span class="pill ${i.priority}">${PRIO_RU[i.priority]}</span>` : ""}${i.not_before ? `<span class="pill">не раньше ${fmtDT(i.not_before)}</span>` : ""}<span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status]}</span>${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}</div></div>
-      <div class="acts">${i.status === "queued" ? `<button data-pa="up" title="выше">↑</button><button data-pa="down" title="ниже">↓</button><button data-pa="now" title="сделать сейчас">▶</button><button data-pa="edit" title="изменить">✎</button><button data-pa="drop" title="убрать">✕</button>` : ""}</div></div>`).join("") || '<div class="muted card">План пуст. Добавьте, что улучшить, — или KARA сама выберет по журналу качества.</div>';
-  $("#planHist").innerHTML = u.history.map((i) => `<div class="pitem"><span class="handle">${{ deployed: "✅", kept: "🟢", reverted: "↩️", rejected: "🚫", failed: "⚠️", idle: "💤", dismissed: "✕" }[i.status] || "•"}</span>
+      <div class="acts">${i.status === "queued" ? `<button data-pa="up" title="выше">↑</button><button data-pa="down" title="ниже">↓</button><button data-pa="now" title="сделать сейчас">▶</button><button data-pa="edit" title="изменить"></button><button data-pa="drop" title="убрать">✕</button>` : ""}</div></div>`).join("") || '<div class="muted card">План пуст. Добавьте, что улучшить, — или KARA сама выберет по журналу качества.</div>';
+  $("#planHist").innerHTML = u.history.map((i) => `<div class="pitem"><span class="handle">${{ deployed: "✓", kept: "✓", reverted: "↩", rejected: "✕", failed: "!", idle: "·", dismissed: "✕" }[i.status] || "•"}</span>
       <div class="txt">${esc(i.text)}<div class="meta"><span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status] || i.status}</span>${i.source === "bruce" ? '<span class="pill bruce">KARA</span>' : ""}${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}<span class="small muted">${fmtDT(i.finished_at || i.at)}</span></div>${i.result ? `<div class="small muted">${esc(i.result)}</div>` : ""}</div>
       <div class="acts"><button data-pa="again" data-n="${i.n}" title="в план снова">↻</button></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
   renderBugs(d.bugs);
@@ -798,7 +801,7 @@ async function loadPlan() {
   $("#schedList").innerHTML = d.schedules.map((r) => `<div class="sitem ${r.enabled ? "" : "off"}" data-sid="${r.id}">
       <div class="top"><span class="pill">${r.id}</span><b title="${esc(r.text)}">${esc(r.title)}</b><label class="switch"><input type="checkbox" data-sa="toggle" ${r.enabled ? "checked" : ""}><span></span></label></div>
       <div class="small">${esc(r.describe)} · ${r.enabled ? "следующий: <b>" + fmtDT(r.next_at) + "</b>" : "выключено"} · ${esc(r.where)}</div>
-      <div class="small muted">🧠 ${esc(r.model ? label(r.model) : "Авто")}${r.runs ? ` · запусков: ${r.runs}` : ""}${r.last_task ? ` · последний <a data-open-task="${r.last_task}">#${r.last_task}</a> ${r.last_status ? pill(r.last_status) : ""}` : ""}${r.last_note && !r.last_task ? " · " + esc(r.last_note) : ""}</div>
+      <div class="small muted">${esc(r.model ? label(r.model) : "Авто")}${r.runs ? ` · запусков: ${r.runs}` : ""}${r.last_task ? ` · последний <a data-open-task="${r.last_task}">#${r.last_task}</a> ${r.last_status ? pill(r.last_status) : ""}` : ""}${r.last_note && !r.last_task ? " · " + esc(r.last_note) : ""}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><select data-sa="model" class="small">${d.models.map((m) => `<option value="${esc(m.id)}" ${m.id === (r.model || "") ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select><button class="btn small" data-sa="run">▶ Сейчас</button><button class="btn small danger" data-sa="del">Удалить</button></div></div>`).join("") || `<div class="muted card">Заданий по расписанию нет. Время — ${esc(d.tz)}.</div>`;
 }
 function renderBugs(b) {
@@ -806,12 +809,12 @@ function renderBugs(b) {
   const c = b.counts || {};
   $("#bugStatus").innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><label class="switch" title="авто-исправление" style="flex:none"><input type="checkbox" id="bugAuto" ${b.auto ? "checked" : ""}><span></span></label><span>Авто-исправление ${b.auto ? "включено" : "выключено"}${b.auto && !b.upgrade_on ? " — <b>работает, когда включено самоулучшение</b>" : ""}</span></div>Открыто ${c.open || 0} (к исправлению ${c.fixable || 0}) · исправляю ${c.fixing || 0} · исправлено ${(c.fixed || 0) + (c.verified || 0)} · ждут вас ${c.stuck || 0} <button class="btn small" id="bugScan" title="пройтись по старым ошибкам">↻ Старые ошибки</button>`;
   const f = b.finder || {}, fl = f.last;
-  $("#bugStatus").innerHTML += `<div style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap"><label class="switch" title="обходы bug finder" style="flex:none"><input type="checkbox" id="finderOn" ${f.enabled ? "checked" : ""}><span></span></label><span>🔎 Bug finder ${f.enabled ? `ищет ошибки раз в ${f.every_h} ч` : "выключен"}${fl ? ` · последний обход ${fmtDT(fl.at)}: проверено ${fl.checked}, проблем ${fl.found}` : " · ещё не запускался"}</span><button class="btn small" id="finderHunt">Найти ошибки сейчас</button>${f.conv ? `<a class="small" data-open-conv="${f.conv}">отчёты</a>` : ""}</div>${fl && fl.problems.length ? `<div class="small muted">${fl.problems.slice(0, 5).map(esc).join("<br>")}</div>` : ""}`;
+  $("#bugStatus").innerHTML += `<div style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap"><label class="switch" title="обходы bug finder" style="flex:none"><input type="checkbox" id="finderOn" ${f.enabled ? "checked" : ""}><span></span></label><span>Bug finder ${f.enabled ? `ищет ошибки раз в ${f.every_h} ч` : "выключен"}${fl ? ` · последний обход ${fmtDT(fl.at)}: проверено ${fl.checked}, проблем ${fl.found}` : " · ещё не запускался"}</span><button class="btn small" id="finderHunt">Найти ошибки сейчас</button>${f.conv ? `<a class="small" data-open-conv="${f.conv}">отчёты</a>` : ""}</div>${fl && fl.problems.length ? `<div class="small muted">${fl.problems.slice(0, 5).map(esc).join("<br>")}</div>` : ""}`;
   const shown = b.items.filter((x) => !["verified", "ignored"].includes(x.status) || S.bugAll);
   $("#bugList").innerHTML = shown.map((x) => `<div class="pitem" data-bug="${x.id}">
-      <span class="handle">${x.status === "fixing" ? "🔧" : x.status === "open" ? "🐞" : x.status === "stuck" ? "⏸" : x.status === "ignored" ? "🙈" : "✅"}</span>
+      <span class="handle">${x.status === "fixing" ? "…" : x.status === "open" ? "!" : x.status === "stuck" ? "‖" : x.status === "ignored" ? "–" : "✓"}</span>
       <div class="txt"><b>B${x.id}</b> ${esc(x.title)}<div class="meta"><span class="pill">${esc(x.status_ru)}</span><span class="pill ${x.kind === "code" ? "failed" : x.kind === "external" ? "paused" : "pending"}">${esc(x.kind_ru)}</span><span class="pill">×${x.count}</span><span class="small muted">последний раз ${fmtDT(x.last_at)}</span>${x.fix_task ? `<a data-open-task="${x.fix_task}" class="small">цикл #${x.fix_task}</a>` : ""}</div>${x.note ? `<div class="small muted">${esc(x.note)}</div>` : ""}</div>
-      <div class="acts"><button data-ba="info" title="подробно">ℹ</button>${["open", "stuck"].includes(x.status) ? `<button data-ba="fix" title="исправить сейчас">🔧</button><button data-ba="ignore" title="не исправлять">🙈</button>` : ""}${["ignored", "fixed", "verified"].includes(x.status) ? `<button data-ba="reopen" title="открыть снова">↻</button>` : ""}</div></div>`).join("")
+      <div class="acts"><button data-ba="info" title="подробно"></button>${["open", "stuck"].includes(x.status) ? `<button data-ba="fix" title="исправить сейчас"></button><button data-ba="ignore" title="не исправлять"></button>` : ""}${["ignored", "fixed", "verified"].includes(x.status) ? `<button data-ba="reopen" title="открыть снова">↻</button>` : ""}</div></div>`).join("")
     + `<button class="btn small wide" id="bugAllBtn">${S.bugAll ? "Скрыть исправленные" : "Показать и исправленные"}</button>`;
   if (!b.items.length) $("#bugList").innerHTML = '<div class="muted card">Ошибок не найдено.</div>';
 }
@@ -942,12 +945,12 @@ async function pollFeed(first) {
     while (feed.children.length > 150) feed.lastChild.remove();
     while (cf.children.length > 150) cf.lastChild.remove();
     const run = d.running?.length || 0, ap = d.approvals.length, act = (d.counts.pending || 0) + (d.counts.running || 0) + (d.counts.waiting || 0);
-    $("#statusPill").textContent = `${run ? "⚙️ работает " + run : "💤 ждёт задач"}${ap ? " · 🔐 " + ap : ""}${d.mode !== "FULL_AUTONOMY" ? " · ⏸ " + d.mode : ""}`;
+    $("#statusPill").textContent = `${run ? "работает " + run : "ждёт задач"}${ap ? " · " + ap : ""}${d.mode !== "FULL_AUTONOMY" ? " · пауза: " + d.mode : ""}`;
     setLed(ap ? "alert" : run ? "busy" : "idle", ap ? `KARA ждёт вашего «Да» (${ap})` : run ? `KARA работает: ${run}` : "KARA свободна");
     const st = d.stability; $("#stab").classList.toggle("hidden", st == null);
     if (st != null) { $("#stabVal").textContent = st + "%"; $("#stabBar").style.width = st + "%"; $("#stab").dataset.level = st >= 80 ? "ok" : st >= 50 ? "warn" : "bad"; }
     $("#badgeApprovals").textContent = ap; $("#badgeApprovals").classList.toggle("hidden", !ap);
-    if (d.requests != null) { if (S.reqOpen != null && d.requests > S.reqOpen && S.view !== "requests") toast("🙋 KARA просит вас помочь — вкладка «Просьбы»"); S.reqOpen = d.requests; setReqBadge(d.requests); }
+    if (d.requests != null) { if (S.reqOpen != null && d.requests > S.reqOpen && S.view !== "requests") toast("KARA просит вас помочь — вкладка «Просьбы»"); S.reqOpen = d.requests; setReqBadge(d.requests); }
     $("#badgeTasks").textContent = act; $("#badgeTasks").classList.toggle("hidden", !act);
     if (!first && S.view === "chat" && S.convLive && !newEv.length) loadMessages();
     if (!first && (newEv.length || (S.view === "models" && newCalls.length)) && Date.now() - lastRefresh > 1500) {
@@ -968,7 +971,7 @@ function notifyAbout(events) {
 }
 function askNotify() {
   if (!("Notification" in window)) { toast("Этот браузер не умеет уведомления"); return; }
-  Notification.requestPermission().then((p) => { toast(p === "granted" ? "🔔 Уведомления включены" : "Уведомления не разрешены в браузере"); loadSettings(); });
+  Notification.requestPermission().then((p) => { toast(p === "granted" ? "Уведомления включены" : "Уведомления не разрешены в браузере"); loadSettings(); });
 }
 function setOnline(on) { S.online = on; $("#liveDot").classList.toggle("on", on); if (!on) setLed("off", "нет связи с KARA"); }
 
@@ -998,7 +1001,7 @@ async function loadLive() {
         : '<div class="small muted">ждёт ответа модели…</div>';
       const think = e.thinking ? `<div class="small muted">Как думает:</div><pre class="stream think">${esc(e.thinking.slice(-3000))}</pre>` : "";
       const open = LIVE_OPEN.has(e.id);
-      return `<div class="card live-card"><div class="top"><span class="dot on pulse"></span><b>${esc(e.model === "—" ? "выбирает модель" : e.model)}</b> <span class="pill">${src}</span><span class="muted small" style="margin-left:auto">${secs(e.elapsed_s)}</span>${e.task ? `<button class="btn small" data-hint="${e.task.root?.id || e.task.id}" title="Подсказка дойдёт до следующих шагов">💡 Подсказать</button><button class="btn small danger" data-cancel="${e.task.root?.id || e.task.id}" title="Отменить всю задачу">⏹ Остановить</button>` : ""}</div>
+      return `<div class="card live-card"><div class="top"><span class="dot on pulse"></span><b>${esc(e.model === "—" ? "выбирает модель" : e.model)}</b> <span class="pill">${src}</span><span class="muted small" style="margin-left:auto">${secs(e.elapsed_s)}</span>${e.task ? `<button class="btn small" data-hint="${e.task.root?.id || e.task.id}" title="Подсказка дойдёт до следующих шагов">Подсказать</button><button class="btn small danger" data-cancel="${e.task.root?.id || e.task.id}" title="Отменить всю задачу">Остановить</button>` : ""}</div>
         <div class="small">${taskLine(e.task)}</div>${tried}
         <details data-live="${e.id}" ${open ? "open" : ""}><summary class="small">Что ему поручили</summary><pre class="stream">${esc(e.prompt.slice(-4000))}</pre></details>
         ${think}${out}</div>`;

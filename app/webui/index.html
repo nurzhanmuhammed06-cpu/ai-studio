@@ -32,28 +32,28 @@
     <div class="brand"><img src="/static/icon.svg" alt="" class="brand-icon"><span class="led" id="karaLed" title="KARA свободна" aria-hidden="true"></span><span>KARA</span><span class="live" id="liveDot" title="связь"></span></div>
     <button class="btn primary wide" id="newChat">＋ Новый чат</button>
     <nav class="nav" id="nav">
-      <a data-view="chat" class="active">💬<span>Чат</span></a>
-      <a data-view="tasks">📋<span>Задачи</span><b class="badge hidden" id="badgeTasks"></b></a>
-      <a data-view="requests">🙋<span>Просьбы</span><b class="badge warn hidden" id="badgeRequests"></b></a>
-      <a data-view="plan">🗓<span>План</span></a>
-      <a data-view="monitor">🖥<span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
-      <a data-view="live">⚡<span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
-      <a data-view="models">🧠<span>Модели</span></a>
-      <a data-view="limits">📊<span>Лимиты</span></a>
-      <a data-view="rating">🏆<span>Рейтинг</span></a>
-      <a data-view="mega">🏛<span>Проекты</span><b class="badge hidden" id="badgeMega"></b></a>
-      <a data-view="desktops">🖱<span>Экраны</span></a>
-      <a data-view="settings">⚙️<span>Настройки</span></a>
+      <a data-view="chat" class="active"><span>Чат</span></a>
+      <a data-view="tasks"><span>Задачи</span><b class="badge hidden" id="badgeTasks"></b></a>
+      <a data-view="requests"><span>Просьбы</span><b class="badge warn hidden" id="badgeRequests"></b></a>
+      <a data-view="plan"><span>План</span></a>
+      <a data-view="monitor"><span>Монитор</span><b class="badge warn hidden" id="badgeApprovals"></b></a>
+      <a data-view="live"><span>Работа</span><b class="badge hidden" id="badgeLive"></b></a>
+      <a data-view="models"><span>Модели</span></a>
+      <a data-view="limits"><span>Лимиты</span></a>
+      <a data-view="rating"><span>Рейтинг</span></a>
+      <a data-view="mega"><span>Проекты</span><b class="badge hidden" id="badgeMega"></b></a>
+      <a data-view="desktops"><span>Экраны</span></a>
+      <a data-view="settings"><span>Настройки</span></a>
     </nav>
     <div class="convs-title muted">Чаты</div>
-    <input id="convSearch" type="search" placeholder="🔍 Поиск по чатам" autocomplete="off" style="margin:0 8px 6px;width:calc(100% - 16px)">
+    <input id="convSearch" type="search" placeholder="Поиск по чатам" autocomplete="off" style="margin:0 8px 6px;width:calc(100% - 16px)">
     <div class="convs" id="convs"></div>
   </aside>
   <div class="scrim" id="scrim"></div>
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn" id="menuBtn" aria-label="Меню">☰</button>
+      <button class="icon-btn" id="menuBtn" aria-label="Меню"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
       <div class="title" id="title">Чат</div>
       <div class="stab hidden" id="stab" title="стабильность: доля задач, выполненных хорошо, за сутки"><span>СТАБИЛЬНОСТЬ</span><i><b id="stabBar"></b></i><em id="stabVal"></em></div>
       <div class="status-pill" id="statusPill"></div>
@@ -66,7 +66,7 @@
         <div class="palette hidden" id="palette"></div>
         <div class="attached" id="attached"></div>
         <form class="composer" id="composer">
-          <label class="icon-btn" title="Прикрепить файлы">📎<input type="file" id="fileInput" multiple hidden></label>
+          <label class="icon-btn" title="Прикрепить файлы"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 11.5l-8.1 8.1a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><input type="file" id="fileInput" multiple hidden></label>
           <textarea id="input" rows="1" placeholder="Сообщение для KARA · / — команды"></textarea>
           <button class="send" id="sendBtn" type="submit" aria-label="Отправить">➤</button>
         </form>
@@ -75,7 +75,7 @@
 
     <section class="view hidden" id="view-tasks">
       <div class="toolbar">
-        <input id="taskSearch" type="search" placeholder="🔍 Поиск: слово или #номер" autocomplete="off" style="flex:1;min-width:140px">
+        <input id="taskSearch" type="search" placeholder="Поиск: слово или #номер" autocomplete="off" style="flex:1;min-width:140px">
         <div class="seg" id="taskFilter">
           <button data-f="active" class="on">Активные</button><button data-f="all">Все</button><button data-f="failed">Ошибки</button>
         </div>
@@ -87,12 +87,12 @@
     <section class="view hidden" id="view-plan">
       <div class="plan-cols">
         <div>
-          <h2>🧬 План улучшений KARA</h2>
+          <h2>План улучшений KARA</h2>
           <div class="card small" id="upStatus"></div>
           <form class="card addform" id="ideaForm">
             <textarea id="ideaText" rows="2" placeholder="Что улучшить в KARA? Например: монтаж быстрее, лучше шутки в роликах…" required></textarea>
             <div class="row">
-              <select id="ideaPrio"><option value="high">❗ Срочно</option><option value="normal" selected>Обычно</option><option value="low">Потом</option></select>
+              <select id="ideaPrio"><option value="high">Срочно</option><option value="normal" selected>Обычно</option><option value="low">Потом</option></select>
               <label class="small muted">не раньше <input type="datetime-local" id="ideaWhen"></label>
               <button class="btn primary">Добавить в план</button>
             </div>
@@ -100,12 +100,12 @@
           <div class="muted small hint">Перетаскивайте пункты (или ↑↓), чтобы задать порядок. KARA берёт их сверху вниз; свои находки добавляет в конец с пометкой «KARA».</div>
           <div class="list" id="planList"></div>
           <details class="hist"><summary>История улучшений</summary><div class="list" id="planHist"></div></details>
-          <h2>🐞 Ошибки <span class="muted small">KARA сама находит и исправляет</span></h2>
+          <h2>Ошибки <span class="muted small">KARA сама находит и исправляет</span></h2>
           <div class="card small" id="bugStatus"></div>
           <div class="list" id="bugList"></div>
         </div>
         <div>
-          <h2>🗓 Задания по расписанию</h2>
+          <h2>Задания по расписанию</h2>
           <form class="card addform" id="quickSched">
             <div class="row"><input id="quickText" placeholder="Одной фразой: каждый день 9:00 собери новости про ИИ" required><button class="btn">Запланировать</button></div>
             <div class="row small muted">Модель для заданий: <select class="schModel" id="quickModel"></select></div>
@@ -183,13 +183,13 @@
       <h2>Провайдеры <span class="muted small">за сутки</span></h2>
       <div class="card table-wrap"><table class="table" id="limitProviders"></table></div>
       <h2>Модели по API <span class="muted small">подробно: запросы, остаток, токены, ошибки, скорость</span></h2>
-      <div class="row" style="gap:6px;margin-bottom:8px"><input id="limitFilter" type="search" placeholder="🔍 модель или провайдер" style="max-width:260px">
+      <div class="row" style="gap:6px;margin-bottom:8px"><input id="limitFilter" type="search" placeholder="модель или провайдер" style="max-width:260px">
         <select id="limitSort"><option value="used">сначала почти исчерпанные</option><option value="left">больше всего осталось</option><option value="day">больше всего запросов</option><option value="provider">по провайдеру</option></select></div>
       <div class="card table-wrap"><table class="table" id="limitModels"></table></div>
     </section>
 
     <section class="view hidden" id="view-rating">
-      <div class="muted small">Рейтинг моделей по фактам: недельный экзамен KARA Bench, доля ответов без ошибок, скорость и ваши 👍/👎 по задачам. По этим очкам KARA выбирает, кого спрашивать первым.</div>
+      <div class="muted small">Рейтинг моделей по фактам: недельный экзамен KARA Bench, доля ответов без ошибок, скорость и ваши / по задачам. По этим очкам KARA выбирает, кого спрашивать первым.</div>
       <div class="grid models" id="ratingTop"></div>
       <div class="card table-wrap"><table class="table" id="ratingTable"></table></div>
       <div class="muted small" id="ratingInfo" style="margin-top:8px"></div>
@@ -199,7 +199,7 @@
       <div class="muted small">Огромные проекты, которые KARA ведёт днями: архитектура и фазы на ваше «Да», дальше этап за этапом с тестами и проверкой. Отчёты приходят и в Telegram.</div>
       <form class="card addform" id="megaForm">
         <textarea id="megaText" rows="3" placeholder="Что построить? Например: своя AI-студия — чат с моделями, агенты-программисты, генерация видео и веб-интерфейс" required></textarea>
-        <div class="row"><span class="muted small" id="megaPace"></span><button class="btn primary">🏛 Начать мега-проект</button></div>
+        <div class="row"><span class="muted small" id="megaPace"></span><button class="btn primary">Начать мега-проект</button></div>
       </form>
       <div class="list" id="megaList"></div>
     </section>
@@ -221,23 +221,11 @@
     </section>
   </main>
 
-  <nav class="tabbar" id="tabbar">
-    <a data-view="chat" class="active"><i>💬</i>Чат</a>
-    <a data-view="tasks"><i>📋</i>Задачи</a>
-    <a data-view="requests"><i>🙋</i>Просьбы</a>
-    <a data-view="plan"><i>🗓</i>План</a>
-    <a data-view="monitor"><i>🖥</i>Монитор</a>
-    <a data-view="live"><i>⚡</i>Работа</a>
-    <a data-view="models"><i>🧠</i>Модели</a>
-    <a data-view="limits"><i>📊</i>Лимиты</a>
-    <a data-view="rating"><i>🏆</i>Рейтинг</a>
-    <a data-view="desktops"><i>🖱</i>Экраны</a>
-  </nav>
 </div>
 
 <div class="desk-overlay hidden" id="deskOverlay">
   <div class="desk-bar"><b id="deskTitle"></b><span class="muted small" id="deskHint">Ctrl+Alt+Shift — меню (буфер обмена, клавиатура)</span>
-    <button class="btn small" id="deskFull">⛶ Во весь экран</button><button class="btn small" id="deskClose">✕ Закрыть</button></div>
+    <button class="btn small" id="deskFull">Во весь экран</button><button class="btn small" id="deskClose">✕ Закрыть</button></div>
   <iframe id="deskFrame" title="Удалённый рабочий стол" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
 </div>
 <div class="modal hidden" id="modal"><div class="modal-card"><button class="icon-btn close" id="modalClose">✕</button><div id="modalBody"></div></div></div>

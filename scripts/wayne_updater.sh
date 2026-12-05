@@ -106,9 +106,20 @@ PY
       rollback
       NEW="$OLD"; result done 0 1 1 "новая версия не собралась (старая продолжает работать)$(broken_note)"; exit 0
     fi
-    local T; T="$(date +%s)"
+    local T BEFORE AFTER; T="$(date +%s)"
+    BEFORE="$(docker compose ps -q studio 2>/dev/null)"
     rm -f "$U/booted"
     docker compose up -d studio sandbox >>"$LOG" 2>&1
+    AFTER="$(docker compose ps -q studio 2>/dev/null)"
+    if [ -n "$AFTER" ] && [ "$BEFORE" = "$AFTER" ] && \
+       [ "$(docker inspect -f '{{.State.Running}}' "$AFTER" 2>/dev/null)" = "true" ]; then
+      # the image did not change (only ops/, docs or other files outside it): the bot was not restarted, so it
+      # will not write a new «booted». Waiting 4 minutes for it and «rolling back» looped self-improvement every
+      # 5 minutes on 05.12.2026. Nothing to wait for: the running bot is the current version.
+      version
+      if [ "$ACTION" = "self" ] || [ "$ACTION" = "revert" ] || [ "${OWN:-0}" = "1" ]; then share; fi
+      result done 1 1 0 "готово (перезапуск не нужен: образ не изменился)"; exit 0
+    fi
     local i b
     for i in $(seq 1 "${WAYNE_BOOT_CHECKS:-48}"); do  # up to 4 minutes for the new bot to say it started
       sleep "${WAYNE_BOOT_SLEEP:-5}"

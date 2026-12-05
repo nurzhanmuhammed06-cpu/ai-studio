@@ -60,6 +60,8 @@ echo "$*" >> {tmp_path}/docker.log
 case "$*" in
   *build*) [ -f {tmp_path}/BUILD_FAIL ] && {{ echo "Error: build failed"; exit 1; }} ;;
   *"up -d"*) [ -f {tmp_path}/NO_BOOT ] || python3 -c "import time; print(time.time())" > {repo}/var/update/booted ;;
+  *"ps -q studio"*) [ -f {tmp_path}/SAME_CONTAINER ] && echo abc123 ;;
+  *inspect*) echo true ;;
 esac
 exit 0
 """)
@@ -107,6 +109,17 @@ def test_updater_no_changes_then_update_then_build_failure_then_no_boot(server):
     (tmp / "NO_BOOT").write_text("")
     res = run_update()  # builds, but the new bot never says it started → back to the old commit
     assert not res["ok"] and res["rolled_back"] and head() == old and "4 минуты" in res["message"]
+
+
+def test_an_update_that_does_not_change_the_image_is_not_a_failed_boot(server):
+    """05.12.2026: commits outside the image (ops/job.sh) left the bot running as it was, so no new «booted» came;
+    the updater waited 4 minutes, «rolled back», and self-improvement failed this way every 5 minutes."""
+    tmp, run_update, push, head = server
+    (tmp / "NO_BOOT").write_text("")
+    (tmp / "SAME_CONTAINER").write_text("")
+    new = push("ops: job")
+    res = run_update()
+    assert res["ok"] and not res["rolled_back"] and head() == new and "4 минуты" not in res["message"]
 
 
 def test_updater_applies_self_changes_reverts_them_merges_github_and_obeys_the_stop(server):

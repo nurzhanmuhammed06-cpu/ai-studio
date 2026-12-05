@@ -276,7 +276,7 @@ async def test_monitor_models_and_settings(app):
     await page.select_option("#themeSel", "dark")
     assert await page.evaluate("document.documentElement.dataset.theme") == "dark"
     await page.click("#settingsBox .set:has-text('Брать новые задачи') .switch")
-    await page.wait_for_function("document.querySelector('#statusPill').innerText.includes('⏸')", timeout=8000)
+    await page.wait_for_function("document.querySelector('#statusPill').innerText.includes('пауза')", timeout=8000)
     assert not s.security.accepts_new_work()
 
 
@@ -465,7 +465,8 @@ async def test_limits_view_shows_who_rests_and_until_when(app):
     assert "лимит исчерпан" in await page.inner_text("#limitAgents")
     assert "Самоулучшение" in await page.inner_text("#limitBudget")
     await page.set_viewport_size({"width": 390, "height": 900})
-    await page.click("#tabbar [data-view=limits]")  # on the phone too, without sideways scrolling
+    await page.click("#menuBtn")  # no bottom tab bar any more (the owner, 06.12)
+    await page.click("#nav [data-view=limits]")  # on the phone too, without sideways scrolling
     await page.wait_for_timeout(400)
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
     shots = os.environ.get("KARA_SHOTS")
@@ -477,10 +478,11 @@ async def test_rating_tab_ranks_the_models(app):
     page, s, _ = app
     await go(page, "rating")
     await page.wait_for_selector("#ratingTable tr >> nth=1")
-    assert "🥇" in await page.inner_text("#ratingTable")
+    assert await page.locator("#ratingTable .place.p1").count() == 1
     assert "KARA Bench" in await page.inner_text("#ratingInfo")
     await page.set_viewport_size({"width": 390, "height": 900})
-    await page.click("#tabbar [data-view=rating]")
+    await page.click("#menuBtn")  # no bottom tab bar any more (the owner, 06.12)
+    await page.click("#nav [data-view=rating]")
     await page.wait_for_timeout(400)
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
 
@@ -506,7 +508,8 @@ async def test_desktops_view_lists_machines_and_what_they_need(app):
     await page.click("#deskClose")
     await page.wait_for_selector("#deskOverlay", state="hidden")
     await page.set_viewport_size({"width": 390, "height": 900})
-    await page.click("#tabbar [data-view=desktops]")
+    await page.click("#menuBtn")  # no bottom tab bar any more (the owner, 06.12)
+    await page.click("#nav [data-view=desktops]")
     await page.wait_for_timeout(300)
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
 
