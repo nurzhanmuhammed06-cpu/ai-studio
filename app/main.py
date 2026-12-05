@@ -180,6 +180,19 @@ async def selftest_watch(s, bot: Bot, interval_s: float = 900) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def digest_watch(s, bot: Bot, interval_s: float = 300) -> None:
+    """The morning report (plan 6.1, app/digest.py): once a day at 9:00 in the owner's time zone."""
+    from . import digest
+    while True:
+        try:
+            if digest.due(s):
+                digest.mark_sent(s)  # first: a crash in the report must not repeat it every five minutes
+                await tell_owner(s, bot, digest.build(s)[:4000])
+        except Exception:  # noqa: BLE001
+            log.exception("morning report failed")
+        await asyncio.sleep(interval_s)
+
+
 async def reflect_watch(s, interval_s: float = 600) -> None:
     """Self-reflection (app/reflect.py): once a day Bruce reviews what went wrong and writes lessons."""
     from . import reflect
@@ -240,7 +253,7 @@ async def run() -> None:
         log.warning("agent tools not started: %s", e)
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
                         upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot),
-                        reflect_watch(s), selftest_watch(s, bot))
+                        reflect_watch(s), selftest_watch(s, bot), digest_watch(s, bot))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve

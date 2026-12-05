@@ -1069,6 +1069,9 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
     if word in ("bugs", "ошибки"):
         from . import bugs
         return bugs.command(s, rest, chat=chat), None
+    if word in ("report", "отчёт", "отчет"):
+        from . import digest
+        return digest.build(s)[:4000], None
     if word == "selftest":
         from . import selftest
 
