@@ -455,6 +455,7 @@ function renderSettings() {
     ${row("Включено", up.watchdog ? "сам улучшает свой код, проверяет тестами, откатывает при ухудшении" : "⚠ сторож на сервере не установлен: sudo bash scripts/install_updater.sh", sw("upgrade_enabled", up.enabled))}
     ${row("Кто пишет код", "сейчас: " + esc({ "claude-code": "Claude Code", antigravity: "Antigravity", copilot: "GitHub Copilot", codex: "ChatGPT/Codex", free: "бесплатные модели" }[up.writer] || up.writer), sel("upgrade_agent", up.agent, [["auto", "Авто (Claude → Antigravity → Copilot → ChatGPT → бесплатные)"], ["claude-code", "Claude Code"], ["antigravity", "Antigravity"], ["copilot", "GitHub Copilot"], ["codex", "ChatGPT/Codex"], ["free", "Только бесплатные"]]))}
     ${row("Как часто", "цикл раз в N часов, когда нет ваших задач", sel("upgrade_every_h", String(up.every_h), [["6", "6 ч"], ["12", "12 ч"], ["24", "24 ч"], ["48", "48 ч"]].map(([v, l]) => [v, l])))}
+    ${row("Бюджет агентов", `запусков сильных агентов в сутки на самоулучшение (сегодня ${up.agent_runs ?? 0}); остальное — вашим задачам`, sel("upgrade_agent_daily", String(up.agent_daily ?? 15), [["5", "5"], ["15", "15"], ["30", "30"], ["60", "60"]]))}
   </div>
   ${Object.keys(s.laptops).length ? `<div class="set-group"><h3>Ваш ноутбук</h3>${Object.entries(s.laptops).map(([n, p]) => row(esc(n), "можно ли Bruce брать ваш ноутбук для задач", sel("laptop:" + n, p, [["ask", "Спрашивать каждый раз"], ["on", "Без вопросов"], ["off", "Никогда"]]))).join("")}</div>` : ""}
   <div class="set-group"><h3>Этот браузер</h3>
@@ -473,7 +474,7 @@ $("#settingsBox").addEventListener("change", async (e) => {
   const key = el.dataset.set; if (!key) return;
   let value = el.type === "checkbox" ? el.checked : el.value;
   if (key === "mode") value = el.checked ? "FULL_AUTONOMY" : "MAINTENANCE";
-  if (key === "upgrade_every_h") value = +value;
+  if (key === "upgrade_every_h" || key === "upgrade_agent_daily") value = +value;
   try { S.settings = await api("/api/settings", { method: "POST", body: { key, value } }); renderSettings(); toast("Сохранено"); }
   catch (err) { toast(err.message); loadSettings(); }
 });

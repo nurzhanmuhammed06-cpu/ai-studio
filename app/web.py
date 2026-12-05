@@ -261,6 +261,7 @@ def settings_view(s) -> dict[str, Any]:
         "agents_secrets": bool(s.db.get_setting("agents_secrets", False)),
         "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", True)),
         "upgrade": {"enabled": up.enabled(s.db), "every_h": up.every_h(s.db), "agent": up.agent_choice(s.db),
+                    "agent_daily": up.agent_budget(s.db), "agent_runs": up.agent_runs(s.db)[0],
                     "writer": who, "watchdog": su.installed(d)},
         "laptops": {n: s.workers.policy(n) for n in laptops} if s.workers else {},
         "mode": s.security.mode.value, "model_mode": s.router.mode.value,
@@ -705,6 +706,8 @@ class WebApp:
         elif key == "agents_secrets" and isinstance(val, bool):
             from . import host
             host.set_secrets(s.db, val)
+        elif key == "upgrade_agent_daily" and isinstance(val, (int, float)) and not isinstance(val, bool):
+            s.db.set_setting("upgrade_agent_daily", max(0, int(val)))
         elif key == "upgrade_every_h" and isinstance(val, (int, float)):
             s.db.set_setting("upgrade_every_h", max(1.0, float(val)))
         elif key == "upgrade_agent" and isinstance(val, str) and up.set_agent_choice(s.db, val):
@@ -1139,6 +1142,8 @@ def service_command(s, chat: int, word: str, rest: str, actor: str) -> tuple[str
                 return ("Использование: /upgrade agent auto|claude|agy|copilot|gpt|free", None)
         elif w == "every" and r.replace(".", "", 1).isdigit():
             s.db.set_setting("upgrade_every_h", max(1.0, float(r)))
+        elif w == "budget" and r.strip().isdigit():
+            s.db.set_setting("upgrade_agent_daily", int(r.strip()))
         return (up.status_text(s.db, d, _agents(s)), None)
     if word == "laptop":
         names = list(settings_view(s)["laptops"]) or ["laptop"]

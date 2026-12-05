@@ -533,3 +533,29 @@ async def test_probe_runs_only_the_code_checks(make_services, monkeypatch):
     monkeypatch.setattr(selftest, "run", fake_run)
     assert await up.probe(s) == ["модели"]
     assert "рабочие" in seen["skip"] and "диск и память" in seen["skip"] and "модели" not in seen["skip"]
+
+
+def test_agent_budget_keeps_the_quota_for_the_owner(make_services):
+    """Plan 6.2: self-improvement spends at most N coding-agent runs a day; then the planned cycle waits (it is
+    not refused), while the owner's own request to improve still starts."""
+    from app import monitor
+    from app.tasks import Status
+    s, _ = make_services([spec("p", "p", comps=("reasoning",))])
+    d = su.update_dir(s.settings.data_dir)
+    d.mkdir(parents=True)
+    (d / "installed").write_text("1")
+    s.db.set_setting("upgrade_enabled", True)
+    s.db.set_setting("upgrade_agent_daily", 3)
+    cyc = s.tasks.create("цикл", kind="upgrade")
+    s.tasks.set_status(cyc, Status.COMPLETED)
+    step = s.tasks.create("шаг", kind="code", parent_id=cyc)
+    own = s.tasks.create("игра", kind="deep")
+    for tid in (cyc, step, cyc):
+        monitor.record(s.db, model="antigravity", source="agent", task_id=tid, prompt="x", output="ok")
+    monitor.record(s.db, model="antigravity", source="agent", task_id=own, prompt="x", output="ok")
+    assert up.agent_runs(s.db) == (3, 1) and up.budget_spent(s.db)
+    assert "3 из 3" in up.status_text(s.db, d) and "исчерпан" in up.status_text(s.db, d)
+    assert up.tick(s) is None
+    assert s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE kind='upgrade' AND status='pending'")["n"] == 0  # waits
+    assert up.tick(s, now=time.time() + 2 * 86400) is None  # a new day: the budget is back
+    assert s.db.one("SELECT COUNT(*) AS n FROM tasks WHERE kind='upgrade' AND status='pending'")["n"] == 1

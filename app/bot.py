@@ -777,6 +777,9 @@ def build_router(s: Services) -> Router:
             await m.answer(up.agent_line(s.db, upgrade_agents()) if choice
                            else "Кто пишет код самоулучшений: /upgrade agent auto (Claude Code, если включён, иначе "
                                 "Antigravity → Copilot → ChatGPT → бесплатные) · claude · agy · copilot · gpt · free", parse_mode=None)
+        elif word in ("budget", "бюджет") and rest.strip().isdigit():
+            s.db.set_setting("upgrade_agent_daily", int(rest.strip()))
+            await m.answer(f"Самоулучшению — не больше {int(rest.strip())} запусков агентов в сутки.", parse_mode=None)
         elif word in ("every", "каждые") and rest.replace(".", "", 1).isdigit():
             s.db.set_setting("upgrade_every_h", max(1.0, float(rest)))
             await m.answer(f"Цикл самоулучшения — раз в {max(1.0, float(rest)):g} ч.", parse_mode=None)

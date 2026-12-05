@@ -192,6 +192,30 @@ def blocked(db) -> dict[str, Any] | None:
     return db.get_setting("upgrade_blocked")
 
 
+UPGRADE_AGENT_DAILY = 15  # plan 6.2: strong-agent runs a day self-improvement may spend; the rest is the owner's
+
+
+def agent_budget(db) -> int:
+    return max(0, int(db.get_setting("upgrade_agent_daily", UPGRADE_AGENT_DAILY) or 0))
+
+
+def agent_runs(db, now: float | None = None) -> tuple[int, int]:
+    """(runs of the coding agents for self-improvement, runs for everything else) in the last 24 h."""
+    now = now or time.time()
+    try:
+        r = db.one("SELECT SUM(CASE WHEN t.kind='upgrade' OR p.kind='upgrade' THEN 1 ELSE 0 END) AS up, COUNT(*) AS n "
+                   "FROM model_calls c LEFT JOIN tasks t ON t.id=c.task_id LEFT JOIN tasks p ON p.id=t.parent_id "
+                   "WHERE c.source='agent' AND c.at>?", (now - 86400,))
+    except Exception:  # noqa: BLE001 — no call log yet
+        return 0, 0
+    up = int(r["up"] or 0)
+    return up, int(r["n"] or 0) - up
+
+
+def budget_spent(db, now: float | None = None) -> bool:
+    return agent_runs(db, now)[0] >= agent_budget(db)
+
+
 def every_h(db) -> float:
     return float(db.get_setting("upgrade_every_h", DEFAULT_EVERY_H) or DEFAULT_EVERY_H)
 
@@ -378,6 +402,10 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
         lines.append("⚠️ Сторож на сервере не установлен: sudo bash scripts/install_updater.sh")
     if agents is not None:
         lines.append(agent_line(db, agents))
+    used, other = agent_runs(db)
+    lines.append(f"🎟 Бюджет агентов на самоулучшение: {used} из {agent_budget(db)} запусков за сутки "
+                 f"(вашим задачам — {other}); изменить: /upgrade budget N"
+                 + (" — исчерпан, следующий плановый цикл подождёт" if used >= agent_budget(db) else ""))
     if blocked(db):
         lines.append("⏸ На паузе: код на GitHub и самоулучшения на сервере конфликтуют. Попросите Claude Code «слей "
                      "самоулучшения Bruce», затем /update — пауза снимется сама.")
@@ -973,6 +1001,8 @@ def tick(s, now: float | None = None) -> str | None:
         return None
     if not timed and now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
         return None
+    if not timed and budget_spent(db, now):
+        return None  # plan 6.2: today's share of the agents' quota is spent — wait (the owner's request still runs)
     busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")
     if busy and busy["n"]:
         return None  # the owner's work first
