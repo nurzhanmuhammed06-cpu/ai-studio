@@ -154,12 +154,21 @@
   В `.env`: WORKER_API_BIND=100.118.221.5, MAX_PARALLEL_TASKS=5, STUDIO_MEM_LIMIT=12g.
 - **AWS** (EC2 c7i-flex.large, Сидней, IP 52.62.207.124, кредиты до ~середины января): бот там ОСТАНОВЛЕН
   (`docker compose stop`), данные на 04.12 сохранены — это запасной сервер. Идеи использования — docs/20-freedom-plan.md.
+  **Временная пересылка рабочих:** служба `bruce-relay.service` (socat 100.87.101.81:8787 → 100.118.221.5:8787)
+  нужна только рабочим со старым адресом ядра. Когда все рабочие на агенте v5 и видят A1 напрямую — пересылку
+  и AWS можно удалить (`sudo systemctl disable --now bruce-relay`).
+- **Рабочие следуют за ядром (агент v5, 05.12):** каждый ответ `/worker/*` несёт заголовки `X-Bruce-Core`
+  (адрес ядра: CORE_URL или WORKER_API_BIND:порт) и `X-Bruce-Agent` (версия `worker/agent.py`). Агент v5 между
+  заданиями: если адрес новый и отвечает — переписывает CORE_URL у себя в .env и переключается; если версия
+  новее — скачивает `GET /worker/agent`, проверяет компиляцию и версию и перезапускается (неудача — повтор
+  через час). Старым Windows-агентам (<5) ядро само ставит одно задание обновления (`agent_update_job`);
+  на личной машине (ноутбук) такое задание идёт как `maintenance` и разрешено даже при политике «off/ask».
 - **Мост Claude Code → серверы**: ops/README.md (GitHub Actions, окружение `servers`, секрет SSH_KEY).
 - **Старый Oracle** (E2.1.Micro, 1 ГБ, ubuntu@wayne, 92.6.134.216): бот там остановлен; крутится `a1hunter`
   (`scripts/oci_a1_retry.py`, профиль compose `a1`) — ловит бесплатный Oracle A1 (лесенка размеров 4/24 → 3/18 → 2/12 → 1/6 в каждой зоне, берёт самый большой свободный) и пишет в
   Telegram. Когда найдёт — перенести Wayne туда (как в `deploy/AWS.md`, шаг 4) и удалить AWS.
 - **Azure Windows-ВМ** (университетский тенант, без GPU, x64) — для Unity/Blender/GIMP. Рабочий установлен
-  (`C:\wayne-worker`, задача WayneWorker, Tailscale к ядру: был AWS 100.87.101.81:8787 — после переезда перевести на A1, см. 20-freedom-plan.md), умеет blender, gimp, shell, unity.
+  (`C:\wayne-worker`, задача WayneWorker; с 05.12 агент v5 и ядро A1 100.118.221.5:8787 напрямую), умеет blender, gimp, shell, unity.
   Идут живые проверки /win, /image, /blender, /unity.
 - Ключи моделей в .env на AWS: Gemini, Groq, Cerebras, GitHub Models. Antigravity (Google One) — вход выполнен.
 - Ресурсы владельца: Google One, бесплатный ChatGPT (без Codex), GitHub Student Pack (появится 04–05.12),
