@@ -319,11 +319,14 @@ class AIManager:
                        + f"\n\nСообщение: {text}") if recent else text
             raw, _ = await self._ask(task, [{"role": "system", "content": ROUTER_PROMPT},
                                             {"role": "user", "content": context}],
-                                     competency=None, sensitive=sensitive, max_tokens=100, allow_claude=False,
+                                     competency=None, sensitive=sensitive, max_tokens=400, allow_claude=False,
                                      strong=True)
             route = parse_route(raw)
             if route["kind"] != "chat":
-                return self.dispatch(task["chat_id"], route["kind"], text, task["priority"], route["project"])
+                # «давай, сделай это» mid-conversation: the work gets the whole task the talk was about, not 3 words
+                req = route.get("request") or ""
+                work = text if not recent or not req or req == text else f"{req}\n\n(слова владельца: «{text}»)"
+                return self.dispatch(task["chat_id"], route["kind"], work, task["priority"], route["project"])
         history = self.memory.recent_dialog(task["chat_id"]) if (self.memory and task.get("chat_id")) else []
         system = self._system(text, sensitive, task)
         if self.state:

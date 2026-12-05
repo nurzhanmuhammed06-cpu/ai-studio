@@ -699,7 +699,8 @@ class AgyBrain:
 
 AGENT_LABELS = {"claude-code": "Claude Code", "antigravity": "Antigravity (Google)", "copilot": "GitHub Copilot",
                 "codex": "ChatGPT/Codex", "free": "сильнейшие бесплатные модели"}
-SUCCESSION = ("claude-code", "antigravity", "copilot", "codex")  # strongest first, for the hardest work (upgrade control)
+SUCCESSION = ("claude-code", "codex", "antigravity", "copilot")  # for the hardest work (upgrade control): Claude, then
+# ChatGPT/Codex (most reliable, 48/48 on 05.12), then Antigravity and Copilot as spares (weekly / small limits)
 
 
 def successor(agents: list[CLIAgent], choice: str = "auto") -> tuple[str, list[str]]:

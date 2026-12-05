@@ -227,9 +227,9 @@ def test_successor_skips_an_agent_resting_after_its_limit(db):
     """«Код пишет: …» must name who will actually write: not an agent resting until its plan limit resets."""
     from app.cli_agents import AntigravityAgent, successor
     agy, codex = AntigravityAgent(db, "sh", True), CodexAgent(db, "sh", True)
+    assert successor([agy, codex])[0] == "codex"  # ChatGPT/Codex first since 05.12
+    codex.rest("Resets in 2h")
     assert successor([agy, codex])[0] == "antigravity"
-    agy.rest("Resets in 2h")
-    assert successor([agy, codex])[0] == "codex"
 
 
 def test_agy_brain_is_off_by_default_and_skips_a_resting_antigravity(db, tmp_path):

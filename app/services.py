@@ -95,7 +95,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     claude_agent = ClaudeCodeAgent(db, settings.claude_cli_path, settings.claude_enabled, claude)
     coder = CodeAgent(manager, tasks, settings.data_dir / "projects",
                       Sandbox(settings.sandbox_url, settings.sandbox_token), projects,
-                      agents=[antigravity, copilot, codex, claude_agent])  # Google plan first, Claude kept in reserve
+                      agents=[codex, antigravity, copilot, claude_agent])  # ChatGPT first (owner, 05.12), Claude kept in reserve
     # Every model gets a terminal in the isolated sandbox: the CLI agents and brains through an MCP server,
     # the free models in chat through <run>…</run>, the free-model coder through its "run" tool.
     terminal = Terminal(settings.data_dir / "projects", settings.sandbox_url, settings.sandbox_token,
@@ -115,7 +115,7 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     editor = VideoEditor(manager, tasks, settings, settings.data_dir / "projects", gpu=gpu)
     from .upgrade import UpgradeControl
     upgrade = UpgradeControl(manager, tasks, settings, coder.sandbox, settings.data_dir / "projects", claude=claude)
-    upgrade.agents = [a for a in (claude_agent, antigravity, copilot, codex) if a is not None]
+    upgrade.agents = [a for a in (claude_agent, codex, antigravity, copilot) if a is not None]
     executor = Executor(
         tasks, security, merge_handlers(manager.handlers, upgrade.handlers(), projects.handlers, videos.handlers,
                                         web.handlers, coder.handlers, deep.handlers, remote.handlers, gpu.handlers(),

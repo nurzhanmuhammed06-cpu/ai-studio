@@ -32,8 +32,8 @@ WEB = (r"(найди|поищи|загугли|узнай в интернете|
        r"search|browse|google)")
 EDIT = r"(улучши|доработ|исправ|почини|добавь|измени|переделай|обнови|improve|fix|add|change|update)"
 MY_THING = r"(мо[юйеия]|в )\s*(игр|проект|сайт|приложени)"
-ACTION_HINT = re.compile(rf"{CREATE}|{EDIT}|{WEB}|смонтир|озвуч|юнити|unity|блендер|blender|фотошоп|photoshop",
-                         re.I)
+ACTION_HINT = re.compile(rf"{CREATE}|{EDIT}|{WEB}|смонтир|озвуч|юнити|unity|блендер|blender|фотошоп|photoshop|"
+                         r"\bдавай\b|запуска|поехали|действуй|приступ|займись|берись|реализуй|внедри", re.I)
 
 ROUTER_PROMPT = (
     "Определи, что хочет пользователь. Варианты: "
@@ -54,7 +54,9 @@ ROUTER_PROMPT = (
     "шла речь (например «можешь сам исправить?» после сообщения об ошибке); "
     "improve — изменить, улучшить или дополнить саму KARA (её код, команды, веб-приложение, отделы, "
     "возможности), например «добавь себе …», «научись …», «сделай, чтобы ты сам …». "
-    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code|fix|improve","project":"название проекта или null"}'
+    'Ответь ТОЛЬКО JSON: {"kind":"chat|deep|unity|blender|image|edit|gen|music|desktop|project|project_edit|video|web|code|fix|improve","project":"название проекта или null",'
+    '"request":"если kind не chat — задача целиком, понятная без диалога: что сделать, с подробностями из разговора '
+    '(«это», «так», «давай» раскрой словами); иначе пусто"}'
 )
 
 
@@ -119,7 +121,9 @@ def parse_route(raw: str) -> dict[str, Any]:
         return {"kind": "chat", "project": None}
     kind = data.get("kind") if data.get("kind") in {"chat", "deep", "unity", "blender", "image", "edit", "gen", "music", "desktop", "project", "project_edit", "video", "web", "code", "fix", "improve"} else "chat"
     project = data.get("project")
-    return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None}
+    request = str(data.get("request") or "").strip()
+    return {"kind": kind, "project": str(project) if project and str(project).lower() != "null" else None,
+            "request": request if kind != "chat" and request.lower() not in ("null", "none") else ""}
 
 
 def _norm(s: str) -> str:

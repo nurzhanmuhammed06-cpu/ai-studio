@@ -252,18 +252,18 @@ def test_claude_off_hands_its_work_to_the_next_strongest(tmp_path):
     agents = [claude, agy, cop, gpt]
     reserve.set_mode(ClaudeMode.UNRESTRICTED)
     assert successor(agents) == ("claude-code", [])
-    reserve.set_mode(ClaudeMode.OFF)  # /claude off: its limits are not touched, Antigravity takes over
-    assert successor(agents) == ("antigravity", [])
+    reserve.set_mode(ClaudeMode.OFF)  # /claude off: its limits are not touched, ChatGPT/Codex takes over (owner, 05.12)
+    assert successor(agents) == ("codex", [])
     assert not reserve.may_use(1, 0)
     reserve.set_mode(ClaudeMode.UNRESTRICTED)
     reserve.rest()  # hit the plan's limit: rests, then comes back
-    assert successor(agents) == ("antigravity", []) and not reserve.may_use(1, 0) and "отдыхает" in reserve.status()
-    agy.on = False
-    assert successor(agents) == ("copilot", [])  # GitHub Copilot is third
-    cop.on = False
-    assert successor(agents) == ("codex", [])
+    assert successor(agents) == ("codex", []) and not reserve.may_use(1, 0) and "отдыхает" in reserve.status()
     gpt.on = False
-    assert successor(agents) == ("free", ["claude-code", "antigravity", "copilot", "codex"])
+    assert successor(agents) == ("antigravity", [])  # Antigravity is the first spare
+    agy.on = False
+    assert successor(agents) == ("copilot", [])
+    cop.on = False
+    assert successor(agents) == ("free", ["claude-code", "codex", "antigravity", "copilot"])
     reserve.set_mode(ClaudeMode.BALANCED)  # switching on again clears the rest
     assert successor(agents) == ("claude-code", [])
     assert successor(agents, "free")[0] == "free" and successor(agents, "codex")[0] == "claude-code"

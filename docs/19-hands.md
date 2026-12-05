@@ -44,7 +44,7 @@ Coding-агенты (Claude Code, Antigravity, Copilot, ChatGPT/Codex) полу�
 ## Смена модели, которая пишет код
 - `/upgrade agent auto|claude|agy|copilot|gpt|free`. То же есть в веб-настройках: «Кто пишет код».
 - Включить или выключить отдельного агента: `/agy off`, `/copilot on`, `/gpt off`, `/claude on`.
-- Если у агента кончился лимит, его работу продолжает следующий: Claude → Antigravity → Copilot → ChatGPT. Новый
+- Если у агента кончился лимит, его работу продолжает следующий: Claude → ChatGPT → Antigravity → Copilot (порядок с 05.12 по решению владельца). Новый
   агент получает записку о том, что уже сделано.
 
 ## Что нужно на сервере (один раз)

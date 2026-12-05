@@ -18,7 +18,9 @@ def test_quick_intent():
 
 
 def test_parse_route():
-    assert parse_route('ok {"kind":"video","project":null}') == {"kind": "video", "project": None}
+    assert parse_route('ok {"kind":"video","project":null}') == {"kind": "video", "project": None, "request": ""}
+    assert parse_route('{"kind":"improve","project":null,"request":"Добавь тёмную тему"}')["request"] == "Добавь тёмную тему"
+    assert parse_route('{"kind":"chat","request":"x"}')["request"] == ""
     assert parse_route("garbage")["kind"] == "chat"
 
 
@@ -60,3 +62,30 @@ async def test_chat_handler_routes_ambiguous_action(make_services):
     await s.executor.stop()
     assert "#" in s.tasks.get(tid)["result"]
     assert any(t["kind"] == "video" for t in s.tasks.list(limit=10))
+
+
+async def test_mid_conversation_go_ahead_starts_the_whole_task_not_three_words(make_services):
+    """A long chat about an idea, then «давай, сделай это»: the router sees the talk and the work gets the task
+    restated in full (self-improvement got just «давай, сделай это» before, 05.12)."""
+    def responder(messages):
+        if "Определи, что хочет" in messages[0]["content"]:
+            assert "уведомления о готовности" in messages[1]["content"]  # the router saw the conversation
+            return ('{"kind":"improve","project":null,"request":"Добавь себе уведомления о готовности задачи '
+                    'на почту владельца"}')
+        return "обычный ответ"
+
+    s, _ = make_services([spec("p", "p")], FakeLLM(responder=responder))
+    got = []
+    s.manager.dispatch = lambda chat, kind, text, prio, project: got.append((kind, text)) or "🧬 Принял"
+    s.memory.add_turn(OWNER, "user", "хочу, чтобы ты присылала уведомления о готовности задачи на почту")
+    s.memory.add_turn(OWNER, "assistant", "Могу сделать: добавлю отправку письма, когда задача готова.")
+
+    async def notify(task):
+        pass
+    s.executor.notify = notify
+    s.tasks.create("давай, сделай это", kind="chat", chat_id=OWNER)
+    s.executor.start()
+    await s.executor.run_until_idle()
+    await s.executor.stop()
+    kind, text = got[0]
+    assert kind == "improve" and "уведомления о готовности" in text and "давай, сделай это" in text

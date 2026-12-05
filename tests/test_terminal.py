@@ -173,9 +173,10 @@ async def test_free_models_in_chat_use_the_terminal(make_services):
     await asyncio.sleep(0)
 
 
-def test_copilot_is_wired_third_and_switchable(make_services, monkeypatch, tmp_path):
+def test_copilot_is_wired_as_a_spare_and_switchable(make_services, monkeypatch, tmp_path):
     s, _ = make_services([spec("p", "p")])
-    assert ca.SUCCESSION.index("copilot") == 2 and s.copilot in s.upgrade.agents
+    # owner's order since 05.12: Claude → ChatGPT/Codex → Antigravity → Copilot
+    assert ca.SUCCESSION == ("claude-code", "codex", "antigravity", "copilot") and s.copilot in s.upgrade.agents
     assert s.copilot.terminal is not None
     monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "owner-own-token")
     assert s.copilot.env()["COPILOT_GITHUB_TOKEN"] == "owner-own-token"
