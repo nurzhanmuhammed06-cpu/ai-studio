@@ -1,10 +1,10 @@
 # hosts: a1
-# 2026-12-05T23:42:03Z
+# 2026-12-05T23:42:59Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-df -h / | cat; du -sh ~/colibri-models/* 2>/dev/null
-cd ~/colibri && git log --oneline -3 2>&1 | cat; git remote -v 2>&1 | head -1
-git fetch -q 2>&1 | tail -2; git log --oneline HEAD..@{u} 2>&1 | head -10
-./c/coli --help 2>&1 | head -30
-./c/coli models 2>&1 | head -30
-grep -rli "qwen4" --include=* . 2>/dev/null | head -10
-which cmake gcc g++ 2>&1; lscpu | grep -i "model name\|flags" | cut -c1-200
+cd ~/colibri
+git status -sb | head -2; git log -1 --format='%ci %s' | cat
+timeout 60 git fetch origin 2>&1 | tail -2; git log --oneline HEAD..origin/HEAD 2>/dev/null | wc -l; git log origin/HEAD -3 --format='%ci %s' 2>/dev/null | cat
+git log origin/HEAD --oneline -i --grep=qwen4 2>/dev/null | head -10
+grep -n -i "qwen4" c/family_registry.py | head -20
+git show origin/HEAD:c/family_registry.py 2>/dev/null | grep -n -i "qwen4" | head -20
+./c/coli setup --help 2>&1 | head -30
