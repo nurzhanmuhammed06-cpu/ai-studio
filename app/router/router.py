@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -117,6 +118,8 @@ class ModelSpec:
     cost_per_mtok_usd: float
     local: bool = False
     hub: bool = False  # answered by the GPU worker through the job queue (app/kaggle_llm.py), not over HTTP
+    timeout_s: float = 0.0  # this model's own answer time (Gemini's thinking models need ~1-2 min); 0 = default
+    extra: dict[str, Any] = field(default_factory=dict)  # added to the request, e.g. {"reasoning_effort": "low"}
 
 
 @dataclass
@@ -142,6 +145,10 @@ def load_registry(path: Path, settings: Settings) -> list[ModelSpec]:
         elif p.get("local"):
             base = getattr(settings, p["base_url_setting"], "")
             key = "ollama"
+        elif p.get("base_url_template"):  # e.g. Cloudflare: the account id is part of the address
+            fill = {k: getattr(settings, k, "") for k in p.get("fill", [])}
+            base = p["base_url_template"].format(**fill) if all(fill.values()) else ""
+            key = getattr(settings, p["key_setting"], "")
         else:
             base = p["base_url"]
             key = getattr(settings, p["key_setting"], "")
@@ -152,8 +159,20 @@ def load_registry(path: Path, settings: Settings) -> list[ModelSpec]:
             quality=m["quality"], context=m["context"], competencies=m["competencies"], rpm=m["rpm"],
             rpd=m["rpd"], trains_on_data=m["trains_on_data"], cost_per_mtok_usd=m["cost_per_mtok_usd"],
             local=bool(p.get("local") or p.get("hub")), hub=bool(p.get("hub")),
+            timeout_s=float(m.get("timeout_s") or 0), extra=dict(m.get("extra") or {}),
         ))
     return specs
+
+
+THINK_RE = re.compile(r"^\s*<(think|thought|thinking)>(.*?)(?:</\1>|$)", re.S | re.I)
+
+
+def split_thinking(text: str) -> tuple[str, str]:
+    """(answer, thinking): a model's thinking aloud at the start of its answer is not part of the answer."""
+    m = THINK_RE.match(text or "")
+    if not m:
+        return text, ""
+    return text[m.end():].lstrip(), m.group(2).strip()
 
 
 class ModelRouter:
@@ -368,6 +387,37 @@ class ModelRouter:
             (m.id, m.provider, time.time()),
         )
 
+    async def verify_catalog(self) -> dict[str, list[str]]:
+        """Ask each cloud provider for its /models list and pause the models it no longer offers (a renamed or
+        retired model would otherwise cost one failed call each time its cooldown ends). A provider without a
+        usable list (error, empty, no /models) is left alone. Returns {provider: [missing model ids]}."""
+        missing: dict[str, list[str]] = {}
+        by_provider: dict[str, list[ModelSpec]] = defaultdict(list)
+        for m in self.models:
+            if not m.local and not m.hub:
+                by_provider[m.provider].append(m)
+        for provider, ms in by_provider.items():
+            try:
+                r = await self.client.get(f"{ms[0].base_url}/models", headers={"Authorization": f"Bearer {ms[0].api_key}"},
+                                          timeout=20)
+                r.raise_for_status()
+                data = r.json()
+                rows = data.get("data") if isinstance(data, dict) else data
+                if not isinstance(rows, list):
+                    rows = (data.get("models") or []) if isinstance(data, dict) else []
+                ids = {str(x.get("id") or x.get("name") or "") if isinstance(x, dict) else str(x) for x in rows}
+                ids |= {i.removeprefix("models/") for i in ids}  # Gemini lists "models/gemini-…"
+            except Exception:  # noqa: BLE001 — no verdict without a list
+                continue
+            if len(ids) < 2:
+                continue
+            gone = [m for m in ms if m.model not in ids]
+            for m in gone:
+                self._mark_failed(m, FailureKind.UNSUPPORTED, f"нет в каталоге {provider} (/models)")
+            if gone:
+                missing[provider] = [m.id for m in gone]
+        return missing
+
     def health(self) -> list[dict[str, Any]]:
         """Per-model state for /providers."""
         now = time.time()
@@ -377,12 +427,17 @@ class ModelRouter:
             r = rows.get(m.id) or {}
             until = self._cooldown_until.get(m.id, 0)
             rel = self.reliability(now).get(m.id) or {}
+            kind = r.get("kind")
+            # a failure whose pause is over is history, not the model's state: it is «ready» (shown green
+            # with a note), and the next call decides; only a model resting right now is «paused»
+            state = "paused" if until > now else ("ready" if kind and kind != "ok" else (kind or "untested"))
             out.append({"id": m.id, "provider": m.provider, "local": m.local, "quality": m.quality,
                         "effective_quality": self.effective_quality(m), "calls_24h": int(rel.get("n") or 0),
                         "fail_24h": round(float(rel.get("fail") or 0), 2),
-                        "state": "paused" if until > now else (r.get("kind") or "untested"),
-                        "kind": r.get("kind"), "resume_in_s": max(0, int(until - now)),
-                        "last_error": r.get("last_error")})
+                        "state": state, "kind": kind, "resume_in_s": max(0, int(until - now)),
+                        "last_error": r.get("last_error") if state != "ready" else None,
+                        "was_error": r.get("last_error") if state == "ready" else None,
+                        "error_at": r.get("updated_at") if state == "ready" else None})
         return out
 
     def next_available_at(self) -> float | None:
@@ -411,6 +466,8 @@ class ModelRouter:
             # cloud model rests, so it gets time to answer and a shorter answer instead of the cloud's 30 s
             timeout_s = max(float(timeout_s or 0), LOCAL_TIMEOUT_S)
             max_tokens = min(max_tokens, LOCAL_MAX_TOKENS)
+        elif m.timeout_s:
+            timeout_s = max(float(timeout_s or 0), m.timeout_s)
         self._minute[m.id].append(time.time())
         started = time.perf_counter()
         from .. import monitor
@@ -423,7 +480,7 @@ class ModelRouter:
                     json={"model": m.model, "messages": messages, "max_tokens": max_tokens,
                           # a local thinking model (Qwen 3.5 on the CPU) spent 40 s and the whole answer budget on
                           # thinking aloud; without it the same answer came in 0.7 s (measured on A1, 05.12.2026)
-                          **({"reasoning_effort": "none"} if m.local else {})},
+                          **({"reasoning_effort": "none"} if m.local else {}), **m.extra},
                     **({"timeout": timeout_s} if timeout_s else {}),
                 )
                 r.raise_for_status()
@@ -431,6 +488,8 @@ class ModelRouter:
                 msg = data["choices"][0].get("message") or {}
                 text = msg.get("content") or ""
                 thinking = msg.get("reasoning_content") or msg.get("reasoning") or ""  # models that think out loud
+                text, inline = split_thinking(text)  # Gemma 4 writes <thought>…</thought> into the answer itself
+                thinking = thinking or inline
                 if isinstance(thinking, str) and thinking:
                     monitor.THINKING.set(thinking)
                 usage = data.get("usage") or {}

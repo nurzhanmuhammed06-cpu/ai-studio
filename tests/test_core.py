@@ -245,7 +245,8 @@ async def test_shipped_registries_parse(settings):
     from app.router import load_registry
     settings.gemini_api_key = "x"
     models = load_registry("data/models.yaml", settings)
-    assert {m.provider for m in models} == {"gemini"} and len(models) == 2
+    assert {m.provider for m in models} == {"gemini"} and len(models) == 8  # Google AI Studio: Gemini + Gemma
+    assert {"gemini-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b"} <= {m.id for m in models}
     res = ResourceManager(None, "data/resources.yaml").load()
     assert all(r["status"] != "active" for r in res)  # nothing is assumed active
     assert {r["status"] for r in res if r["name"] == "GitHub Models"} == {"expired"}  # retired by GitHub 30.07.2026

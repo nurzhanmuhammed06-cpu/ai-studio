@@ -19,6 +19,29 @@ providers:
   mistral:
     base_url: https://api.mistral.ai/v1
     key_setting: mistral_api_key
+  # added 05.12.2026 from the owner's list (docs/ai_studio_model_options.md): each one only once its key is set
+  zai:
+    base_url: https://api.z.ai/api/paas/v4
+    key_setting: zai_api_key
+  cloudflare:
+    base_url_template: https://api.cloudflare.com/client/v4/accounts/{cloudflare_account_id}/ai/v1
+    fill: [cloudflare_account_id]
+    key_setting: cloudflare_api_token
+  huggingface:
+    base_url: https://router.huggingface.co/v1
+    key_setting: huggingface_api_key
+  cohere:
+    base_url: https://api.cohere.ai/compatibility/v1
+    key_setting: cohere_api_key
+  dashscope:  # Alibaba Cloud Model Studio, international (Singapore)
+    base_url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+    key_setting: dashscope_api_key
+  deepseek:
+    base_url: https://api.deepseek.com
+    key_setting: deepseek_api_key
+  scaleway:
+    base_url: https://api.scaleway.ai/v1
+    key_setting: scaleway_api_key
   ollama:
     base_url_setting: ollama_base_url
     local: true
@@ -30,6 +53,10 @@ providers:
 
 models:
   # gemini-2.5-* is closed to new users since late 2026; "-latest" aliases follow Google's current model.
+  # Every Gemini model has its own free daily quota, so several models give more free calls. Checked on A1
+  # (05.12.2026) with the owner's AI Studio key: the Flash models think for 40-110 s (the 30 s cloud timeout cut
+  # them off — the red cards in «Модели»), so they get 150 s and short thinking; Flash-Lite answers in 1-2 s;
+  # Pro models answer 429 on the free tier (not added).
   - id: gemini-flash
     provider: gemini
     model: gemini-flash-latest
@@ -40,6 +67,32 @@ models:
     rpd: 20  # Google's free tier answered «quota» after 20 calls a day (05.12.2026); it was 250 before
     trains_on_data: true
     cost_per_mtok_usd: 0
+    timeout_s: 150
+    extra: {reasoning_effort: low}
+  - id: gemini-3.8-flash
+    provider: gemini
+    model: gemini-3.8-flash
+    quality: 9
+    context: 1000000
+    competencies: [writing, reasoning, long_context, research, coding, math, vision]
+    rpm: 5
+    rpd: 20
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+    timeout_s: 150
+    extra: {reasoning_effort: low}
+  - id: gemini-3.5-flash
+    provider: gemini
+    model: gemini-3.5-flash
+    quality: 8
+    context: 1000000
+    competencies: [writing, reasoning, long_context, coding, math, vision]
+    rpm: 5
+    rpd: 20
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+    timeout_s: 150
+    extra: {reasoning_effort: low}
   - id: gemini-flash-lite
     provider: gemini
     model: gemini-flash-lite-latest
@@ -50,6 +103,48 @@ models:
     rpd: 1000
     trains_on_data: true
     cost_per_mtok_usd: 0
+  - id: gemini-3.5-flash-lite
+    provider: gemini
+    model: gemini-3.5-flash-lite
+    quality: 7
+    context: 1000000
+    competencies: [writing, fast, long_context, coding]
+    rpm: 15
+    rpd: 500
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: gemini-3.1-flash-lite
+    provider: gemini
+    model: gemini-3.1-flash-lite
+    quality: 6
+    context: 1000000
+    competencies: [writing, fast, long_context]
+    rpm: 15
+    rpd: 500
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: gemma-4-31b
+    provider: gemini
+    model: gemma-4-31b-it  # Google's open model through AI Studio: generous free limits, often busy (503)
+    quality: 7
+    context: 256000
+    competencies: [writing, reasoning, coding, vision]
+    rpm: 15
+    rpd: 1000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+    timeout_s: 90
+  - id: gemma-4-26b
+    provider: gemini
+    model: gemma-4-26b-a4b-it
+    quality: 6
+    context: 256000
+    competencies: [writing, reasoning, coding, fast]
+    rpm: 15
+    rpd: 1000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+    timeout_s: 90
   # Llama 3.3 70B was removed by Groq and Cerebras (HTTP 404, checked 05.12.2026); Qwen 3.8 27B took its place.
   - id: groq-qwen-27b
     provider: groq
@@ -71,25 +166,58 @@ models:
     rpd: 14400
     trains_on_data: false
     cost_per_mtok_usd: 0
-  - id: openrouter-qwen-coder
+  # OpenRouter's free models (checked against its /models list on 05.12.2026: qwen3-coder:free and
+  # gpt-oss-120b:free are gone). Without paid credit OpenRouter gives ~50 free calls a day in total across all
+  # «:free» models; their hosts may log prompts, so private tasks do not go there.
+  - id: openrouter-nemotron-ultra
     provider: openrouter
-    model: qwen/qwen3-coder:free
+    model: nvidia/nemotron-3-ultra-550b-a55b:free  # NVIDIA, 550B MoE (55B active), frontier reasoning
     quality: 8
-    context: 262000
+    context: 256000
+    competencies: [reasoning, coding, math, writing, long_context]
+    rpm: 20
+    rpd: 50
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: openrouter-particle-coder
+    provider: openrouter
+    model: particle-ai/particle-1:free  # agentic coding, post-trained on DeepSeek V4.1 Flash
+    quality: 8
+    context: 256000
     competencies: [coding, debugging, review]
     rpm: 20
     rpd: 50
-    trains_on_data: false
+    trains_on_data: true
     cost_per_mtok_usd: 0
-  - id: openrouter-gpt-oss
+  - id: openrouter-gemma4
     provider: openrouter
-    model: openai/gpt-oss-120b:free
-    quality: 8
-    context: 131000
-    competencies: [reasoning, math, coding, writing]
+    model: google/gemma-4-31b-it:free  # Google, sees pictures
+    quality: 7
+    context: 256000
+    competencies: [writing, reasoning, vision]
     rpm: 20
     rpd: 50
-    trains_on_data: false
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: openrouter-nemotron-vl
+    provider: openrouter
+    model: nvidia/nemotron-3.5-super-vl:free  # sees pictures, documents, screenshots
+    quality: 7
+    context: 256000
+    competencies: [vision, writing, research]
+    rpm: 20
+    rpd: 50
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: openrouter-free
+    provider: openrouter
+    model: openrouter/free  # OpenRouter picks a working free model itself: the last cloud fallback
+    quality: 6
+    context: 128000
+    competencies: [writing, coding]
+    rpm: 20
+    rpd: 50
+    trains_on_data: true
     cost_per_mtok_usd: 0
   # "ChatGPT-class" for free: OpenAI's open gpt-oss-120b on Groq and Cerebras (GitHub Models, which gave GPT-4.1,
   # was retired by GitHub on 30.07.2026). Limits are estimates; the router learns real ones from 429s.
@@ -123,6 +251,78 @@ models:
     rpd: 10000
     trains_on_data: true
     cost_per_mtok_usd: 0
+  # --- added 05.12.2026. Names checked against the providers' docs; the catalog check (router.verify_catalog,
+  # every 6 h) pauses any that a provider no longer lists. Paid ones (cost > 0) stay off while the budget is 0.
+  - id: zai-glm-flash
+    provider: zai
+    model: glm-4.5-flash  # Z.AI's free model
+    quality: 6
+    context: 128000
+    competencies: [writing, coding, reasoning]
+    rpm: 10
+    rpd: 1000
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: cloudflare-gpt-oss-120b
+    provider: cloudflare
+    model: "@cf/openai/gpt-oss-120b"
+    quality: 8
+    context: 128000
+    competencies: [reasoning, coding, math, writing]
+    rpm: 20
+    rpd: 100  # the free 10 000 Neurons a day go quickly on a 120B model
+    trains_on_data: false
+    cost_per_mtok_usd: 0
+  - id: hf-gpt-oss-120b
+    provider: huggingface
+    model: openai/gpt-oss-120b
+    quality: 8
+    context: 128000
+    competencies: [reasoning, coding, math, writing]
+    rpm: 10
+    rpd: 30  # a small free credit each month
+    trains_on_data: false
+    cost_per_mtok_usd: 0
+  - id: cohere-command-a
+    provider: cohere
+    model: command-a-plus-05-2026
+    quality: 7
+    context: 256000
+    competencies: [writing, research, long_context, reasoning]
+    rpm: 20
+    rpd: 30  # trial key: ~1000 calls a month
+    trains_on_data: true
+    cost_per_mtok_usd: 0
+  - id: dashscope-qwen-plus
+    provider: dashscope
+    model: qwen3.5-plus
+    quality: 8
+    context: 128000
+    competencies: [writing, reasoning, coding, long_context]
+    rpm: 30
+    rpd: 1000
+    trains_on_data: false
+    cost_per_mtok_usd: 0.8
+  - id: deepseek-flash
+    provider: deepseek
+    model: deepseek-flash
+    quality: 8
+    context: 128000
+    competencies: [coding, reasoning, math, writing]
+    rpm: 30
+    rpd: 5000
+    trains_on_data: false
+    cost_per_mtok_usd: 0.2
+  - id: scaleway-gpt-oss-120b
+    provider: scaleway
+    model: gpt-oss-120b
+    quality: 8
+    context: 128000
+    competencies: [reasoning, coding, math, writing]
+    rpm: 30
+    rpd: 1000
+    trains_on_data: false
+    cost_per_mtok_usd: 0.4
   # On the server's own CPU (Ollama, A1): unlimited and free, slow (~6 tokens/s) — tried after every cloud model.
   - id: kaggle-qwen35
     provider: kaggle

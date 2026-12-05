@@ -207,6 +207,19 @@ async def bench_watch(s, bot: Bot, interval_s: float = 1800) -> None:
         await asyncio.sleep(interval_s)
 
 
+async def catalog_watch(s, interval_s: float = 6 * 3600) -> None:
+    """Every 6 h: which models the providers still offer (/models); renamed or retired ones are paused."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            gone = await s.router.verify_catalog()
+            if gone:
+                log.warning("models missing from provider catalogs: %s", gone)
+        except Exception:  # noqa: BLE001
+            log.exception("catalog check failed")
+        await asyncio.sleep(interval_s)
+
+
 async def reflect_watch(s, interval_s: float = 600) -> None:
     """Self-reflection (app/reflect.py): once a day KARA reviews what went wrong and writes lessons."""
     from . import reflect
@@ -276,7 +289,7 @@ async def run() -> None:
     bg = asyncio.gather(periodic(s, bot), mode_watch(s, bot), vm_watch(s, bot), update_watch(s, bot),
                         upgrade_watch(s, bot), schedule_watch(s, bot), bugfinder_watch(s, bot),
                         reflect_watch(s), selftest_watch(s, bot), digest_watch(s, bot),
-                        bench_watch(s, bot))
+                        bench_watch(s, bot), catalog_watch(s))
     api = None
     if settings.worker_token or settings.web_password:
         from .worker_api import serve

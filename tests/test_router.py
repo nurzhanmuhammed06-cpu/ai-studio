@@ -88,3 +88,101 @@ async def test_the_local_model_answers_one_question_at_a_time(db, settings):
     await asyncio.gather(*[r._call(m, [{"role": "user", "content": "x"}], 10, None) for m in (box, box, box, cloud,
                                                                                                cloud, cloud)])
     assert peak == {"local": 1, "cloud": 2}
+
+
+def test_new_providers_join_only_with_their_keys(settings):
+    """The owner's list (docs/ai_studio_model_options.md): Z.AI, Cloudflare, Hugging Face, Cohere, Alibaba,
+    DeepSeek, Scaleway. Cloudflare needs the account id in its address; paid ones are blocked by a zero budget."""
+    from app.router import ModelRouter, load_registry
+    before = {m.provider for m in load_registry("data/models.yaml", settings)}
+    assert not before & {"zai", "cloudflare", "huggingface", "cohere", "dashscope", "deepseek", "scaleway"}
+    for k in ("zai_api_key", "cloudflare_api_token", "huggingface_api_key", "cohere_api_key", "dashscope_api_key",
+              "deepseek_api_key", "scaleway_api_key"):
+        setattr(settings, k, "x")
+    got = {m.provider: m for m in load_registry("data/models.yaml", settings)}
+    assert "cloudflare" not in got  # no account id yet: no address
+    settings.cloudflare_account_id = "acc123"
+    models = load_registry("data/models.yaml", settings)
+    got = {m.provider: m for m in models}
+    assert got["cloudflare"].base_url == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1"
+    assert {"zai", "huggingface", "cohere", "dashscope", "deepseek", "scaleway"} <= set(got)
+    assert "x" in settings.secret_values()  # the new keys are masked in logs
+    import tempfile
+
+    from app.db import Database
+    r = ModelRouter(Database(tempfile.mktemp(suffix=".db")), models)
+    free = {m.provider for m in r.candidates()}
+    assert {"zai", "cloudflare", "huggingface", "cohere"} <= free
+    assert not free & {"dashscope", "deepseek", "scaleway"}  # paid: off while the budget is 0
+
+
+async def test_catalog_check_pauses_models_a_provider_no_longer_lists(db, settings):
+    import httpx
+
+    from app.router import ModelRouter
+    from .conftest import spec
+
+    def handler(request):
+        host = request.url.host
+        if host == "a.test":
+            return httpx.Response(200, json={"data": [{"id": "here-model"}, {"id": "other"}]})
+        if host == "b.test":
+            return httpx.Response(500)
+        return httpx.Response(200, json={"object": "list", "data": []})
+    r = ModelRouter(db, [spec("here", "a"), spec("gone", "a"), spec("unknown", "b"), spec("box", "c", local=True)],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert await r.verify_catalog() == {"a": ["gone"]}
+    ids = [m.id for m in r.candidates()]
+    assert "gone" not in ids and {"here", "unknown", "box"} <= set(ids)  # no list → no verdict
+    assert next(h for h in r.health() if h["id"] == "gone")["last_error"].startswith("нет в каталоге")
+
+
+def test_openrouter_models_are_the_living_free_ones(settings):
+    """qwen3-coder:free and gpt-oss-120b:free left OpenRouter's catalog (05.12.2026); the free router stays."""
+    from app.router import load_registry
+    settings.openrouter_api_key = "x"
+    ids = {m.model for m in load_registry("data/models.yaml", settings) if m.provider == "openrouter"}
+    assert "openrouter/free" in ids and "nvidia/nemotron-3-ultra-550b-a55b:free" in ids
+    assert not ids & {"qwen/qwen3-coder:free", "openai/gpt-oss-120b:free"}
+
+
+def test_an_old_failure_is_history_not_a_red_model(db, settings):
+    """The «Модели» tab showed models red for a 429 from 12 hours ago: once the pause is over the model is
+    «ready» (the old error is a note), only a model resting right now is «paused»."""
+    import time
+
+    from app.router import ModelRouter
+    from app.router.router import FailureKind
+    from .conftest import spec
+    r = ModelRouter(db, [spec("old", "a"), spec("now", "b"), spec("fresh", "c")])
+    r._mark_failed(r.models[0], FailureKind.QUOTA, "HTTP 429")
+    r._mark_failed(r.models[1], FailureKind.QUOTA, "HTTP 429")
+    db.execute("UPDATE provider_health SET until=? WHERE model_id='old'", (time.time() - 60,))
+    r._cooldown_until.pop("old")
+    h = {x["id"]: x for x in r.health()}
+    assert h["old"]["state"] == "ready" and h["old"]["last_error"] is None and h["old"]["was_error"] == "HTTP 429"
+    assert h["now"]["state"] == "paused" and h["now"]["last_error"] == "HTTP 429"
+    assert h["fresh"]["state"] == "untested"
+
+
+async def test_a_thinking_model_gets_its_own_time_and_short_thinking(db, settings):
+    """Gemini's Flash models think for 40-110 s (A1, 05.12.2026): their own timeout and reasoning_effort=low
+    come from data/models.yaml; Gemma's <thought> at the start of the answer is not part of the answer."""
+    import httpx
+
+    from app.router import ModelRouter, load_registry
+    from app.router.router import split_thinking
+    settings.gemini_api_key = "x"
+    flash = next(m for m in load_registry("data/models.yaml", settings) if m.id == "gemini-3.8-flash")
+    assert flash.timeout_s == 150 and flash.extra == {"reasoning_effort": "low"}
+    seen = []
+
+    def handler(request):
+        import json
+        seen.append((json.loads(request.content), request.extensions.get("timeout")))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "<thought>думаю…</thought>\nПариж"}}]})
+    r = ModelRouter(db, [flash], client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=30))
+    res = await r._call(flash, [{"role": "user", "content": "столица Франции?"}], 100, None)
+    assert res.text == "Париж"
+    assert seen[0][0]["reasoning_effort"] == "low" and seen[0][1]["read"] == 150
+    assert split_thinking("<think>a</think>b") == ("b", "a") and split_thinking("просто ответ") == ("просто ответ", "")

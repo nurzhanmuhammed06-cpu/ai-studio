@@ -470,14 +470,14 @@ async function loadModels() {
     ${ag("Самоулучшение пишет", true, esc({ "claude-code": "Claude Code", antigravity: "Antigravity", copilot: "GitHub Copilot", codex: "ChatGPT/Codex", free: "бесплатные модели" }[st.upgrade.writer] || st.upgrade.writer))}</div>
     ${d.agents.length ? `<div class="small muted" style="margin-top:10px">За сутки: ${d.agents.map((a) => `${esc(a.model)} — ${a.stats.calls} выз.`).join(" · ")}</div>` : ""}`;
   $("#modelsInfo").textContent = `Режим: ${d.mode} · ${d.intelligence} · моделей: ${d.models.length}`;
-  const stateRu = { paused: "пауза", ok: "в порядке", untested: "ещё не вызывалась", rate_limit: "лимит", error: "ошибка" };
+  const stateRu = { paused: "пауза", ok: "в порядке", ready: "готова", untested: "ещё не вызывалась", rate_limit: "лимит", error: "ошибка" };
   $("#modelCards").innerHTML = d.models.sort((a, b) => b.stats.calls - a.stats.calls || b.quality - a.quality).map((m) => {
-    const hs = m.health.state || "untested", dot = hs === "paused" ? "warn" : m.health.kind && m.health.kind !== "ok" ? "bad" : m.stats.calls ? "on" : "";
+    const hs = m.health.state || "untested", dot = hs === "paused" ? (["auth", "unsupported"].includes(m.health.kind) ? "bad" : "warn") : hs === "ok" || hs === "ready" || m.stats.calls ? "on" : "";
     return `<div class="mcard" data-model="${esc(m.id)}"><div class="h"><span class="dot ${dot}"></span><span>${esc(m.id)}</span>${m.local ? '<span class="pill">локальная</span>' : ""}</div>
       <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="качество ${m.quality}"><i style="width:${m.quality * 10}%"></i></div>
       <div class="nums"><div><b>${m.stats.calls}</b>вызовов</div><div><b>${m.stats.failed}</b>ошибок</div><div><b>${ms(m.stats.avg_ms)}</b>в среднем</div></div>
       <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · ⚠ учится на данных" : ""}${m.health.effective_quality !== undefined && m.health.effective_quality < m.health.quality ? ` · <span style="color:var(--bad)" title="рейтинг по фактам: за сутки ошибок ${Math.round(100 * m.health.fail_24h)}% из ${m.health.calls_24h} вызовов">⬇ рейтинг q${m.health.effective_quality} (ошибок ${Math.round(100 * m.health.fail_24h)}%)</span>` : ""}</div>
-      ${m.health.last_error ? `<div class="small" style="color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.health.last_error)}</div>` : ""}</div>`;
+      ${m.health.last_error ? `<div class="small" style="color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.health.last_error)}</div>` : ""}${m.health.was_error ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(m.health.was_error)}">была ошибка ${ago(m.health.error_at)}: ${esc(m.health.was_error)}</div>` : ""}</div>`;
   }).join("");
   await loadCalls(true);
 }
