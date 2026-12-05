@@ -1,19 +1,11 @@
 # hosts: a1
-# 2026-12-05T02:29:23Z
+# 2026-12-05T02:31:58Z
 cd ~/ai-studio
-busy() { sudo docker compose exec -T studio python -c "import sqlite3;c=sqlite3.connect('/srv/var/studio.db');print(c.execute(\"SELECT id||':'||status||':'||coalesce(goal,'') FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting') ORDER BY id DESC LIMIT 1\").fetchone() or '')" </dev/null 2>/dev/null; }
-echo "upgrade now: $(busy)"
-for i in $(seq 1 50); do b=$(busy); case "$b" in *running*|*pending*) sleep 20;; *) break;; esac; done
-echo "upgrade before deploy: $(busy)"
-sudo sqlite3 -version >/dev/null 2>&1 || true
+sudo docker compose exec -T studio sh -c 'A=$(command -v agy || ls /srv/var/tools/*/agy 2>/dev/null | head -1); echo "agy: $A"; $A --version 2>&1 | head -2; $A --help 2>&1 | grep -iE -B1 -A2 "perm|allow|mode|trust|yolo|approv|settings" | head -60' </dev/null
+echo "## docs/settings schema hints"
+sudo docker compose exec -T studio sh -c 'A=$(command -v agy); D=$(dirname $(readlink -f $A)); grep -rhoE "mcp\([a-zA-Z_*/:-]+\)|\"(allow|deny)\"|allowedTools|allowed-tools|autoApprove|trust[A-Za-z]*" $D/.. 2>/dev/null | sort | uniq -c | sort -rn | head -25' </dev/null
+echo "## last agy agent error"
 sudo docker compose exec -T studio python -c "
 import sqlite3;c=sqlite3.connect('/srv/var/studio.db')
-for r in c.execute(\"SELECT id,kind,status,substr(goal,1,90),substr(coalesce(result,error,''),1,500) FROM tasks WHERE kind='upgrade' ORDER BY id DESC LIMIT 3\"): print(r)
+for r in c.execute(\"SELECT at, ok, substr(coalesce(error,''),1,400), substr(output,1,700) FROM model_calls WHERE model='antigravity' ORDER BY id DESC LIMIT 3\"): print(r)
 " </dev/null
-sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
-for i in $(seq 1 120); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
-sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
-git log --oneline -2
-sleep 20
-for u in https://www.usekara.me/ https://www.usekara.me/static/app.css https://usekara.me/; do echo "$u -> $(curl -s -o /dev/null -w '%{http_code}' --max-time 15 $u)"; done
-curl -s https://www.usekara.me/static/app.css | grep -c 'data-theme="kara"'
