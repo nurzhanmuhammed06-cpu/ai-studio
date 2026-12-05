@@ -91,7 +91,8 @@ def ticket(d: Desktop, key_hex: str, now: float | None = None, ttl: float = OPEN
     if len(key) != 16:
         raise ValueError("GUAC_JSON_KEY must be 32 hex characters")
     body = json.dumps({"username": "owner", "expires": int(((now or time.time()) + ttl) * 1000),
-                       "connections": {d.name: connection(d)}}, ensure_ascii=False).encode()
+                       # the connection's name must be Latin-1: Guacamole's page passes it through btoa()
+                       "connections": {d.id: connection(d)}}).encode()
     signed = hmac.new(key, body, hashlib.sha256).digest() + body
     padder = padding.PKCS7(128).padder()
     data = padder.update(signed) + padder.finalize()

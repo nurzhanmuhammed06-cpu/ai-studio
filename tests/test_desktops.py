@@ -16,7 +16,7 @@ def test_ticket_is_signed_encrypted_and_short_lived(settings):
     data = dk.ticket(d, KEY, now=1000)
     assert "s3cret" not in data and "kara" not in data  # encrypted, not just encoded
     body = dk.read_ticket(data, KEY)
-    conn = body["connections"]["Windows · Azure"]
+    conn = body["connections"]["windows"]
     assert conn["protocol"] == "rdp" and body["expires"] == (1000 + dk.OPEN_TTL_S) * 1000
     assert conn["parameters"]["hostname"] == "100.1.2.3" and conn["parameters"]["password"] == "s3cret!"
     with pytest.raises(ValueError):
@@ -70,7 +70,7 @@ async def test_desktops_open_only_over_tailscale_and_proxy_guacamole(client, mon
         url = (await (await c.post("/api/desktops/windows/open", headers=H)).json())["url"]
         assert url.startswith("/desk/#/?data=")
         from urllib.parse import unquote
-        assert dk.read_ticket(unquote(url.split("data=", 1)[1]), KEY)["connections"]["Windows · Azure"]
+        assert dk.read_ticket(unquote(url.split("data=", 1)[1]), KEY)["connections"]["windows"]
         # the proxy: the page, the redirect rewritten to our own path, no KARA cookie for Guacamole
         r = await c.get("/desk/app.js?x=1")
         assert r.status == 200 and await r.text() == "guac:/desk/app.js?x=1" and "X-Frame-Options" not in r.headers
