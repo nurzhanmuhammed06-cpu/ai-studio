@@ -1,27 +1,32 @@
 # hosts: a1
-# 2026-12-05T20:20:34Z
+# 2026-12-05T20:37:39Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 cat > /tmp/q.py <<'PY'
-import time
-from app.db import Database
-from app import bugs, upgrade as up
-db = Database("/srv/var/studio.db")
-bugs.set_status(db, 2, "fixed", note="уже исправлено: при сбое Edge TTS запасной голос Google, с 05.12 первым идёт голос Gemini (Claude Code, 06.12)", fixed_at=time.time())
-for i in up.plan(db):
-    if i.get("status") == "queued" and str(i.get("bug")) == "2":
-        up.drop_idea(db, i["n"]); print("dropped", i["n"])
-print("ok")
-PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -3
-sleep 420
-cat > /tmp/q2.py <<'PY'
 from app.db import Database
 from app import upgrade as up
 db = Database("/srv/var/studio.db")
-for r in db.all("SELECT id, status, substr(request,1,70) AS req, substr(COALESCE(result,error,''),1,200) AS out FROM tasks WHERE kind='upgrade' ORDER BY id DESC LIMIT 3"):
-    print(r)
-for r in db.all("SELECT id, kind, status, substr(request,1,60) AS req FROM tasks WHERE parent_id=(SELECT MAX(id) FROM tasks WHERE kind='upgrade')"):
-    print("  child", r)
-print([(i["n"], i["status"], i.get("task")) for i in up.plan(db) if i.get("series")])
+ns = up.add_series(db, [
+    "Видео: проверка готового ролика глазами модели. После монтажа (app/video.py) возьми ffmpeg-ом по кадру из середины "
+    "каждой сцены, отдай кадры сильной модели с картинками (Gemini) и спроси, есть ли чёрные/пустые кадры, нечитаемый "
+    "текст, кадр не по теме сцены. Слабую сцену (не больше двух) пересобери с другим видеокадром и смонтируй заново. "
+    "Итог проверки запиши в checkpoint и в сообщение владельцу. Без модели с картинками — пропускай шаг. Тест с фейковой моделью.",
+    "Видео: подбор стоковых кадров. В одном ролике не повторяй один и тот же клип в разных сценах; из нескольких "
+    "найденных клипов выбирай самый подходящий к тексту сцены (по названию/тегам клипа и, если есть модель с "
+    "картинками, по превью). Тест: две сцены с одинаковым запросом получают разные клипы.",
+    "Видео: точнее субтитры. Сейчас build_srt делит время сцены по числу символов. Найди паузы в голосе каждой сцены "
+    "(ffmpeg silencedetect) и привяжи границы предложений к паузам; если пауз мало — оставь старый способ. Тест на "
+    "сгенерированном звуке с паузами.",
+    "Видео: переходы между сценами. Вместо простой склейки — короткий xfade (0.4–0.6 с, fade/slideleft/smoothleft в "
+    "зависимости от настроения сценария), звук голоса не обрезать и не сдвигать субтитры. Тест: длительность итога "
+    "совпадает с расчётом, субтитры не съехали.",
+    "Исследование: как ещё улучшить видеоролики KARA. Изучи app/video.py, app/native_media.py, docs/ и последние "
+    "задачи kind=video в базе (что жаловался владелец, где падало, сколько шло), если есть интернет — открытую "
+    "документацию ffmpeg и бесплатных генераторов. Запиши в docs/video-ideas.md 10 конкретных улучшений с пользой, "
+    "сложностью и риском, отсортируй. Три лучших, которые бесплатны и не требуют ключей, добавь в план идеями Bruce "
+    "(upgrade.add_idea, source=bruce). Тест: файл существует и в нём есть раздел с 10 пунктами.",
+])
+print("series:", ns)
+print("queue:", [(i["n"], i.get("status"), bool(i.get("now")), i["text"][:40]) for i in up.ideas(db)][:12])
+print("enabled:", up.enabled(db))
 PY
-sudo docker compose exec -T studio python - < /tmp/q2.py 2>&1 | tail -8
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -6
