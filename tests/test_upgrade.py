@@ -617,3 +617,45 @@ async def test_a_bug_fix_without_a_regression_test_goes_back_to_the_agent(make_s
         assert "НЕТ РЕГРЕССИОННОГО ТЕСТА" in fix_req
     finally:
         await s.executor.stop()
+
+
+def test_exam_venv_rebuilds_itself_when_broken(tmp_path):
+    """A pip install cut short left the shared exam venv half-built, and every later exam failed on import
+    (found by the live self-improvement test on 05.12). `exam.sh install` now checks the venv and rebuilds it."""
+    import os
+    import subprocess
+    from app.upgrade import EXAM_SH
+    work = tmp_path / "w"
+    (work / ".upgrade").mkdir(parents=True)
+    (work / ".upgrade" / "exam.sh").write_text(EXAM_SH)
+    (work / "requirements.txt").write_text("aiogram\n")
+    (work / "requirements-dev.txt").write_text("-r requirements.txt\npytest\n")
+    venv, stub = tmp_path / "venv", tmp_path / "stub"
+    stub.mkdir()
+    log = tmp_path / "log"
+    # a fake `python -m venv V`: makes a venv whose python imports fine only when IMPORT_OK exists
+    (stub / "python").write_text(f"""#!/bin/sh
+echo venv >> {log}; mkdir -p "$3/bin"
+printf '#!/bin/sh\\n[ -e {tmp_path}/IMPORT_OK ]\\n' > "$3/bin/python"
+printf '#!/bin/sh\\necho pip >> {log}\\n' > "$3/bin/pip"; chmod +x "$3/bin/python" "$3/bin/pip"
+""")
+    (stub / "python").chmod(0o755)
+    env = {**os.environ, "UPGRADE_VENV": str(venv), "PATH": f"{stub}:{os.environ['PATH']}"}
+
+    def install():
+        return subprocess.run(["bash", ".upgrade/exam.sh", "install"], cwd=work, env=env, capture_output=True,
+                              text=True)
+    r = install()  # the install finishes but the imports fail: no half-built venv is left behind
+    assert r.returncode == 3 and "broken" in r.stdout and not venv.exists()
+    (tmp_path / "IMPORT_OK").touch()
+    r = install()
+    assert r.returncode == 0 and "fresh" in r.stdout and (venv / ".req").is_file()
+    log.write_text("")
+    assert "deps ok" in install().stdout and log.read_text() == ""  # healthy: nothing reinstalled
+    (tmp_path / "IMPORT_OK").unlink()  # it breaks later (e.g. a cut-off upgrade of a package)
+    r = install()
+    assert "venv" in log.read_text()  # rebuilt, not trusted
+    (tmp_path / "IMPORT_OK").touch()
+    (work / "requirements.txt").write_text("aiogram\nnewdep\n")  # requirements changed → rebuilt too
+    log.write_text("")
+    assert install().returncode == 0 and "pip" in log.read_text()

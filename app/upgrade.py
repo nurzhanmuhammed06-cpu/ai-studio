@@ -158,12 +158,19 @@ REVIEW_PROMPT = (
 EXAM_SH = """#!/usr/bin/env bash
 # Upgrade control's exam, run in the sandbox container (no secrets): `install` once, then the test suite
 # (or the tests named as arguments: `bash .upgrade/exam.sh tests/test_x.py`).
-V=/work/.upgrade-venv
+# The venv is shared by cycles; an install cut short (a restart in the middle of pip) used to leave it half-built,
+# and then every exam failed on import. It is checked on every install and rebuilt when broken or outdated.
+V=${UPGRADE_VENV:-/work/.upgrade-venv}
+REQ=$(cat requirements*.txt 2>/dev/null | sha256sum | cut -c1-16)
+healthy() { [ -x "$V/bin/python" ] && [ "$(cat "$V/.req" 2>/dev/null)" = "$REQ" ] \\
+  && "$V/bin/python" -c "import aiogram.types, aiohttp, pytest" >/dev/null 2>&1; }
 if [ "$1" = "install" ]; then
-  [ -x "$V/bin/python" ] || python -m venv "$V" || exit 3
+  healthy && { echo "deps ok"; exit 0; }
+  rm -rf "$V"; python -m venv "$V" || exit 3
   "$V/bin/pip" install -q --disable-pip-version-check -r requirements-dev.txt > /tmp/upgrade-pip.log 2>&1 \\
-    || { tail -30 /tmp/upgrade-pip.log; exit 3; }
-  echo "deps ok"; exit 0
+    || { tail -30 /tmp/upgrade-pip.log; rm -rf "$V"; exit 3; }
+  "$V/bin/python" -c "import aiogram.types, aiohttp, pytest" || { echo "deps broken after install"; rm -rf "$V"; exit 3; }
+  echo "$REQ" > "$V/.req"; echo "deps ok (fresh)"; exit 0
 fi
 rm -f .upgrade/junit.xml
 "$V/bin/python" -m pytest -q -p no:cacheprovider -o addopts="" --continue-on-collection-errors -rfE \

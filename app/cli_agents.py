@@ -317,17 +317,37 @@ class CodexAgent(CLIAgent):
 
     def command(self, prompt: str, cwd: Path, term: Path | None = None) -> list[str]:
         return [self.path, "exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
-                *codex_terminal_args(term), "-C", str(cwd), prompt]
+                *codex_terminal_args(term, self.path), "-C", str(cwd), prompt]
 
 
-def codex_terminal_args(term: Path | None) -> list[str]:
-    """Codex reads MCP servers from config overrides (TOML values; JSON strings and arrays are valid TOML)."""
+_CODEX_FLAGS: dict[str, str] = {}
+
+
+def codex_has_flag(path: str, flag: str) -> bool:
+    """Whether this Codex CLI knows a flag (`codex exec --help`, read once per binary)."""
+    if path not in _CODEX_FLAGS:
+        try:
+            import subprocess
+            _CODEX_FLAGS[path] = subprocess.run([path, "exec", "--help"], capture_output=True, text=True,
+                                                timeout=20, env=clean_env()).stdout
+        except (OSError, subprocess.SubprocessError):
+            _CODEX_FLAGS[path] = ""
+    return flag in _CODEX_FLAGS[path]
+
+
+def codex_terminal_args(term: Path | None, path: str = "") -> list[str]:
+    """Codex reads MCP servers from config overrides (TOML values; JSON strings and arrays are valid TOML).
+    Codex 0.17x runs MCP tools only in a trusted project and otherwise waits for a confirmation nobody can give
+    headless (found by the live self-improvement test, 05.12): the terminal is KARA's own sandbox, so trust it."""
     if not term:
         return []
     srv = Terminal.server(term)
-    return ["-c", f"mcp_servers.sandbox.command={json.dumps(srv['command'])}",
+    args = ["-c", f"mcp_servers.sandbox.command={json.dumps(srv['command'])}",
             "-c", f"mcp_servers.sandbox.args={json.dumps(srv['args'])}",
             "-c", "mcp_servers.sandbox.tool_timeout_sec=3600"]  # an owner's «Да» or a GPU start takes minutes
+    if path and codex_has_flag(path, "--trust"):
+        args.append("--trust")
+    return args
 
 
 class AntigravityAgent(CLIAgent):
@@ -493,7 +513,7 @@ class GPTBrain:
         out_file = self.workdir / f"answer-{task_id}-{time.time_ns()}.txt"
         term = self.codex.term_config(self.workdir, task_id)  # commands run in the sandbox, not here
         cmd = [self.codex.path, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
-               *codex_terminal_args(term), "-C", str(self.workdir), "--output-last-message", str(out_file),
+               *codex_terminal_args(term, self.codex.path), "-C", str(self.workdir), "--output-last-message", str(out_file),
                self.render(messages, terminal=bool(term))]
         started = time.time()
         try:

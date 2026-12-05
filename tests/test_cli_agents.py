@@ -177,3 +177,19 @@ async def test_antigravity_denied_without_an_answer_is_a_failure_so_the_next_age
     root.mkdir()
     res = await AntigravityAgent(s.db, agy, True).run("x", root, 1)
     assert not res.ok and "отклонён" in res.text
+
+
+def test_codex_trusts_karas_own_terminal_only_when_the_cli_knows_how(tmp_path):
+    """Codex 0.17x waits for a confirmation before MCP tools in an untrusted project — headless that never comes
+    (the live self-improvement test, 05.12). With the terminal attached, --trust is added; an older Codex that
+    does not know the flag is not given it; without a terminal nothing changes."""
+    from app import cli_agents
+    new, old = tmp_path / "codex-new", tmp_path / "codex-old"
+    new.write_text("#!/bin/sh\necho '  --skip-git-repo-check'\necho '  --trust   Save trust for this project'\n")
+    old.write_text("#!/bin/sh\necho '  --skip-git-repo-check'\n")
+    for f in (new, old):
+        f.chmod(0o755)
+    term = tmp_path / "term.json"
+    assert "--trust" in cli_agents.codex_terminal_args(term, str(new))
+    assert "--trust" not in cli_agents.codex_terminal_args(term, str(old))
+    assert cli_agents.codex_terminal_args(None, str(new)) == []
