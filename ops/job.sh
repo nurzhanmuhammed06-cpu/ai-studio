@@ -1,27 +1,13 @@
 # hosts: a1
-# 2026-12-05T19:15:56Z
+# 2026-12-05T19:17:00Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
 cat > /tmp/q.py <<'PY'
-import asyncio, httpx, json
-from app.config import Settings
-s = Settings()
-async def main():
-    async with httpx.AsyncClient(timeout=60) as c:
-        r = await c.post("https://api.mistral.ai/v1/chat/completions", headers={"Authorization": "Bearer " + s.mistral_api_key},
-                         json={"model": "mistral-small-latest", "messages": [{"role": "user", "content": "Столица Франции одним словом"}], "max_tokens": 10})
-        print("mistral", r.status_code, r.text[:160])
-        r = await c.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": s.gemini_api_key, "pageSize": 1000})
-        for m in r.json().get("models", []):
-            n = m["name"]; meth = m.get("supportedGenerationMethods", [])
-            if any(w in n for w in ("image", "imagen", "tts", "lyria", "veo", "audio", "live", "music")):
-                print("gem", n, meth)
-        r = await c.get("https://openrouter.ai/api/v1/models")
-        for m in r.json().get("data", []):
-            out = (m.get("architecture") or {}).get("output_modalities") or []
-            if any(x in out for x in ("image", "audio", "video")):
-                p = m.get("pricing") or {}
-                free = all(float(p.get(k) or 0) == 0 for k in ("prompt", "completion", "image", "request"))
-                print("or", m["id"], out, "FREE" if free else "paid")
-asyncio.run(main())
+from app.db import Database
+db = Database("/srv/var/studio.db")
+for t in ("model_calls",):
+    rows = db.all(f"SELECT model, substr(error,1,400) AS e FROM {t} WHERE error LIKE '%free_tier%' OR error LIKE '%FreeTier%' ORDER BY id DESC LIMIT 3")
+    for r in rows: print(r["model"], r["e"].replace(chr(10)," ")[:400])
+print("usage gemini errors:")
+for r in db.all("SELECT model, substr(error,1,300) AS e FROM usage WHERE provider='gemini' AND error LIKE '%429%' ORDER BY id DESC LIMIT 3"): print(r)
 PY
-sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -60
+sudo docker compose exec -T studio python - < /tmp/q.py 2>&1 | tail -12
