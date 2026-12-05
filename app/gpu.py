@@ -315,6 +315,22 @@ class CamberGPU:
     def _ask_owner_for_plan(self) -> None:
         try:
             from . import owner_requests
+            again = any(r["key"] == "camber_plan" and r["status"] == "done" for r in owner_requests.recent(self.db, 50))
+            user = (self.db.get_setting("camber_stash") or "").removeprefix("stash://").strip("/")
+            if again:  # the owner said «done», yet Camber still answers «free tier»
+                owner_requests.ask(
+                    self.db, "action", "Camber всё ещё видит бесплатный тариф",
+                    why=("Вы отметили, что студенческий план включён, но Camber по этому ключу по-прежнему отвечает: "
+                         "«Job creation is not available on the free tier» — даже на задания без видеокарты. "
+                         f"Ключ рабочий, аккаунт: {user or 'тот, что в CAMBER_API_KEY'}, команда одна (личная)."),
+                    how=("1) Войдите в app.cambercloud.com и откройте настройки → план/оплата: там должно быть Student, "
+                         "а не Free.\n2) Если Student Pack активирован на другой почте или другом аккаунте Camber — "
+                         "войдите в тот аккаунт и создайте ключ API там (тогда пришлите его просьбой-ключом или "
+                         "/setenv CAMBER_API_KEY …).\n3) Если план Student виден, а задания всё равно не создаются — "
+                         "напишите в поддержку Camber (чат или раздел помощи на их сайте), что API отвечает code=1005.\n"
+                         "4) Нажмите «Готово» — KARA сразу попробует снова."),
+                    key="camber_plan", who="KARA (видеокарта Camber)")
+                return
             owner_requests.ask(
                 self.db, "action", "Включить студенческий план Camber",
                 why=("Чтобы Camber стал второй видеокартой (NVIDIA L4, 40 ч в месяц), аккаунту нужен студенческий "

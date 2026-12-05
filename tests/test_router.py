@@ -63,3 +63,28 @@ async def test_a_local_model_is_the_last_resort_with_time_to_answer(db, settings
     assert fake.requests[-1]["max_tokens"] == LOCAL_MAX_TOKENS and fake.requests[0]["max_tokens"] == 8192
     assert fake.requests[-1]["reasoning_effort"] == "none" and "reasoning_effort" not in fake.requests[0]
     assert seen[-1]["read"] == LOCAL_TIMEOUT_S and seen[0]["read"] == 30
+
+
+async def test_the_local_model_answers_one_question_at_a_time(db, settings):
+    """colibri on A1's CPU: two questions at once would only slow both (and fill the RAM); cloud models keep 2."""
+    import asyncio
+
+    import httpx
+
+    from app.router import ModelRouter
+    from .conftest import spec
+    busy, peak = {"local": 0, "cloud": 0}, {"local": 0, "cloud": 0}
+
+    async def handler(request):
+        p = request.url.host.split(".")[0]
+        busy[p] += 1
+        peak[p] = max(peak[p], busy[p])
+        await asyncio.sleep(0.05)
+        busy[p] -= 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ок"}}], "usage": {}})
+    r = ModelRouter(db, [spec("box", "local", quality=4, local=True), spec("cloud", "cloud", quality=8)],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    box, cloud = r.models
+    await asyncio.gather(*[r._call(m, [{"role": "user", "content": "x"}], 10, None) for m in (box, box, box, cloud,
+                                                                                               cloud, cloud)])
+    assert peak == {"local": 1, "cloud": 2}

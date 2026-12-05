@@ -32,7 +32,12 @@ from .screenshot import render_html
 
 MIN_QUALITY = 6
 SCENE_PAUSE_S = 3.0
-VOICES = ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural", "en-US-GuyNeural")
+# ru-RU-DmitryNeural answers NoAudioReceived every time since late 2026 (checked on A1, 05.12.2026), and an English
+# voice reading Russian text is no fallback: Russian text gets Svetlana, then Google's voice (google_tts)
+VOICES = ("ru-RU-SvetlanaNeural",)
+VOICES_EN = ("en-US-GuyNeural", "en-US-AriaNeural")
+GOOGLE_TTS = "https://translate.google.com/translate_tts"
+GOOGLE_CHUNK = 180  # Google's voice speaks at most ~200 characters per request
 MAX_SCENES = 20
 W, H, FPS = 1920, 1080, 30
 SEG_S = 5.0            # a new stock clip every ~5 s inside a scene
@@ -236,6 +241,68 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tr
     raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
 
 
+def is_russian(text: str) -> bool:
+    cyr = sum("а" <= c.lower() <= "я" or c.lower() == "ё" for c in text)
+    return cyr > 0 and cyr * 2 >= sum(c.isalpha() for c in text)
+
+
+def tts_chunks(text: str, limit: int = GOOGLE_CHUNK) -> list[str]:
+    """Split into pieces Google's voice accepts: whole sentences where possible, else at spaces."""
+    words = []
+    for w in " ".join(text.split()).split(" "):
+        words += [w[i:i + limit] for i in range(0, len(w), limit)] or [""]
+    parts, cur = [], ""
+    for w in words:
+        if cur and len(cur) + 1 + len(w) > limit:
+            parts.append(cur)
+            cur = ""
+        cur = f"{cur} {w}".strip()
+        if cur.endswith((".", "!", "?", "…")) and len(cur) > limit // 2:
+            parts.append(cur)
+            cur = ""
+    parts.append(cur)
+    return [p for p in parts if p]
+
+
+async def google_tts(text: str, out: Path, lang: str = "ru", *, client=None) -> None:
+    """Google Translate's voice (no key): the fallback when Edge TTS gives no audio. MP3 pieces are joined
+    frame by frame (MP3 frames can simply follow each other)."""
+    import httpx
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        audio = b""
+        for piece in tts_chunks(text):
+            r = await client.get(GOOGLE_TTS, params={"ie": "UTF-8", "client": "tw-ob", "tl": lang, "q": piece})
+            r.raise_for_status()
+            if not r.content or "audio" not in r.headers.get("content-type", "audio"):
+                raise RuntimeError("Google TTS: не аудио")
+            audio += r.content
+    finally:
+        if own:
+            await client.aclose()
+    if not audio:
+        raise RuntimeError("Google TTS: пустой ответ")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(audio)
+
+
+async def speak(text: str, out: Path, *, sleep=None) -> None:
+    """KARA's voice: Edge TTS (Svetlana for Russian), then Google's voice if Microsoft gives no audio."""
+    ru = is_russian(text)
+    try:
+        await edge_tts(text, out, VOICES if ru else VOICES_EN, tries=3, sleep=sleep)
+        return
+    except PermanentError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        first = str(e)
+    try:
+        await google_tts(text, out, "ru" if ru else "en")
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"{first}; запасной голос Google: {type(e).__name__}: {str(e)[:120]}") from e
+
+
 FONT = next((f for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                           "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf") if Path(f).exists()), "")
 
@@ -259,7 +326,7 @@ def clip_paths(clip: dict[str, Any] | None) -> list[str]:
 
 
 class VideoBuilder:
-    def __init__(self, manager, tasks, base_dir: Path, *, tts=edge_tts, renderer=render_html, stock_key: str = ""):
+    def __init__(self, manager, tasks, base_dir: Path, *, tts=speak, renderer=render_html, stock_key: str = ""):
         self.stock_key = stock_key  # Pixabay: real footage for each scene
         self.m = manager
         self.tasks = tasks
@@ -430,7 +497,7 @@ class VideoBuilder:
         palette = tid % len(PALETTES)
         for i, sc in enumerate(scenes, 1):
             if i not in voiced:
-                if voiced and self.tts is edge_tts:
+                if voiced and self.tts in (edge_tts, speak):
                     await asyncio.sleep(SCENE_PAUSE_S)  # Edge TTS throttles back-to-back requests
                 await self.tts(sc["narration"], root / f"s{i:02}.mp3")
                 voiced.append(i)

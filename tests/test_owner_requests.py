@@ -104,3 +104,19 @@ async def test_the_agents_tool_asks_and_checks(make_services, monkeypatch):
 
 def test_deferred_is_still_importable():  # NeedsOwner lives next to the executor's other signals
     assert Deferred and orq.NeedsOwner
+
+
+def test_a_key_pasted_into_an_ordinary_answer_is_not_stored(make_services, monkeypatch):
+    s, _ = make_services([spec("p", "p")])
+    monkeypatch.setattr(orq, "NOTIFY", None)
+    rid = orq.ask(s.db, "action", "Включить студенческий план Camber")
+    key = "5bc77870d9666c0f7efb1f082a25fc53e0bf6471"[::-1]
+    reply = orq.answer(s, rid, {"done": True, "text": f"Student там уже стоит, проверь этот api {key}"})
+    stored = orq.get(s.db, rid)["answer"]
+    assert key not in stored and orq.HIDDEN in stored and "Student там уже стоит" in stored
+    assert "не сохранил" in reply
+    # ordinary words, versions, links and dates are left alone
+    for text in ("готово, версия 1.0.45, https://app.cambercloud.com/settings", "сделал 05.12.2026 в 16:40",
+                 "Сделано", "qwen3.6-35b-a3b"):
+        assert orq.redact(text) == (text, False)
+    assert orq.redact("ключ sk-proj-AAAAbbbbCCCCdddd1234")[1]

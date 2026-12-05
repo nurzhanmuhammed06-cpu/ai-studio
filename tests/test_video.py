@@ -167,3 +167,45 @@ async def test_video_uses_real_footage_not_slides(make_services, monkeypatch, tm
     assert clips["1"]["query"] == "city night" and clips["2"] is None  # no clip: that scene keeps a slide
     assert "видеокадры в 1 из 2 сцен" in t["result"] and "Анна" in t["result"]
     assert Path(t["checkpoint"]["video"]).stat().st_size > 10_000
+
+
+def test_russian_text_is_cut_into_pieces_google_speaks():
+    from app import video
+    assert video.is_russian("Привет, мир! Hello") and not video.is_russian("Hello world, привет")
+    text = "Первое предложение про космос. " * 12 + "x" * 400
+    parts = video.tts_chunks(text)
+    assert all(0 < len(p) <= video.GOOGLE_CHUNK for p in parts)
+    assert "".join(parts).replace(" ", "") == text.replace(" ", "")
+    assert parts[0].endswith(".")  # whole sentences where possible
+
+
+async def test_speak_falls_back_to_google_when_edge_gives_no_audio(tmp_path, monkeypatch):
+    from app import video
+    tried = []
+
+    async def edge(text, out, voices, **kw):
+        tried.append(voices)
+        raise RuntimeError("озвучка не удалась: ru-RU-SvetlanaNeural: NoAudioReceived")
+
+    async def google(text, out, lang="ru", **kw):
+        tried.append(lang)
+        out.write_bytes(b"mp3")
+    monkeypatch.setattr(video, "edge_tts", edge)
+    monkeypatch.setattr(video, "google_tts", google)
+    await video.speak("Короткий текст для ролика.", tmp_path / "a.mp3")
+    assert tried == [("ru-RU-SvetlanaNeural",), "ru"] and (tmp_path / "a.mp3").read_bytes() == b"mp3"
+    assert "ru-RU-DmitryNeural" not in video.VOICES  # Microsoft's Dmitry gives no audio at all
+
+
+async def test_google_tts_joins_the_pieces(tmp_path):
+    import httpx
+
+    from app import video
+    seen = []
+
+    def handler(req):
+        seen.append(req.url.params["q"])
+        return httpx.Response(200, content=b"F" + str(len(seen)).encode(), headers={"content-type": "audio/mpeg"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        await video.google_tts("Раз два три. " * 30, tmp_path / "g.mp3", client=c)
+    assert len(seen) > 1 and (tmp_path / "g.mp3").read_bytes().startswith(b"F1F2")

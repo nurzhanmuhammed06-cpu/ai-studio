@@ -383,6 +383,10 @@ async def test_camber_on_the_free_tier_asks_the_owner_to_switch_on_the_student_p
     s.db.set_setting("gpu_rest:camber", 123.0)
     orq.answer(s, req[0]["id"], {"done": True})
     assert float(s.db.get_setting("gpu_rest:camber")) == 0  # the owner did it: the GPU is tried again at once
+    await cam.launch(branch="main")  # ...but Camber still says «free tier»: KARA asks again, with the details
+    again = orq.open_requests(s.db)
+    assert len(again) == 1 and "всё ещё" in again[0]["title"] and "code=1005" in again[0]["how"]
+    assert "owner123" in again[0]["why"]
 
 
 def test_camber_hours_are_monthly_and_capped(make_services):

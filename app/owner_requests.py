@@ -32,6 +32,20 @@ KINDS = ("text", "choice", "secret", "login", "action")
 KIND_RU = {"text": "ответ", "choice": "выбор", "secret": "ключ", "login": "логин и пароль", "action": "действие"}
 ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,57}$")
 KEEP_DONE = 100
+HIDDEN = "[ключ скрыт]"
+# a key pasted into an ordinary answer (it happened: an API key in the text of an «action» answer) is not stored:
+# bot tokens, keys with a known prefix, and any long run of letters and digits that has both
+TOKEN_RES = (re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{30,}\b"),
+             re.compile(r"\b(?:sk|gsk|csk|AIza|ghp|gho|github_pat|xox[bpa]|hf|tskey)[-_A-Za-z0-9]{16,}"),
+             re.compile(r"(?<![A-Za-z0-9_\-/.])(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{24,}"))
+
+
+def redact(text: str) -> tuple[str, bool]:
+    """(text without keys, whether something was hidden)."""
+    out = text
+    for r in TOKEN_RES:
+        out = r.sub(HIDDEN, out)
+    return out, out != text
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS owner_requests (
@@ -183,11 +197,13 @@ def answer(s, rid: int, data: dict[str, Any], chat_id: int | None = None) -> str
     req = get(s.db, rid)
     if not req or req["status"] != "open":
         raise ValueError("эта просьба уже закрыта")
-    text = str(data.get("text") or "").strip()[:2000]
+    text, hidden = redact(str(data.get("text") or "").strip()[:2000])
+    warn = (" Похоже, в ответе был ключ — я его не сохранил. Если он нужен KARA, она попросит его отдельной "
+            "просьбой с полем для пароля (или: /setenv ИМЯ значение).") if hidden else ""
     if data.get("decline"):
         _finish(s.db, rid, "declined", text)
         _deliver(s, req, {"declined": True, "text": text})
-        return "Понял, KARA обойдётся без этого (или предложит другой путь)."
+        return "Понял, KARA обойдётся без этого (или предложит другой путь)." + warn
     kind = req["kind"]
     if kind in ("text", "choice"):
         if not text:
@@ -226,7 +242,7 @@ def answer(s, rid: int, data: dict[str, Any], chat_id: int | None = None) -> str
             hook(s, req)
         except Exception:  # noqa: BLE001
             log.warning("owner request hook %s failed", req["key"], exc_info=True)
-    return out
+    return out + warn
 
 
 def cancel(db, key: str, why: str = "больше не нужно") -> None:

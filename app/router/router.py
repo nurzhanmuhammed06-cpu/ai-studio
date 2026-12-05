@@ -173,6 +173,9 @@ class ModelRouter:
         self.client = client or httpx.AsyncClient(timeout=timeout_s)
         self._minute: dict[str, deque[float]] = defaultdict(deque)
         self._sems: dict[str, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(max_concurrency_per_provider))
+        for m in models:  # one model on the server's CPU answers one question at a time (a second one only slows both)
+            if m.local and not m.hub:
+                self._sems[m.provider] = asyncio.Semaphore(1)
         self._cooldown_until: dict[str, float] = {}
         self.hub_llm = None  # app/kaggle_llm.KaggleLLM, set by app/services.py
         self._load_health()
