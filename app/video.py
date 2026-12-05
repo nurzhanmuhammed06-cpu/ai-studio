@@ -57,6 +57,14 @@ SCRIPT_PROMPT = (
     'то, что зритель видит (например: city night traffic)"}]}. Сцен 8–16 (для короткого ролика меньше), первая — хук, последняя — вывод и призыв подписаться.'
 )
 
+REVIEW_PROMPT = (
+    "Ты главный редактор YouTube-канала с миллионом подписчиков. Оцени сценарий строго, 0–10: хук в первые "
+    "10 секунд, польза и конкретные факты (без воды и общих слов), темп и удержание, ясность, концовка с "
+    "призывом; видеокадры (footage) должны точно показывать то, о чём говорят. "
+    'Ответь ТОЛЬКО JSON: {"score": 0-10, "fixes": ["конкретное исправление", "..."]}'
+)
+REVIEW_PASS = 8
+
 PALETTES = [("#0f1226", "#7cf3ff", "#c06bff"), ("#12091f", "#ff7ab6", "#ffb86b"),
             ("#071a16", "#5ff2b0", "#3fa7ff"), ("#1a0f08", "#ffcf5a", "#ff6b6b")]
 
@@ -290,6 +298,35 @@ class VideoBuilder:
                         "page": got[0][1].get("page", ""), "pages": [g[1].get("page", "") for g in got]}
         return None
 
+    async def _edit(self, task: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
+        """The editor-in-chief reads the script; a weak one is rewritten once with the remarks."""
+        from . import critic
+        body = json.dumps(script, ensure_ascii=False)
+        try:
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": REVIEW_PROMPT},
+                                                         {"role": "user", "content": f"Запрос: {task['request']}\n\n"
+                                                                                     f"Сценарий: {body}"}],
+                                          competency="writing", sensitive=False, max_tokens=800)
+            review = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+            score = int(review["score"])
+        except Exception:  # noqa: BLE001 — no reviewer now: the script stays as it is
+            return script
+        script["review"] = {"score": score, "fixes": [str(f)[:200] for f in review.get("fixes") or []][:8]}
+        if score >= REVIEW_PASS or not script["review"]["fixes"]:
+            return script
+        try:
+            raw, _ = await self.m._ask(task, [{"role": "system", "content": SCRIPT_PROMPT},
+                                              {"role": "user", "content": f"Запрос: {task['request']}\n\nЧерновик: "
+                                               f"{body}\n\nРедактор поставил {score}/10. Перепиши сценарий целиком, "
+                                               "исправив: " + "; ".join(script["review"]["fixes"])}],
+                                       competency="writing", sensitive=False, allow_claude=False,
+                                       max_tokens=4000, min_quality=MIN_QUALITY, timeout_s=120)
+            better = parse_script(raw)
+        except Exception:  # noqa: BLE001 — the first draft is still a working script
+            return script
+        better["review"] = {**script["review"], "rewritten": True}
+        return better
+
     async def _music(self, script: dict[str, Any], root: Path) -> dict[str, Any] | None:
         """Background music under CC0 / CC BY (Openverse), or None (the video then has voice only)."""
         from . import assets
@@ -384,6 +421,7 @@ class VideoBuilder:
                 script = parse_script(raw)
             except (ValueError, json.JSONDecodeError) as e:
                 raise RuntimeError(f"не удалось разобрать сценарий: {e}") from e  # retried
+            script = await self._edit(task, script)
             self.tasks.update_checkpoint(tid, script=script, voiced=[], slides=[])
             self.tasks.note(tid, "video_script", f"{script['title']}: {len(script['scenes'])} сцен")
 
@@ -457,7 +495,9 @@ class VideoBuilder:
             if f.exists():
                 shutil.copyfile(f, pack / f.name)
         self.tasks.update_checkpoint(tid, zip=str(make_zip(pack, root / "youtube-upload.zip")))
-        extra = ["1080p 30 к/с", "громкость −14 LUFS (как требует YouTube)",
+        rv = script.get("review") or {}
+        extra = ([f"сценарий: редактор {rv['score']}/10" + (" → переписан по замечаниям" if rv.get("rewritten") else "")]
+                 if rv else []) + ["1080p 30 к/с", "громкость −14 LUFS (как требует YouTube)",
                  "субтитры вшиты + файл subtitles.srt" if burn else "субтитры — файлом subtitles.srt",
                  f"музыка: {music['credit']}" if music else "без музыки (библиотека не ответила)"]
         if chap:

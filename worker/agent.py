@@ -40,7 +40,7 @@ from pathlib import Path
 WINDOWS = os.name == "nt"
 POLL_S = 5
 PROGRESS_S = 60
-VERSION = "5"
+VERSION = "6"
 
 
 def log(msg: str) -> None:
@@ -462,11 +462,16 @@ def job_script(job: Job, work: Path, tools: dict) -> dict:
     out_dir = d / "out"
     shutil.rmtree(d, ignore_errors=True)
     out_dir.mkdir(parents=True)
+    in_dir = d / "in"  # ready-made files from the core (Poly Haven HDRI and textures for Blender)
+    in_dir.mkdir()
+    for name in (job.payload.get("inputs") or [])[:12]:
+        job.say(f"получаю {name}")
+        job.core.download(job.id, name, in_dir / name)
     script = str(job.payload.get("script") or "")
     out_lit = str(out_dir).replace("\\", "/")
     script = script.replace("{OUT_DIR}", out_lit).replace("{DONE_FLAG}", str(d / "done.flag").replace("\\", "/"))
     timeout = float(job.payload.get("timeout") or 1800)
-    env = {"OUT_DIR": str(out_dir)}
+    env = {"OUT_DIR": str(out_dir), "IN_DIR": str(in_dir)}
     job.say(f"запускаю {app}")
     if app == "blender":
         (d / "job.py").write_text(script, encoding="utf-8")

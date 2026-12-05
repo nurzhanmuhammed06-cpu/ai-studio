@@ -86,3 +86,65 @@ async def test_unity_takes_models_and_music_from_free_libraries(make_services, t
     assert any("Poly Haven (CC0)" in c for c in credits) and any("CC BY" in c for c in credits)
     cp = {"library_files": files}
     assert set(s.remote._lib_names(cp)) == {"barrel", "theme"}  # the ship is still modelled in Blender
+
+
+async def test_a_weak_script_is_rewritten_by_the_editor(make_services):
+    from .conftest import FakeLLM, spec
+    calls = {"n": 0}
+    draft = {"title": "Черновик", "description": "d", "tags": [], "scenes": [{"narration": "Вода."}, {"narration": "Ещё."}]}
+    final = {**draft, "title": "Хороший ролик"}
+
+    def responder(messages):
+        system, user = messages[0]["content"], messages[-1]["content"]
+        if "главный редактор" in system:
+            return '{"score": 5, "fixes": ["нет хука", "мало фактов"]}'
+        calls["n"] += 1
+        return json.dumps(final if "Перепиши" in user and "нет хука" in user else draft, ensure_ascii=False)
+    s, _ = make_services([spec("p", "p", quality=8, comps=("writing",))], FakeLLM(responder=responder))
+    tid = s.tasks.create("ролик про воду", kind="video")
+    out = await s.videos._edit(s.tasks.get(tid), video.parse_script(json.dumps(draft)))
+    assert out["title"] == "Хороший ролик" and out["review"] == {"score": 5, "fixes": ["нет хука", "мало фактов"],
+                                                               "rewritten": True}
+
+
+async def test_blender_gets_an_hdri_and_textures_from_poly_haven(make_services, tmp_path, monkeypatch):
+    from .conftest import FakeLLM, spec
+
+    def responder(messages):
+        if "Poly Haven" in messages[0]["content"]:
+            return '{"hdri":"sunset outdoor","textures":[{"name":"wood","search":"wood planks","for":"пол"}]}'
+        return "ok"
+    s, _ = make_services([spec("p", "p", quality=8, comps=("writing",))], FakeLLM(responder=responder))
+
+    async def plist(kind):
+        return {"hdris": {"sunset_field": {"name": "Sunset Field", "tags": ["sunset"], "categories": ["outdoor"]}},
+                "textures": {"wood_floor": {"name": "Wood Floor", "tags": ["planks", "wood"], "categories": []}}}[kind]
+
+    async def hdri(aid, dest, res="2k"):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"hdr")
+        return dest
+
+    async def tex(aid, dest_dir, name, res="1k"):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for k in ("diff", "nor"):
+            (dest_dir / f"{name}_{k}.jpg").write_bytes(b"j")
+            out[k] = dest_dir / f"{name}_{k}.jpg"
+        return out
+    monkeypatch.setattr(assets, "polyhaven_list", plist)
+    monkeypatch.setattr(assets, "polyhaven_hdri", hdri)
+    monkeypatch.setattr(assets, "polyhaven_texture", tex)
+    tid = s.tasks.create("уютная комната на закате", kind="blender")
+    kit = await s.remote._blender_kit(s.tasks.get(tid))
+    assert set(kit["files"]) == {"env.hdr", "wood_diff.jpg", "wood_nor.jpg"}
+    assert "IN_DIR" in kit["note"] and "sunset_field" in kit["note"] and "Normal Map" in kit["note"]
+    # the job carries the files as inputs, written before any worker can lease it
+    from app.executor import Deferred
+    s.workers.heartbeat("azure-win", ["blender"])
+    with pytest.raises(Deferred):
+        await s.remote._job(s.tasks.get(tid), "blender", {"script": "x", "inputs": ["env.hdr"]}, "k1",
+                            [Path(kit["files"]["env.hdr"])])
+    job = s.workers.lease("azure-win", ["blender"])
+    assert job["payload"]["inputs"] == ["env.hdr"]
+    assert s.workers.input_file(job["id"], "azure-win", "env.hdr").read_bytes() == b"hdr"

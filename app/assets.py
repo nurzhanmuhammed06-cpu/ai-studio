@@ -4,7 +4,8 @@
   (CC0, CC BY, public domain). CC BY needs attribution: every item carries `credit`, and the caller lists it
   (YouTube description, credits.txt in a game).
 - Poly Haven (api.polyhaven.com, no key, CC0): photo-scanned 3D models with textures (furniture, props, nature,
-  buildings), as FBX with 1k textures — for Unity and Blender.
+  buildings) as FBX with 1k textures for Unity; HDRI skies/studios and PBR textures (colour, normal, roughness)
+  for Blender scenes.
 
 A miss is not an error: the caller falls back to generation (Blender script, SDXL, synthesized sound).
 """
@@ -86,20 +87,52 @@ async def download(url: str, dest: Path, limit: int = MAX_AUDIO) -> Path:
     return dest
 
 
-async def polyhaven_models() -> dict[str, Any]:
-    cached = _PH_CACHE.get("models")
+async def polyhaven_list(kind: str) -> dict[str, Any]:
+    """kind: models | hdris | textures (cached for a day)."""
+    cached = _PH_CACHE.get(kind)
     if cached and time.time() - cached[0] < 24 * 3600:
         return cached[1]
     async with _client() as c:
-        r = await c.get(f"{POLYHAVEN}/assets", params={"t": "models"})
+        r = await c.get(f"{POLYHAVEN}/assets", params={"t": kind})
         r.raise_for_status()
         data = r.json()
-    _PH_CACHE["models"] = (time.time(), data)
+    _PH_CACHE[kind] = (time.time(), data)
     return data
 
 
-def best_model(models: dict[str, Any], query: str) -> tuple[str, float] | None:
-    """The Poly Haven model whose name, tags and categories cover the query's words best (None: nothing close)."""
+async def polyhaven_models() -> dict[str, Any]:
+    return await polyhaven_list("models")
+
+
+async def _files(asset_id: str) -> dict[str, Any]:
+    async with _client() as c:
+        r = await c.get(f"{POLYHAVEN}/files/{asset_id}")
+        r.raise_for_status()
+        return r.json()
+
+
+async def polyhaven_hdri(asset_id: str, dest: Path, res: str = "2k") -> Path:
+    f = ((await _files(asset_id)).get("hdri") or {}).get(res, {}).get("hdr")
+    if not f:
+        raise ValueError("нет HDRI такого размера")
+    return await download(f["url"], dest, MAX_MODEL)
+
+
+async def polyhaven_texture(asset_id: str, dest_dir: Path, name: str, res: str = "1k") -> dict[str, Path]:
+    """Colour, normal (OpenGL) and roughness maps as JPG: {"diff"|"nor"|"rough": file}."""
+    files = await _files(asset_id)
+    out = {}
+    for key, short in (("Diffuse", "diff"), ("nor_gl", "nor"), ("Rough", "rough")):
+        f = ((files.get(key) or {}).get(res) or {}).get("jpg")
+        if f:
+            out[short] = await download(f["url"], dest_dir / f"{name}_{short}.jpg", MAX_MODEL)
+    if "diff" not in out:
+        raise ValueError("у текстуры нет цветовой карты")
+    return out
+
+
+def best_model(models: dict[str, Any], query: str, floor: float = 0.5) -> tuple[str, float] | None:
+    """The Poly Haven asset whose name, tags and categories cover the query's words best (None: nothing close)."""
     q = words(query)
     if not q:
         return None
@@ -110,7 +143,7 @@ def best_model(models: dict[str, Any], query: str) -> tuple[str, float] | None:
         score = (2 * len(q & name) + len(q & tags)) / (2 * len(q))
         if score > (best[1] if best else 0):
             best = (mid, score)
-    return best if best and best[1] >= 0.5 else None
+    return best if best and best[1] >= floor else None
 
 
 async def polyhaven_fbx(model_id: str, dest_dir: Path, name: str, res: str = "1k") -> dict[str, Path]:

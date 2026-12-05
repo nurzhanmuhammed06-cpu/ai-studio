@@ -94,15 +94,24 @@ FIX_PROMPT = (
 )
 
 
+KIT_PROMPT = (
+    "По запросу на 3D-сцену в Blender подбери готовые ресурсы из библиотеки Poly Haven. Ответь ТОЛЬКО JSON: "
+    '{"hdri":"2–3 английских слова об освещении/небе (например sunset outdoor, studio soft, night city, forest)",'
+    '"textures":[{"name":"wood","search":"wood planks","for":"для чего (пол, стены, стол)"}]} — текстур 0–3, '
+    "только для больших поверхностей и материалов (дерево, камень, металл, ткань, земля, кирпич, асфальт)."
+)
+
 SCRIPT_PROMPTS = {
     "blender": (
         "Ты технический художник. Напиши Python-скрипт для Blender 4 (bpy). Он запускается без экрана: "
         "`blender -b --factory-startup -P job.py`. Построй сцену с нуля по запросу: удали стандартные объекты, "
         "создай модели (примитивы, модификаторы, bmesh), материалы (Principled BSDF, цвета), свет и камеру. "
-        "Рендер — Cycles на CPU (device CPU, samples 48, denoise), 1280x720. Папка результатов: "
+        "Рендер — Cycles на CPU (device CPU, samples 40, denoise), 1920x1080, Filmic/AgX, камера с "
+        "продуманной композицией (правило третей, фокусное 35–85 мм), трёхточечный свет или HDRI. Папка результатов: "
         "out = os.environ['OUT_DIR']. Сохрани туда: render.png (bpy.ops.render.render(write_still=True)), "
-        "model.glb (bpy.ops.export_scene.gltf), scene.blend (bpy.ops.wm.save_as_mainfile). Без внешних файлов "
-        "и аддонов. "
+        "model.glb (bpy.ops.export_scene.gltf), scene.blend (bpy.ops.wm.save_as_mainfile). Без аддонов; внешние "
+        "файлы — только готовые ресурсы из папки os.environ['IN_DIR'], если они перечислены в запросе (проверяй "
+        "os.path.exists, без файла — процедурный материал). "
         'Ответь ТОЛЬКО JSON: {"title":"название по-русски","about":"что получится","script":"полный код"}'),
     "photoshop": (
         "Ты дизайнер и автор скриптов Adobe Photoshop. Напиши ExtendScript (.jsx) для Photoshop по запросу: "
@@ -280,9 +289,14 @@ class RemoteRunner:
                                  "подключён. " + WORKER_HELP)
         raise Deferred("🖥 жду, пока на Windows-машине запустится рабочий", now + 60)
 
-    async def _job(self, task: dict[str, Any], capability: str, payload: dict[str, Any], key: str) -> dict[str, Any]:
-        """The finished job for this key; raises Deferred while it is queued or running."""
+    async def _job(self, task: dict[str, Any], capability: str, payload: dict[str, Any], key: str,
+                   files: list[Path] | None = None) -> dict[str, Any]:
+        """The finished job for this key; raises Deferred while it is queued or running. `files` are the job's
+        input files (written before the first await, so no worker leases the job without them)."""
         job_id = self.hub.enqueue(task["id"], capability, payload, key)
+        for f in files or []:
+            if not (self.hub.job_dir(job_id) / "in" / f.name).exists():
+                self.hub.put_input(job_id, f.name, f.read_bytes())
         job = self.hub.get(job_id)
         if job["status"] in ("done", "failed", "cancelled"):
             self.tasks.update_checkpoint(task["id"], deferred_since=None, deferrals=0, vm_started_at=None)
@@ -334,10 +348,15 @@ class RemoteRunner:
 
     async def _run_script(self, task: dict[str, Any], app: str, cp: dict[str, Any]) -> str:
         tid = task["id"]
+        if app == "blender" and cp.get("kit") is None and not cp.get("asset"):  # a Unity asset needs no scene
+            cp = self.tasks.update_checkpoint(tid, kit=await self._blender_kit(task))
+        kit = cp.get("kit") or {}
+        kit_files = [Path(p) for p in (kit.get("files") or {}).values() if Path(p).exists()]
         art = cp.get("art")
         if not art:
+            request = task["request"] + (f"\n\n{kit['note']}" if kit.get("note") else "")
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]},
-                                                         {"role": "user", "content": task["request"]}],
+                                                         {"role": "user", "content": request}],
                                           competency="coding", sensitive=False, max_tokens=8000, heavy=True)
             try:
                 art = parse_script(raw)
@@ -350,7 +369,8 @@ class RemoteRunner:
             return "Хорошо, не запускаю. Напишите, что изменить."
         while True:
             rnd = int(cp.get("round", 0))
-            job = await self._job(task, app, {"script": art["script"], "timeout": 1800}, f"{app}:{tid}:{rnd}")
+            job = await self._job(task, app, {"script": art["script"], "timeout": 1800,
+                                              "inputs": [f.name for f in kit_files]}, f"{app}:{tid}:{rnd}", kit_files)
             r = job["result"] or {}
             if job["status"] == "done" and r.get("done"):
                 return self._finish_script(task, app, art, job)
@@ -362,7 +382,7 @@ class RemoteRunner:
             if rnd + 1 >= MAX_ROUNDS:
                 raise PermanentError(f"{APP_RU[app]}: не получилось за {MAX_ROUNDS} попытки. Ошибки:\n"
                                      + "\n".join(f"- {p[:300]}" for p in problems[:8]))
-            user = (f"Запрос: {task['request']}\n\nОшибки:\n" + "\n".join(f"- {p}" for p in problems[:20])
+            user = (f"Запрос: {task['request']}\n{kit.get('note') or ''}\n\nОшибки:\n" + "\n".join(f"- {p}" for p in problems[:20])
                     + f"\n\nКонец лога:\n{(r.get('log_tail') or '')[-3000:]}\n\nСкрипт:\n{art['script'][:40_000]}")
             raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]
                                                           + "\n\n" + SCRIPT_FIX},
@@ -373,6 +393,47 @@ class RemoteRunner:
             except (ValueError, json.JSONDecodeError) as e:
                 raise RuntimeError(f"исправление не по формату: {e}") from e
             cp = self.tasks.update_checkpoint(tid, art=art, round=rnd + 1)
+
+    async def _blender_kit(self, task: dict[str, Any]) -> dict[str, Any]:
+        """Ready-made CC0 media from Poly Haven for a Blender scene: an HDRI for the light and up to three PBR
+        textures. Empty when the library is down or has nothing close: the script then stays procedural."""
+        from . import assets as lib
+        try:
+            raw, _ = await self.m._ask(task, [{"role": "system", "content": KIT_PROMPT},
+                                              {"role": "user", "content": task["request"]}],
+                                       competency="writing", sensitive=False, max_tokens=300)
+            want = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+        except Exception:  # noqa: BLE001 — no model now or not JSON: a plain studio light
+            want = {"hdri": "studio", "textures": []}
+        dest = self.base / f"{task['id']}-kit"
+        files: dict[str, str] = {}
+        lines: list[str] = []
+        try:
+            hit = lib.best_model(await lib.polyhaven_list("hdris"), str(want.get("hdri") or "studio"), 0.34) \
+                or lib.best_model(await lib.polyhaven_list("hdris"), "studio", 0.34)
+            if hit:
+                files["env.hdr"] = str(await lib.polyhaven_hdri(hit[0], dest / "env.hdr"))
+                lines.append(f"- env.hdr — HDRI «{hit[0]}» для освещения и фона: World → Environment Texture "
+                             "(Strength 1.0; если фон не нужен — Light Path Is Camera Ray, а свет оставь)")
+            textures = await lib.polyhaven_list("textures") if want.get("textures") else {}
+            for t in (want.get("textures") or [])[:3]:
+                name = re.sub(r"[^a-z0-9]+", "", str(t.get("name") or "").lower())[:20]
+                hit = lib.best_model(textures, str(t.get("search") or name), 0.5) if name else None
+                if not hit:
+                    continue
+                got = await lib.polyhaven_texture(hit[0], dest, name)
+                for k, path in got.items():
+                    files[path.name] = str(path)
+                maps = ", ".join(f"{path.name} ({ {'diff': 'Base Color', 'nor': 'Normal Map, Non-Color', 'rough': 'Roughness, Non-Color'}[k]})"
+                                 for k, path in got.items())
+                lines.append(f"- текстура «{hit[0]}» для {t.get('for') or name}: {maps}; масштаб — Mapping по размеру объекта")
+        except Exception:  # noqa: BLE001 — the library is down: what we have is enough
+            pass
+        if not files:
+            return {}
+        note = ("Готовые ресурсы Poly Haven (CC0) уже лежат в папке os.environ['IN_DIR'] — используй их, это "
+                "главное для реалистичной картинки:\n" + "\n".join(lines))
+        return {"files": files, "note": note}
 
     async def _draw(self, task: dict[str, Any], why: str) -> str:
         """The fallback for pictures: GIMP failed or no Windows machine. The model draws the picture as an

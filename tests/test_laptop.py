@@ -74,7 +74,7 @@ async def test_win_command_asks_before_using_the_laptop(make_services):
 
 def test_agent_laptop_helpers():
     assert worker_agent.on_battery() is False  # not Windows here: never paused
-    assert worker_agent.VERSION == "5"  # 5: follows the core to a new address and updates itself
+    assert worker_agent.VERSION == "6"  # 5: follows the core and updates itself; 6: input files for scripts
     text = (ROOT / "worker" / "install-laptop.ps1").read_text()
     assert text.isascii() and "--laptop" in text and "AtStartup" not in text
 
