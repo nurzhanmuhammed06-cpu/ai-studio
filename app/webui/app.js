@@ -401,7 +401,7 @@ async function loadModels() {
     return `<div class="mcard" data-model="${esc(m.id)}"><div class="h"><span class="dot ${dot}"></span><span>${esc(m.id)}</span>${m.local ? '<span class="pill">локальная</span>' : ""}</div>
       <div class="muted small">${esc(m.provider)} · ${esc(m.model)}</div><div class="qual" title="качество ${m.quality}"><i style="width:${m.quality * 10}%"></i></div>
       <div class="nums"><div><b>${m.stats.calls}</b>вызовов</div><div><b>${m.stats.failed}</b>ошибок</div><div><b>${ms(m.stats.avg_ms)}</b>в среднем</div></div>
-      <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · ⚠ учится на данных" : ""}</div>
+      <div class="muted small">${stateRu[hs] || hs}${m.health.resume_in_s ? ` · вернётся через ${Math.ceil(m.health.resume_in_s / 60)} мин` : ""}${m.stats.last ? " · " + ago(m.stats.last) : ""}${m.trains_on_data ? " · ⚠ учится на данных" : ""}${m.health.effective_quality !== undefined && m.health.effective_quality < m.health.quality ? ` · <span style="color:var(--bad)" title="рейтинг по фактам: за сутки ошибок ${Math.round(100 * m.health.fail_24h)}% из ${m.health.calls_24h} вызовов">⬇ рейтинг q${m.health.effective_quality} (ошибок ${Math.round(100 * m.health.fail_24h)}%)</span>` : ""}</div>
       ${m.health.last_error ? `<div class="small" style="color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.health.last_error)}</div>` : ""}</div>`;
   }).join("");
   await loadCalls(true);

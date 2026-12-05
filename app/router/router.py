@@ -185,6 +185,41 @@ class ModelRouter:
     def set_preferred(self, model_id: str | None) -> None:
         self.db.set_setting("preferred_model", model_id)
 
+    # ---- the rating by facts (plan 4.2) -----------------------------------
+    RATING_WINDOW_S = 24 * 3600
+    RATING_MIN_CALLS = 5
+
+    def reliability(self, now: float | None = None) -> dict[str, dict[str, float]]:
+        """Each model's real record over the last day from the call log: calls, share of failures, median
+        latency. Cached for a few minutes; empty when there is no log."""
+        now = now or time.time()
+        cache = getattr(self, "_rel_cache", None)
+        if cache and now - cache[0] < 300:
+            return cache[1]
+        out: dict[str, dict[str, float]] = {}
+        try:
+            rows = self.db.all("SELECT model, COUNT(*) AS n, SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS bad, "
+                               "AVG(latency_ms) AS lat FROM model_calls WHERE at>? AND source='model' GROUP BY model",
+                               (now - self.RATING_WINDOW_S,))
+        except Exception:  # noqa: BLE001 — no call log (a bare router in tests)
+            rows = []
+        for r in rows:
+            out[r["model"]] = {"n": r["n"], "fail": (r["bad"] or 0) / r["n"] if r["n"] else 0.0,
+                               "latency_ms": float(r["lat"] or 0)}
+        self._rel_cache = (now, out)
+        return out
+
+    def penalty(self, model_id: str, now: float | None = None) -> int:
+        """How many quality points a model loses for failing in fact: over half its calls → 3, over a quarter
+        → 1. Too few calls → 0 (no verdict on one bad minute)."""
+        r = self.reliability(now).get(model_id)
+        if not r or r["n"] < self.RATING_MIN_CALLS:
+            return 0
+        return 3 if r["fail"] > 0.5 else 1 if r["fail"] > 0.25 else 0
+
+    def effective_quality(self, m: ModelSpec) -> int:
+        return m.quality - self.penalty(m.id)
+
     # ---- selection ------------------------------------------------------
     def candidates(self, competency: str | None = None, *, sensitive: bool = False,
                    min_quality: int = 0, minute_window: bool = True, prefer: str | None = None) -> list[ModelSpec]:
@@ -210,16 +245,17 @@ class ModelRouter:
         def has(m: ModelSpec) -> int:
             return 1 if (competency is None or competency in m.competencies) else 0
 
+        q = {m.id: self.effective_quality(m) for m in out}  # quality corrected by the real record (4.2)
         if mode == RouterMode.QUALITY_FIRST:
-            key = lambda m: (-has(m), -m.quality)
+            key = lambda m: (-has(m), -q[m.id])
         elif mode == RouterMode.BALANCED:
-            key = lambda m: (-has(m), -(m.quality + (2 if "fast" in m.competencies else 0)))
+            key = lambda m: (-has(m), -(q[m.id] + (2 if "fast" in m.competencies else 0)))
         elif mode == RouterMode.COST_OPTIMIZED:
-            key = lambda m: (m.cost_per_mtok_usd, -has(m), not m.local, -m.quality)
+            key = lambda m: (m.cost_per_mtok_usd, -has(m), not m.local, -q[m.id])
         elif mode == RouterMode.LOCAL_FIRST:
-            key = lambda m: (not m.local, -has(m), -m.quality)
+            key = lambda m: (not m.local, -has(m), -q[m.id])
         else:  # CLOUD_FIRST
-            key = lambda m: (m.local, -has(m), -m.quality)
+            key = lambda m: (m.local, -has(m), -q[m.id])
         ordered = sorted(out, key=key)
         return sorted(ordered, key=lambda m: m.id != pref)  # stable: the owner's pick first
 
@@ -319,7 +355,10 @@ class ModelRouter:
         for m in self.models:
             r = rows.get(m.id) or {}
             until = self._cooldown_until.get(m.id, 0)
+            rel = self.reliability(now).get(m.id) or {}
             out.append({"id": m.id, "provider": m.provider, "local": m.local, "quality": m.quality,
+                        "effective_quality": self.effective_quality(m), "calls_24h": int(rel.get("n") or 0),
+                        "fail_24h": round(float(rel.get("fail") or 0), 2),
                         "state": "paused" if until > now else (r.get("kind") or "untested"),
                         "kind": r.get("kind"), "resume_in_s": max(0, int(until - now)),
                         "last_error": r.get("last_error")})
