@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     # Telegram
     telegram_bot_token: str = ""
     owner_telegram_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
+    owner_display_name: str = "KARA"
 
     # Storage
     data_dir: Path = Path("./var")
