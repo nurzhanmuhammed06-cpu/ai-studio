@@ -288,8 +288,8 @@ function taskCard(t) {
 }
 function modelLine(t) {  // which model or agent works on the task now (or did it)
   const now = t.models_now || [], used = (t.models_used || []).filter((m) => !now.includes(m));
-  if (now.length) return `<div class="small models" style="margin-top:4px">🧠 работает: <b>${now.map(esc).join(", ")}</b>${used.length ? ` <span class="muted">· до этого: ${used.slice(0, 3).map(esc).join(", ")}</span>` : ""}</div>`;
-  if (used.length) return `<div class="muted small models" style="margin-top:4px">🧠 ${ACTIVE.includes(t.status) ? "работали" : "сделали"}: ${used.slice(0, 4).map(esc).join(", ")}</div>`;
+  if (now.length) return `<div class="small models" style="margin-top:4px">Модель: <b>${now.map(esc).join(", ")}</b>${used.length ? ` <span class="muted">· до этого: ${used.slice(0, 3).map(esc).join(", ")}</span>` : ""}</div>`;
+  if (used.length) return `<div class="muted small models" style="margin-top:4px">${ACTIVE.includes(t.status) ? "Модели" : "Сделали"}: ${used.slice(0, 4).map(esc).join(", ")}</div>`;
   return "";
 }
 function rateBox(t) {
