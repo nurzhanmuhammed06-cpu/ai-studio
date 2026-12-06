@@ -145,8 +145,18 @@ async def test_video_uses_real_footage_not_slides(make_services, monkeypatch, tm
                            "scenes": [{"narration": "Первая.", "headline": "Огни: «города»", "footage": "city night"},
                                       {"narration": "Вторая.", "headline": "Итог", "footage": "nothing here"}]})
     s, _ = make_services([spec("p", "p", quality=8)], FakeLLM(responder=responder))
+    original_ask = s.manager._ask
+    vision_checks = []
+
+    async def fail_vision(task, messages, *, competency, **kwargs):
+        if competency == "vision":
+            vision_checks.append(competency)
+            raise RuntimeError("analyzer unavailable")
+        return await original_ask(task, messages, competency=competency, **kwargs)
+
+    monkeypatch.setattr(s.manager, "_ask", fail_vision)
     src = tmp_path / "clip.mp4"
-    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=1", str(src)],
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2", str(src)],
                    capture_output=True, check=True)
     asked = []
 
@@ -181,6 +191,47 @@ async def test_video_uses_real_footage_not_slides(make_services, monkeypatch, tm
     assert clips["1"]["query"] == "city night" and clips["2"] is None  # no clip: that scene keeps a slide
     assert "видеокадры в 1 из 2 сцен" in t["result"] and "Анна" in t["result"]
     assert Path(t["checkpoint"]["video"]).stat().st_size > 10_000
+    assert vision_checks == ["vision"]  # a failed optional analysis does not prevent the video from rendering
+
+
+async def test_footage_rejects_irrelevant_clip_and_tries_next(make_services, monkeypatch, tmp_path):
+    from app import montage, stock
+
+    s, _ = make_services([spec("p", "p")])
+    s.videos.stock_key = "test-key"
+    task = s.tasks.get(s.tasks.create("ролик про космос", kind="video"))
+    answers = iter(['{"relevant":false,"reason":"кадр о футболе"}', '{"relevant":true,"reason":"космос"}'])
+    frames = []
+
+    async def videos(key, query, n=3, max_w=1920):
+        return [{"url": "https://cdn/one.mp4", "title": "first", "author": "A", "page": "p1"},
+                {"url": "https://cdn/two.mp4", "title": "second", "author": "B", "page": "p2"}]
+
+    async def download(item, dest):
+        dest.write_text(item["title"])
+        return dest
+
+    async def frame(clip, at, out, width=480):
+        frames.append((clip, at))
+        out.write_bytes(clip.read_bytes())
+        return out
+
+    async def review(_task, messages, *, competency, **kwargs):
+        assert competency == "vision"
+        return next(answers), "test-vision"
+
+    monkeypatch.setattr(stock, "pixabay_videos", videos)
+    monkeypatch.setattr(stock, "download", download)
+    monkeypatch.setattr(montage, "frame", frame)
+    monkeypatch.setattr(s.manager, "_ask", review)
+
+    dest = tmp_path / "c01.mp4"
+    clip = await s.videos._footage({"footage": "космос", "headline": "Звёзды"}, dest, "Ролик", task=task)
+
+    accepted = dest.with_name("c01_1.mp4")
+    assert clip and clip["paths"] == [str(accepted)] and clip["author"] == "B"
+    assert not dest.exists() and accepted.read_text() == "second"
+    assert frames == [(dest, 1.0), (accepted, 1.0)]
 
 
 def test_russian_text_is_cut_into_pieces_google_speaks():

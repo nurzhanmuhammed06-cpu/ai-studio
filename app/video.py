@@ -19,8 +19,10 @@ The result is a file for the owner to check and upload; KARA does not publish to
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import json
+import logging
 import math
 import re
 import shutil
@@ -47,6 +49,15 @@ AAC = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
 VOICE_AF = "highpass=f=80,acompressor=threshold=-20dB:ratio=3:attack=5:release=120,apad"
 NO_SUBS_RE = re.compile(r"без субтитр|без титр|no subtitles", re.I)
 TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024
+log = logging.getLogger(__name__)
+
+FOOTAGE_REVIEW_PROMPT = (
+    "Проверь, соответствует ли изображённое в кадре теме конкретной сцены ролика. "
+    "Учитывай заголовок, текст озвучки и запрос поиска. Не требуй буквального совпадения: "
+    "кадр может быть подходящей иллюстрацией темы. Ставь relevant=false только при явном смысловом "
+    "несоответствии; если кадр нейтральный или сомнительный — relevant=true. "
+    'Ответь только JSON: {"relevant": true|false, "reason": "короткая причина"}'
+)
 
 SCRIPT_PROMPT = (
     "Ты — сценарист популярного YouTube-канала. Напиши сценарий ролика по запросу: длительность — как просят, "
@@ -390,32 +401,85 @@ class VideoBuilder:
     def handlers(self):
         return {"video": self.handle_video}
 
-    async def _footage(self, scene: dict[str, Any], dest: Path, title: str) -> dict[str, Any] | None:
+    async def _footage(self, scene: dict[str, Any], dest: Path, title: str,
+                       task: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """Up to CLIPS_PER_SCENE real video clips for the scene (Pixabay), or None: the scene then gets a slide."""
         if not self.stock_key:
             return None
         from . import stock
+        checked = 0
+        downloaded = 0
         for q in [scene.get("footage"), scene.get("headline")]:
             q = str(q or "").strip()
-            if not q:
+            if not q or checked >= CLIPS_PER_SCENE:
                 continue
             try:
                 found = await stock.pixabay_videos(self.stock_key, q, CLIPS_PER_SCENE, max_w=1920)
             except Exception:  # noqa: BLE001 — no clip is not a failure: the slide stays
                 continue
             got = []
-            for k, item in enumerate(found[:CLIPS_PER_SCENE]):
-                path = dest.with_name(f"{dest.stem}_{k}{dest.suffix}") if k else dest
+            for item in found[:CLIPS_PER_SCENE]:
+                if checked >= CLIPS_PER_SCENE:
+                    break
+                path = dest.with_name(f"{dest.stem}_{downloaded}{dest.suffix}") if downloaded else dest
+                downloaded += 1
                 try:
                     await stock.download(item, path)
-                    got.append((str(path), item))
                 except Exception:  # noqa: BLE001
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as cleanup_error:
+                        log.warning("could not remove incomplete stock clip (%s)", type(cleanup_error).__name__)
                     continue
+                checked += 1
+                if task and not await self._footage_relevant(task, scene, q, path):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as cleanup_error:
+                        log.warning("could not remove irrelevant stock clip (%s)", type(cleanup_error).__name__)
+                    continue
+                got.append((str(path), item))
             if got:
                 return {"path": got[0][0], "paths": [g[0] for g in got], "query": q,
                         "author": got[0][1].get("author", ""), "authors": [g[1].get("author", "") for g in got],
                         "page": got[0][1].get("page", ""), "pages": [g[1].get("page", "") for g in got]}
         return None
+
+    async def _footage_relevant(self, task: dict[str, Any], scene: dict[str, Any], query: str,
+                               clip: Path) -> bool:
+        """Only reject a clip on an explicit mismatch; frame or model failures keep generation moving."""
+        from . import montage
+
+        sample = clip.with_name(f"{clip.stem}.sample.jpg")
+        try:
+            frame = await montage.frame(clip, 1.0, sample)
+            if frame is None:
+                log.warning("could not extract stock clip sample frame; keeping clip")
+                return True
+            image = base64.b64encode(frame.read_bytes()).decode("ascii")
+            scene_text = (f"Заголовок: {scene.get('headline') or '—'}\n"
+                          f"Озвучка: {str(scene.get('narration') or '')[:800]}\n"
+                          f"Запрос стокового поиска: {query}")
+            messages = [{"role": "system", "content": FOOTAGE_REVIEW_PROMPT},
+                        {"role": "user", "content": [{"type": "text", "text": scene_text},
+                                                     {"type": "image_url", "image_url": {
+                                                         "url": f"data:image/jpeg;base64,{image}"}}]}]
+            raw, _ = await self.m._ask(task, messages, competency="vision", sensitive=False,
+                                       allow_claude=False, max_tokens=250, timeout_s=30)
+            match = re.search(r"\{.*\}", raw, re.S)
+            verdict = json.loads(match.group(0)) if match else {}
+            relevant = verdict.get("relevant")
+            if not isinstance(relevant, bool):
+                raise ValueError("reviewer returned no boolean relevance verdict")
+            return relevant
+        except Exception as e:  # noqa: BLE001 — checking is a quality aid, not a video-generation dependency
+            log.warning("stock frame relevance check failed (%s); keeping clip", type(e).__name__)
+            return True
+        finally:
+            try:
+                sample.unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("could not remove stock sample frame (%s)", type(e).__name__)
 
     async def _edit(self, task: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
         """The editor-in-chief reads the script; a weak one is rewritten once with the remarks."""
@@ -604,7 +668,7 @@ class VideoBuilder:
                 self.tasks.update_checkpoint(tid, slides=slides)
             clips = dict(cp.get("clips") or {})
             if str(i) not in clips:
-                clips[str(i)] = await self._footage(sc, root / f"c{i:02}.mp4", script["title"])
+                clips[str(i)] = await self._footage(sc, root / f"c{i:02}.mp4", script["title"], task=task)
                 cp = self.tasks.update_checkpoint(tid, clips=clips)
             self.tasks.note(tid, "video_scene", f"сцена {i}/{total}: "
                             + ("видеокадры «" + clips[str(i)]["query"] + "»" if clips[str(i)] else "слайд"))
