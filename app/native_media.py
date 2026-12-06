@@ -23,6 +23,7 @@ import asyncio
 import base64
 import io
 import json
+import math
 import re
 import time
 import wave
@@ -113,6 +114,48 @@ class NativeMedia:
         self.db.set_setting(f"native_rest:{model}", time.time() + seconds)
         self.db.set_setting(f"native_why:{model}", why[:300])
 
+    async def _validate_audio(self, path: Path) -> None:
+        """Reject missing, undecodable, silent, or zero-duration audio files."""
+        try:
+            if not path.is_file() or path.stat().st_size == 0:
+                raise NativeError(f"аудиофайл {path.name} отсутствует или пуст")
+
+            async def run(*cmd: str) -> tuple[str, str]:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.communicate()
+                    raise NativeError(f"{cmd[0]}: таймаут проверки аудио") from None
+                if proc.returncode:
+                    detail = stderr.decode(errors="replace").strip()[-200:]
+                    raise NativeError(f"{cmd[0]}: аудио не читается{': ' + detail if detail else ''}")
+                return stdout.decode(errors="replace"), stderr.decode(errors="replace")
+
+            raw, _ = await run("ffprobe", "-v", "error", "-show_entries",
+                               "stream=codec_type,duration:format=duration", "-of", "json", str(path))
+            info = json.loads(raw)
+            streams = info.get("streams") or []
+            audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
+            if not audio_streams:
+                raise NativeError(f"в аудиофайле {path.name} нет звукового потока")
+            duration = audio_streams[0].get("duration") or (info.get("format") or {}).get("duration")
+            duration = float(duration or 0)
+            if not math.isfinite(duration) or duration <= 0:
+                raise NativeError(f"аудиофайл {path.name} имеет нулевую длительность")
+
+            _, stderr = await run("ffmpeg", "-hide_banner", "-nostats", "-xerror", "-i", str(path),
+                                  "-map", "0:a:0", "-af", "astats=metadata=1:reset=0", "-f", "null", "-")
+            levels = re.findall(r"Peak level dB:\s*(-?inf|[-+]?(?:\d+(?:\.\d*)?|\.\d+))", stderr, re.I)
+            if not levels or not any(math.isfinite(float(level)) for level in levels):
+                raise NativeError(f"аудиофайл {path.name} не содержит звука (нулевая амплитуда)")
+        except NativeError:
+            raise
+        except (OSError, TypeError, ValueError) as e:
+            raise NativeError(f"не удалось проверить аудиофайл {path.name}: {type(e).__name__}") from e
+
     def status(self) -> dict[str, Any]:
         now = time.time()
         out = {}
@@ -174,6 +217,14 @@ class NativeMedia:
                     raise NativeError(f"{model}: пустой звук")
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(as_wav(data, part.get("mimeType", "")))
+                try:
+                    await self._validate_audio(out)
+                except NativeError as e:
+                    try:
+                        out.unlink(missing_ok=True)
+                    except OSError as cleanup_error:
+                        raise NativeError(f"{e}; не удалось удалить файл {out.name}") from cleanup_error
+                    raise
                 return model
             except NativeError as e:
                 errors.append(str(e))

@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 
 import httpx
+import pytest
 
 from app import native_media as nm
 from app.native_media import NativeError, NativeMedia
@@ -57,13 +58,39 @@ async def test_a_short_burst_limit_is_waited_out(db, tmp_path):
         calls.append(model)
         if len(calls) == 1:
             return httpx.Response(429, text='{"error":{"details":[{"retryDelay": "7s"}]}}')
-        return audio(b"RIFF" + b"\x00" * 2000, "audio/wav")
+        return audio(nm.wav_bytes(b"\x01\x00" * 24000, 24000), "audio/wav")
 
     async def sleep(s):
         slept.append(s)
     n = NativeMedia(db, "k", client=gemini(h), sleep=sleep)
     assert await n.speech("x", tmp_path / "a.wav") == nm.TTS_MODELS[0]
     assert slept == [8] and calls == [nm.TTS_MODELS[0]] * 2
+
+
+@pytest.mark.parametrize("data", [b"", b"not an audio file"])
+async def test_native_media_validation_rejects_empty_or_invalid_files(db, tmp_path, data):
+    path = tmp_path / "broken.wav"
+    path.write_bytes(data)
+    n = NativeMedia(db, "k")
+
+    with pytest.raises(NativeError):
+        await n._validate_audio(path)
+
+
+async def test_speech_rejects_silent_audio_instead_of_returning_a_file(db, tmp_path):
+    seen = []
+
+    def h(model, _body):
+        seen.append(model)
+        return audio(b"\x00\x00" * 24000)
+
+    n = NativeMedia(db, "k", client=gemini(h))
+    out = tmp_path / "silent.wav"
+    with pytest.raises(NativeError, match="амплитуд"):
+        await n.speech("Привет", out)
+
+    assert seen == list(nm.TTS_MODELS)
+    assert not out.exists()
 
 
 async def test_pictures_off_the_free_tier_leave_the_work_to_the_gpu(db, tmp_path):
