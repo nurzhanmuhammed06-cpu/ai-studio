@@ -16,12 +16,6 @@ providers:
   openrouter:
     base_url: https://openrouter.ai/api/v1
     key_setting: openrouter_api_key
-  zai:  # Z.AI (GLM), back 06.12.2026: the Flash models are free (docs.z.ai/guides/overview/pricing)
-    base_url: https://api.z.ai/api/paas/v4
-    key_setting: zai_api_key
-  mistral:  # back 06.12.2026 at the owner's request; the free «Experiment» plan must be chosen in console.mistral.ai
-    base_url: https://api.mistral.ai/v1
-    key_setting: mistral_api_key
   # added 05.12.2026 from the owner's list (docs/ai_studio_model_options.md): each one only once its key is set
   cohere:
     base_url: https://api.cohere.ai/compatibility/v1
@@ -38,7 +32,8 @@ providers:
   ollama:
     base_url_setting: ollama_base_url
     local: true
-  colibri:  # Qwen 3.6 35B-A3B on the server's CPU through colibri (~7 tok/s on A1, measured 05.12.2026)
+  colibri:  # the server's own model on its CPU (OpenAI API at COLIBRI_BASE_URL): since 06.12.2026 Qwen 4 35B-A3B
+    # through llama.cpp (scripts/qwen4_service.sh, ~6 tok/s on A1); before that Qwen 3.6 through colibri
     base_url_setting: colibri_base_url
     local: true
   kaggle:  # Qwen 3.5 35B-A3B on Kaggle's free 2× T4 (app/kaggle_llm.py): only while /kaggle start keeps it up
@@ -260,70 +255,6 @@ models:
   # $0.15–0.3 in / $0.6–1.2 out per 1M, pro $0.66–1.32 / $1.98–3.96; half price off-peak). Like every paid model it
   # is used only with DEEPSEEK_API_KEY (Telegram /setenv) AND a monthly budget above zero (MONTHLY_BUDGET_USD):
   # with the default budget 0 the router never calls it and nothing is spent.
-  # Mistral (06.12.2026): the key lists the models, chat answered 402 «billing_no_api_budget_configured» until the
-  # free Experiment plan is activated in console.mistral.ai → Billing. Until then the router rests them on 402.
-  - id: mistral-medium
-    provider: mistral
-    model: mistral-medium-latest
-    quality: 7
-    context: 128000
-    competencies: [writing, reasoning, coding, vision]
-    rpm: 60
-    rpd: 5000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
-  - id: mistral-small
-    provider: mistral
-    model: mistral-small-latest
-    quality: 6
-    context: 128000
-    competencies: [writing, coding, fast]
-    rpm: 60
-    rpd: 10000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
-  - id: mistral-codestral
-    provider: mistral
-    model: codestral-latest
-    quality: 7
-    context: 256000
-    competencies: [coding]
-    rpm: 60
-    rpd: 5000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
-  # Z.AI's free Flash models (06.12.2026, the official pricing page lists them at no cost; limits are shown only in
-  # the console, so rpd here is a cautious guess — the router rests a model on «too many requests» by itself)
-  - id: zai-glm-4.7-flash
-    provider: zai
-    model: glm-4.7-flash
-    quality: 7
-    context: 128000
-    competencies: [coding, reasoning, writing]
-    rpm: 10
-    rpd: 1000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
-  - id: zai-glm-4.5-flash
-    provider: zai
-    model: glm-4.5-flash
-    quality: 6
-    context: 128000
-    competencies: [writing, coding, fast]
-    rpm: 10
-    rpd: 1000
-    trains_on_data: true
-    cost_per_mtok_usd: 0
-  - id: zai-glm-4.6v-flash
-    provider: zai
-    model: glm-4.6v-flash
-    quality: 6
-    context: 64000
-    competencies: [vision, writing]
-    rpm: 10
-    rpd: 500
-    trains_on_data: true
-    cost_per_mtok_usd: 0
   - id: deepseek-flash
     provider: deepseek
     model: deepseek-flash
@@ -365,9 +296,9 @@ models:
     rpd: 5000
     trains_on_data: false
     cost_per_mtok_usd: 0
-  - id: colibri-local
+  - id: qwen4-local
     provider: colibri
-    model: qwen3.6-colibri
+    model: qwen4-35b
     quality: 7
     context: 32000
     competencies: [writing, reasoning, coding, private]
