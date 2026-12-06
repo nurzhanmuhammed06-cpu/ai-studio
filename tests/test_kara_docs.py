@@ -37,6 +37,7 @@ def test_kara_itself_fits_and_every_model_is_told_where_it_is(tmp_path):
     n = kara_docs.snapshot(ROOT, tmp_path / "_kara")
     assert n > 100 and (tmp_path / "_kara" / "docs" / "HANDOFF.md").exists()
     assert (tmp_path / "_kara" / "app" / "kara_docs.py").exists()
+    assert (tmp_path / "_kara" / "app" / "tts_errors.py").exists()
     assert not list((tmp_path / "_kara").rglob(".env*"))
     from app import coder, manager, sandbox_mcp
     for text in (manager.TERMINAL_RULES, coder.SYSTEM, sandbox_mcp.TOOL["description"]):

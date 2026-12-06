@@ -30,6 +30,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from . import tts_errors
 from .executor import PermanentError
 from .screenshot import render_html
 
@@ -267,7 +268,7 @@ async def black_segments(path: Path) -> list[dict[str, float]]:
     return found
 
 
-def _tts_error_reason(error: Exception) -> str:
+def _format_tts_error_reason(error: Exception) -> str:
     """Keep useful provider diagnostics while removing common credential forms."""
     reason = str(error).replace("\n", " ").replace("\r", " ")[:240]
     reason = re.sub(r"(?i)(bearer\s+)[^\s,;]+", r"\1[скрыто]", reason)
@@ -275,6 +276,17 @@ def _tts_error_reason(error: Exception) -> str:
                     r"\1[скрыто]", reason)
     reason = re.sub(r"([?&][^=&#\s]+=)[^&#\s]+", r"\1[скрыто]", reason)
     return f"{type(error).__name__}: {reason}" if reason else type(error).__name__
+
+
+def _provider_tts_error_reason(provider: str, error: Exception) -> str:
+    reason = _format_tts_error_reason(error)
+    tts_errors.record(provider)
+    return reason
+
+
+def get_tts_error_stats() -> dict[str, int]:
+    """Return a snapshot of TTS errors grouped by provider."""
+    return tts_errors.get_stats()
 
 
 def _sanitize_tts_text(text: str) -> str:
@@ -320,7 +332,7 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tr
                     return
                 errors.append(f"{voice}: пустой файл")
             except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived (rate limit): wait and retry
-                errors.append(f"{voice}: {_tts_error_reason(e)}")
+                errors.append(f"{voice}: {_format_tts_error_reason(e)}")
             if n < tries - 1:
                 await (sleep or asyncio.sleep)(backoff_s * (2 ** n))
     raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
@@ -384,12 +396,12 @@ async def speak(text: str, out: Path, *, sleep=None) -> None:
     except PermanentError:
         raise
     except Exception as e:  # noqa: BLE001
-        first = _tts_error_reason(e)
+        first = _provider_tts_error_reason("edge", e)
         log.warning("Edge TTS failed (%s); switching to Google TTS", first)
     try:
         await google_tts(text, out, "ru" if ru else "en")
     except Exception as e:  # noqa: BLE001
-        fallback = _tts_error_reason(e)
+        fallback = _provider_tts_error_reason("google", e)
         log.error("Edge TTS and Google TTS failed (Edge: %s; Google: %s)", first, fallback)
         raise RuntimeError(f"Edge TTS: {first}; запасной голос Google: {fallback}") from e
     log.info("Google TTS supplied narration after Edge TTS failed")
@@ -426,6 +438,10 @@ class VideoBuilder:
         self.tts = tts
         self.render = renderer
         self.native = None  # NativeMedia: Gemini's voice and Lyria's music go first when they work (services.py)
+
+    @staticmethod
+    def _tts_error_reason(provider: str, error: Exception) -> str:
+        return _provider_tts_error_reason(provider, error)
 
     @property
     def handlers(self):
@@ -563,7 +579,7 @@ class VideoBuilder:
             except PermanentError:
                 raise
             except Exception as e:  # noqa: BLE001 — KARA's own voice takes over
-                reason = _tts_error_reason(e)
+                reason = self._tts_error_reason("gemini", e)
                 self.tasks.update_checkpoint(tid, voice="own")
                 log.warning("Gemini TTS failed for video task %s (%s); switching to Edge TTS", tid, reason)
                 self.tasks.note(tid, "video_voice",
