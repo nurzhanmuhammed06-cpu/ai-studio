@@ -34,9 +34,8 @@ from .screenshot import render_html
 
 MIN_QUALITY = 6
 SCENE_PAUSE_S = 3.0
-# ru-RU-DmitryNeural answers NoAudioReceived every time since late 2026 (checked on A1, 05.12.2026), and an English
-# voice reading Russian text is no fallback: Russian text gets Svetlana, then Google's voice (google_tts)
-VOICES = ("ru-RU-SvetlanaNeural",)
+# Dmitry has recently returned NoAudioReceived consistently, so keep him as a last-resort Russian voice.
+VOICES = ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural")
 VOICES_EN = ("en-US-GuyNeural", "en-US-AriaNeural")
 GOOGLE_TTS = "https://translate.google.com/translate_tts"
 GOOGLE_CHUNK = 180  # Google's voice speaks at most ~200 characters per request
@@ -280,7 +279,7 @@ def _tts_error_reason(error: Exception) -> str:
 async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tries: int = 4,
                    backoff_s: float = 5.0, sleep=None) -> None:
     """Speak `text` with Edge TTS. Microsoft rate-limits bursts and answers NoAudioReceived, so each voice is
-    retried with a growing pause (5, 10, 15 s) before the next voice is tried."""
+    retried with an exponential pause before the next voice is tried."""
     try:
         import edge_tts as et
     except ImportError as e:
@@ -299,7 +298,7 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tr
             except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived (rate limit): wait and retry
                 errors.append(f"{voice}: {_tts_error_reason(e)}")
             if n < tries - 1:
-                await (sleep or asyncio.sleep)(backoff_s * (n + 1))
+                await (sleep or asyncio.sleep)(backoff_s * (2 ** n))
     raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
 
 
@@ -350,7 +349,7 @@ async def google_tts(text: str, out: Path, lang: str = "ru", *, client=None) -> 
 
 
 async def speak(text: str, out: Path, *, sleep=None) -> None:
-    """KARA's voice: Edge TTS (10, 20, 30 s retry pauses), then Google's voice if Microsoft gives no audio."""
+    """KARA's voice: retry Edge TTS with exponential pauses, then use Google TTS if all voices fail."""
     ru = is_russian(text)
     try:
         await edge_tts(text, out, VOICES if ru else VOICES_EN, tries=4, backoff_s=10.0, sleep=sleep)
@@ -359,10 +358,14 @@ async def speak(text: str, out: Path, *, sleep=None) -> None:
         raise
     except Exception as e:  # noqa: BLE001
         first = _tts_error_reason(e)
+        log.warning("Edge TTS failed (%s); switching to Google TTS", first)
     try:
         await google_tts(text, out, "ru" if ru else "en")
     except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"Edge TTS: {first}; запасной голос Google: {_tts_error_reason(e)}") from e
+        fallback = _tts_error_reason(e)
+        log.error("Edge TTS and Google TTS failed (Edge: %s; Google: %s)", first, fallback)
+        raise RuntimeError(f"Edge TTS: {first}; запасной голос Google: {fallback}") from e
+    log.info("Google TTS supplied narration after Edge TTS failed")
 
 
 FONT = next((f for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -533,8 +536,11 @@ class VideoBuilder:
             except PermanentError:
                 raise
             except Exception as e:  # noqa: BLE001 — KARA's own voice takes over
+                reason = _tts_error_reason(e)
                 self.tasks.update_checkpoint(tid, voice="own")
-                self.tasks.note(tid, "video_voice", f"голос Gemini недоступен ({str(e)[:150]}): свой голос")
+                log.warning("Gemini TTS failed for video task %s (%s); switching to Edge TTS", tid, reason)
+                self.tasks.note(tid, "video_voice",
+                                f"голос Gemini недоступен ({reason}): Edge TTS (при сбое — Google TTS)")
                 for j in voiced:  # one voice per video
                     await self.tts(scenes[j - 1]["narration"], root / f"s{j:02}.mp3")
                     await asyncio.sleep(SCENE_PAUSE_S)

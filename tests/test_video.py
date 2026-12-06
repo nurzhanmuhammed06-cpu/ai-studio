@@ -258,8 +258,8 @@ async def test_speak_falls_back_to_google_when_edge_gives_no_audio(tmp_path, mon
     monkeypatch.setattr(video, "edge_tts", edge)
     monkeypatch.setattr(video, "google_tts", google)
     await video.speak("Короткий текст для ролика.", tmp_path / "a.mp3")
-    assert tried == [("ru-RU-SvetlanaNeural",), "ru"] and (tmp_path / "a.mp3").read_bytes() == b"mp3"
-    assert "ru-RU-DmitryNeural" not in video.VOICES  # Microsoft's Dmitry gives no audio at all
+    assert tried == [video.VOICES, "ru"] and (tmp_path / "a.mp3").read_bytes() == b"mp3"
+    assert video.VOICES == ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural")
 
 
 async def test_google_tts_joins_the_pieces(tmp_path):
@@ -418,10 +418,10 @@ async def test_speak_falls_back_to_google_after_edge_no_audio(tmp_path, monkeypa
 
     class Communicate:
         def __init__(self, text, voice):
-            pass
+            self.voice = voice
 
         async def save(self, path):
-            calls.append(path)
+            calls.append(self.voice)
             raise NoAudioReceived("Edge had no audio")
 
     monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(
@@ -437,8 +437,108 @@ async def test_speak_falls_back_to_google_after_edge_no_audio(tmp_path, monkeypa
     monkeypatch.setattr(video, "google_tts", google_tts)
     out = tmp_path / "fallback.mp3"
     await video.speak("Привет", out, sleep=sleep)
-    assert len(calls) == 4 and waits == [10.0, 20.0, 30.0]
+    assert calls == [video.VOICES[0]] * 4 + [video.VOICES[1]] * 4
+    assert waits == [10.0, 20.0, 40.0] * 2
     assert google == [("Привет", "ru")] and out.read_bytes() == b"Google audio"
+
+
+async def test_speak_tries_an_alternate_edge_voice_before_google(tmp_path, monkeypatch):
+    import sys
+    import types
+    from app import video
+    calls, waits, google = [], [], []
+
+    class NoAudioReceived(Exception):
+        pass
+
+    class Communicate:
+        def __init__(self, text, voice):
+            self.voice = voice
+
+        async def save(self, path):
+            calls.append(self.voice)
+            if self.voice == video.VOICES[0]:
+                raise NoAudioReceived("no audio")
+            Path(path).write_bytes(b"alternate voice")
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=Communicate))
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    async def google_tts(*args, **kwargs):
+        google.append(True)
+
+    monkeypatch.setattr(video, "google_tts", google_tts)
+    out = tmp_path / "alternate.mp3"
+    await video.speak("Привет", out, sleep=sleep)
+
+    assert calls == [video.VOICES[0]] * 4 + [video.VOICES[1]]
+    assert waits == [10.0, 20.0, 40.0] and not google
+    assert out.read_bytes() == b"alternate voice"
+
+
+async def test_speak_retries_edge_timeout_with_exponential_backoff(tmp_path, monkeypatch):
+    import sys
+    import types
+    from app import video
+    calls, waits, google = [], [], []
+
+    class Communicate:
+        def __init__(self, text, voice):
+            pass
+
+        async def save(self, path):
+            calls.append(path)
+            if len(calls) < 3:
+                raise TimeoutError("Edge TTS timed out")
+            Path(path).write_bytes(b"recovered audio")
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=Communicate))
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    async def google_tts(*args, **kwargs):
+        google.append(True)
+
+    monkeypatch.setattr(video, "google_tts", google_tts)
+    out = tmp_path / "timeout.mp3"
+    await video.speak("Привет", out, sleep=sleep)
+
+    assert len(calls) == 3 and waits == [10.0, 20.0] and not google
+    assert out.read_bytes() == b"recovered audio"
+
+
+async def test_video_task_completes_when_google_replaces_failed_edge(make_services, monkeypatch, tmp_path, caplog):
+    from app import video
+
+    s, _ = make_services([spec("p", "p")])
+    tid = s.tasks.create("ролик", kind="video")
+    edge_calls, google_calls = [], []
+
+    async def edge_failure(text, out, voices, **kwargs):
+        edge_calls.append(voices)
+        raise RuntimeError("NoAudioReceived")
+
+    async def google_success(text, out, lang):
+        google_calls.append((text, lang))
+        out.write_bytes(b"Google audio")
+
+    async def handle(task):
+        await s.videos._say(task["id"], [{"narration": "Привет"}], [], 1, tmp_path)
+        return "готово"
+
+    monkeypatch.setattr(video, "edge_tts", edge_failure)
+    monkeypatch.setattr(video, "google_tts", google_success)
+    s.executor.handlers["video"] = handle
+    await s.executor._run_one(s.tasks.get(tid))
+
+    assert s.tasks.get(tid)["status"] == "completed"
+    assert edge_calls == [video.VOICES]
+    assert google_calls == [("Привет", "ru")]
+    assert (tmp_path / "s01.mp3").read_bytes() == b"Google audio"
+    assert "switching to Google TTS" in caplog.text
 
 
 async def test_speak_reports_sanitized_edge_and_google_errors(tmp_path, monkeypatch):
