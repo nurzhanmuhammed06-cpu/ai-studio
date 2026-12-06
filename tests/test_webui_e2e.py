@@ -479,6 +479,8 @@ async def test_rating_tab_ranks_the_models(app):
     await go(page, "rating")
     await page.wait_for_selector("#ratingTable tr >> nth=1")
     assert await page.locator("#ratingTable .place.p1").count() == 1
+    assert await page.locator("#ratingTrend svg").count() == 1
+    assert "успешность пяти лучших моделей за неделю" in (await page.inner_text("#ratingTrend")).lower()
     assert "KARA Bench" in await page.inner_text("#ratingInfo")
     await page.set_viewport_size({"width": 390, "height": 900})
     await page.click("#menuBtn")  # no bottom tab bar any more (the owner, 06.12)

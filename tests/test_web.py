@@ -454,3 +454,46 @@ async def test_limits_are_detailed_and_the_rating_ranks_models_by_facts(client):
     assert me["calls_7d"] == 4 and me["ok_7d"] == 0.75
     page = await (await c.get("/static/index.html")).text()
     assert 'data-view="rating"' in page and "loadRating" in await (await c.get("/static/app.js")).text()
+
+
+@pytest.mark.asyncio
+async def test_rating_api_returns_seven_daily_shares_for_top_five_models(client, monkeypatch):
+    from datetime import datetime, timezone
+    from tests.conftest import spec
+
+    c, s, _ = client
+    await login(c)
+    now = datetime(2026, 12, 6, 12, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(web.time, "time", lambda: now)
+    best = [spec(f"best-{i}", f"provider-{i}", quality=10) for i in range(5)]
+    s.router.models.extend(best + [spec("lower", "provider-lower", quality=1)])
+    monitor._init(s.db)
+
+    def call(model, day, ok, source="model"):
+        at = datetime.fromisoformat(f"{day}T12:00:00+00:00").timestamp()
+        s.db.execute("INSERT INTO model_calls(at, model, source, latency_ms, ok) VALUES(?,?,?,?,?)",
+                     (at, model, source, 7000, int(ok)))
+
+    call("best-0", "2026-11-30", True)
+    call("best-0", "2026-11-30", True)
+    call("best-0", "2026-11-30", False)
+    call("best-0", "2026-12-01", False)
+    call("best-0", "2026-12-03", True)
+    call("best-1", "2026-12-02", True, source="agent")  # other call sources do not enter the graph
+    call("best-1", "2026-12-04", True)
+    call("lower", "2026-12-05", True)
+
+    result = await (await c.get("/api/rating")).json()
+    trend = result["trend"]
+    assert trend["days"] == ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03",
+                              "2026-12-04", "2026-12-05", "2026-12-06"]
+    assert [model["id"] for model in trend["models"]] == [f"best-{i}" for i in range(5)]
+    assert [len(model["values"]) for model in trend["models"]] == [7] * 5
+    assert trend["models"][0]["values"] == [round(2 / 3, 3), 0.0, None, 1.0, None, None, None]
+    assert trend["models"][1]["values"] == [None, None, None, None, 1.0, None, None]
+    assert all(value is None for model in trend["models"][2:] for value in model["values"])
+    assert {"models", "facts", "bench_at"} <= set(result)
+    assert {"effective", "ok_7d", "bench", "calls_7d", "up", "down"} <= set(result["models"][0])
+    page = await (await c.get("/static/app.js")).text()
+    html = await (await c.get("/static/index.html")).text()
+    assert "renderRatingTrend" in page and 'id="ratingTrend"' in html

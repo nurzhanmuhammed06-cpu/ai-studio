@@ -23,6 +23,7 @@ import mimetypes
 import re
 import secrets
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -485,6 +486,30 @@ def rating_view(s, now: float | None = None) -> list[dict[str, Any]]:
     for i, x in enumerate(out, 1):
         x["place"] = i
     return out
+
+
+def rating_trend(s, models: list[dict[str, Any]], now: float | None = None) -> dict[str, Any]:
+    """Daily success shares for the five highest rated models over the last seven UTC dates."""
+    now = time.time() if now is None else now
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    days = [(today.fromordinal(today.toordinal() - offset)).isoformat() for offset in range(6, -1, -1)]
+    start = datetime.fromisoformat(days[0]).replace(tzinfo=timezone.utc).timestamp()
+    end = datetime.fromisoformat(days[-1]).replace(tzinfo=timezone.utc).timestamp() + 86400
+    ids = [model["id"] for model in models[:5]]
+    totals: dict[tuple[str, str], list[int]] = {}
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        rows = s.db.all(
+            f"SELECT model, date(at, 'unixepoch') AS day, COUNT(*) AS calls, SUM(ok=1) AS successes "
+            f"FROM model_calls WHERE source='model' AND at>=? AND at<? AND model IN ({marks}) "
+            "GROUP BY model, day", (start, end, *ids))
+        totals = {(row["model"], row["day"]): [int(row["successes"] or 0), int(row["calls"])] for row in rows}
+    return {"days": days, "models": [
+        {"id": model_id, "values": [
+            round(counts[0] / counts[1], 3) if (counts := totals.get((model_id, day))) else None
+            for day in days
+        ]} for model_id in ids
+    ]}
 
 
 def rating_facts(s, now: float | None = None) -> dict[str, Any]:
@@ -979,8 +1004,10 @@ class WebApp:
         return web.json_response(limits_view(self.s))
 
     async def rating(self, _request: web.Request):
-        return web.json_response({"models": rating_view(self.s), "bench_at": self.db.get_setting("bench_last"),
-                                  "facts": rating_facts(self.s)})
+        now = time.time()
+        models = rating_view(self.s, now)
+        return web.json_response({"models": models, "bench_at": self.db.get_setting("bench_last"),
+                                  "facts": rating_facts(self.s, now), "trend": rating_trend(self.s, models, now)})
 
     async def models(self, _request: web.Request):
         r = self.s.router

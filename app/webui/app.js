@@ -568,8 +568,30 @@ $("#limitFilter").addEventListener("input", renderLimitModels);
 $("#limitSort").addEventListener("change", renderLimitModels);
 
 // ---------- rating ----------
+function renderRatingTrend(trend) {
+  const colors = ["#4f8cff", "#e76f51", "#2a9d8f", "#9b5de5", "#f4a261"];
+  const days = trend?.days || [], models = trend?.models || [];
+  if (!days.length || !models.length) { $("#ratingTrend").innerHTML = '<div class="muted small">Нет данных за неделю</div>'; return; }
+  const left = 42, right = 700, top = 14, bottom = 178;
+  const x = (i) => left + (days.length < 2 ? 0 : (right - left) * i / (days.length - 1));
+  const y = (v) => bottom - v * (bottom - top);
+  const lines = [0, 0.5, 1].map((v) => `<line x1="${left}" x2="${right}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="4" y="${y(v) + 4}" class="muted">${v * 100}%</text>`).join("");
+  const series = models.map((m, n) => {
+    const segments = []; let segment = [];
+    (m.values || []).forEach((v, i) => { if (v == null) { if (segment.length) segments.push(segment); segment = []; } else segment.push(`${x(i)},${y(v)}`); });
+    if (segment.length) segments.push(segment);
+    const path = segments.filter((part) => part.length > 1).map((part) => `<polyline points="${part.join(" ")}" fill="none" stroke="${colors[n % colors.length]}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`).join("");
+    const dots = (m.values || []).map((v, i) => v == null ? "" : `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${colors[n % colors.length]}"><title>${esc(m.id)} · ${Math.round(v * 100)}%</title></circle>`).join("");
+    return `${path}${dots}`;
+  }).join("");
+  const labels = days.map((d, i) => `<text x="${x(i)}" y="202" text-anchor="middle" class="muted">${new Date(`${d}T00:00:00Z`).toLocaleDateString("ru-RU", {day:"numeric",month:"numeric",timeZone:"UTC"})}</text>`).join("");
+  const legend = models.map((m, i) => `<span class="small"><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${colors[i % colors.length]}"></i> ${esc(m.id)}</span>`).join(" · ");
+  $("#ratingTrend").innerHTML = `<h3 style="margin:0 0 8px">Успешность пяти лучших моделей за неделю</h3><div class="muted small" style="margin-bottom:6px">Доля вызовов без ошибок по дням</div><svg viewBox="0 0 720 214" role="img" aria-label="Успешность моделей по дням" style="width:100%;height:auto">${lines}${series}${labels}</svg><div class="muted small">${legend}</div>`;
+}
+
 async function loadRating() {
   const d = await api("/api/rating");
+  renderRatingTrend(d.trend);
   const medal = (i) => `<span class="place p${i}">${i}</span>`;
   const pct = (x) => x === null || x === undefined ? "—" : Math.round(100 * x) + "%";
   $("#ratingTop").innerHTML = d.models.slice(0, 3).map((m) => `<div class="mcard"><div class="h"><span style="font-size:1.4em">${medal(m.place)}</span><span>${esc(m.id)}</span></div>
