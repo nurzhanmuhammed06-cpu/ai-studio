@@ -175,3 +175,30 @@ def test_worker_llm_and_shutdown_ops(tmp_path, monkeypatch):
     assert worker_agent.job_gpu(j, tmp_path, {})["ok"] and worker_agent.SHUTDOWN.is_set()
     worker_agent.SHUTDOWN.clear()
     assert json.dumps(res["result"])  # the result goes to the core as JSON
+
+
+async def test_the_owner_switches_the_kaggle_model_off_in_the_settings(make_services):
+    """Owner, 06.12.2026: «добавь в настройки функцию где он будет отключать локальный ии на kaggle»."""
+    s, _ = make_services([spec("p", "p")])
+    launcher = FakeLauncher()
+    kl = KaggleLLM(s.workers, s.db, launcher, poll=0.01)
+    gpu_worker(s.workers, "ready:qwen3.5:35b-a3b")
+    assert kl.ready() and kl.summary()["on"]
+    assert "выключается" in kl.set_on(False)  # the GPU keeps up only for the model: switched off
+    assert s.workers.lease("kaggle-gpu", ["gpu"])["payload"]["op"] == "shutdown"
+    assert not kl.ready() and not kl.summary()["on"] and "выключена в настройках" in kl.status()
+    assert "выключена в настройках" in await kl.start() and launcher.calls == []
+    with pytest.raises(RuntimeError):
+        await kl.chat("m", [{"role": "user", "content": "x"}], 10, timeout=0.05)
+    kl.set_on(True)
+    assert kl.ready()
+
+
+async def test_switching_it_off_keeps_a_gpu_busy_with_other_work(make_services):
+    s, _ = make_services([spec("p", "p")])
+    kl = KaggleLLM(s.workers, s.db)
+    gpu_worker(s.workers, "ready:qwen3.5:35b-a3b")
+    s.workers.enqueue(None, "gpu", {"op": "video", "prompt": "кот"}, "video:1")
+    assert "занята другой работой" in kl.set_on(False)
+    assert all(j["payload"]["op"] != "shutdown" for j in
+               [s.workers.get(r["id"]) for r in s.workers.active()])

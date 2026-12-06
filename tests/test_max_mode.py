@@ -184,3 +184,12 @@ async def test_switching_auto_consent_on_answers_what_already_waits(client):
     assert s.tasks.get(ids[0])["status"] == "pending"  # answered «Да» and back in the queue
     assert s.tasks.get(ids[1])["status"] == "waiting"  # money: still the owner's decision
     assert [a["task"] for a in approvals.pending(s.tasks)] == [ids[1]]
+
+
+async def test_kaggle_model_switch_in_the_web_settings(client):
+    c, s = client
+    st = await (await c.get("/api/settings")).json()
+    assert st["kaggle_llm"]["on"] is True
+    r = await c.post("/api/settings", json={"key": "kaggle_llm_on", "value": False}, headers={"X-Bruce": "1"})
+    assert r.status == 200 and (await r.json())["kaggle_llm"]["on"] is False
+    assert not s.kaggle_llm.ready()

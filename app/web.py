@@ -550,6 +550,7 @@ def settings_view(s) -> dict[str, Any]:
         "work": s.parallel.status() if getattr(s, "parallel", None) else None,
         "auto_approve": {"mode": approvals.auto_mode(s.db),
                          "modes": [{"id": k, "name": v[0], "about": v[1]} for k, v in approvals.AUTO_MODES.items()]},
+        "kaggle_llm": s.kaggle_llm.summary() if getattr(s, "kaggle_llm", None) else None,
         "local_model": {"on": s.router.local_on(), "models": [m.id for m in s.router.models if m.local and not m.hub]},
     }
 
@@ -1307,6 +1308,8 @@ class WebApp:
         elif key == "auto_approve" and isinstance(val, str) and val in approvals.AUTO_MODES:
             approvals.set_auto_mode(s.db, val)
             await approvals.approve_waiting(s)  # what already waits in «Монитор» gets its answer now
+        elif key == "kaggle_llm_on" and isinstance(val, bool) and getattr(s, "kaggle_llm", None):
+            s.kaggle_llm.set_on(val)
         elif key == "local_model_on" and isinstance(val, bool):
             s.db.set_setting("local_model_on", val)
         elif key == "mode" and val in ("FULL_AUTONOMY", "MAINTENANCE"):

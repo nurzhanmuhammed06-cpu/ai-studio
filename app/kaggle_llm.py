@@ -7,6 +7,8 @@ them through the same job queue as the other GPU work (no inbound connection to 
 Also here: counting the Kaggle GPU hours of the week (Kaggle gives about 30 h a week), so KARA does not start
 the GPU when the quota is spent, and a separate weekly cap for the model (setting kaggle_llm_week_h, 10 h).
 The owner: /kaggle (status), /kaggle start, /kaggle stop, /kaggle limit N; the coding agents: tool `kaggle`.
+Настройки → «Локальная ИИ на Kaggle» (setting kaggle_llm_on, owner 06.12.2026): off — the model is not used, cannot
+be started (by the owner's command or an agent) and a GPU kept up only for it is switched off.
 """
 from __future__ import annotations
 
@@ -48,6 +50,13 @@ def llm_cap_h(db) -> float:
         return LLM_WEEK_H
 
 
+ON_KEY = "kaggle_llm_on"
+
+
+def enabled(db) -> bool:
+    return bool(db.get_setting(ON_KEY, True))
+
+
 def quota_left_h(db, now: float | None = None) -> float:
     return max(0.0, KAGGLE_WEEK_H - week_hours(db, now=now))
 
@@ -78,11 +87,29 @@ class KaggleLLM:
                                 "AND json_extract(payload, '$.op') = 'llm_warm'"))
 
     def ready(self) -> bool:
-        return self.worker_state().startswith("ready") and not self.over_cap()
+        return enabled(self.db) and self.worker_state().startswith("ready") and not self.over_cap()
+
+    def set_on(self, on: bool) -> str:
+        """The owner's switch in the settings. Off: the router stops asking it, and a GPU busy with nothing but the
+        model is switched off so the Kaggle quota is not spent."""
+        self.db.set_setting(ON_KEY, bool(on))
+        if on:
+            return "🟢 Локальная ИИ на Kaggle разрешена (включить: /kaggle start)."
+        self.db.set_setting("kaggle_llm_wanted", 0)
+        other = self.db.all("SELECT id FROM remote_jobs WHERE status IN ('queued','leased') AND capability='gpu' "
+                            "AND COALESCE(json_extract(payload, '$.op'), '') NOT IN ('llm','llm_warm','shutdown')") \
+            if self.online() else []
+        if self.online() and not other:
+            self.stop("локальная ИИ выключена в настройках")
+            return "🛑 Локальная ИИ на Kaggle выключена, видеокарта Kaggle выключается."
+        return "🛑 Локальная ИИ на Kaggle выключена" + (" (видеокарта занята другой работой и остаётся включённой)."
+                                                        if other else ".")
 
     # --- the router's call ---------------------------------------------------------------------------------
     async def chat(self, model: str, messages: list[dict[str, Any]], max_tokens: int,
                    timeout: float = CALL_TIMEOUT_S) -> dict[str, Any]:
+        if not enabled(self.db):
+            raise RuntimeError("локальная ИИ на Kaggle выключена в настройках")
         if self.over_cap():
             self.stop("недельный лимит модели исчерпан")
             raise RuntimeError(f"недельный лимит модели на Kaggle ({llm_cap_h(self.db):g} ч) исчерпан")
@@ -101,6 +128,8 @@ class KaggleLLM:
 
     # --- control -------------------------------------------------------------------------------------------
     async def start(self) -> str:
+        if not enabled(self.db):
+            return "⚪ Локальная ИИ на Kaggle выключена в настройках (Настройки → «Локальная ИИ на Kaggle»)."
         if self.over_cap():
             return (f"⛔ Недельный лимит локальной модели исчерпан ({week_hours(self.db, llm=True):.1f} из "
                     f"{llm_cap_h(self.db):g} ч). Поднять: /kaggle limit 15")
@@ -142,14 +171,16 @@ class KaggleLLM:
     def pending_warm(self) -> None:
         """The owner asked for the model while the GPU was booting: load it once the worker is up."""
         wanted = float(self.db.get_setting("kaggle_llm_wanted", 0) or 0)
-        if wanted and self.online() and not self.worker_state() and not self._warming():
+        if wanted and enabled(self.db) and self.online() and not self.worker_state() and not self._warming():
             self.db.set_setting("kaggle_llm_wanted", 0)
             self.hub.enqueue(None, "gpu", {"op": "llm_warm", "model": self.model}, f"llm_warm:{int(wanted)}")
 
     def status(self) -> str:
         used, cap = week_hours(self.db, llm=True), llm_cap_h(self.db)
         state = self.worker_state()
-        if state.startswith("ready"):
+        if not enabled(self.db):
+            line = "⚪ выключена в настройках"
+        elif state.startswith("ready"):
             line = f"🟢 модель {self.model} работает"
         elif state:
             line = f"⏳ модель: {state}"
@@ -170,7 +201,7 @@ class KaggleLLM:
         ] if x)
 
     def summary(self) -> dict[str, Any]:
-        return {"state": self.worker_state(), "online": self.online(), "model": self.model,
+        return {"on": enabled(self.db), "state": self.worker_state(), "online": self.online(), "model": self.model,
                 "week_h": round(week_hours(self.db), 2), "quota_h": KAGGLE_WEEK_H,
                 "llm_week_h": round(week_hours(self.db, llm=True), 2), "llm_cap_h": llm_cap_h(self.db),
                 "tok_s": self.db.get_setting("kaggle_llm_tok_s")}
