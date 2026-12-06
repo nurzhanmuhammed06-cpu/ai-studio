@@ -217,6 +217,29 @@ async def duration_s(path: Path) -> float:
     return float(out.strip() or 0)
 
 
+async def black_segments(path: Path) -> list[dict[str, float]]:
+    """Find black sections at least half a second long in the finished video."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-i", str(path), "-vf", "blackdetect=d=0.5:pix_th=0.10",
+        "-an", "-f", "null", "-", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), 900)
+    except TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise RuntimeError("ffmpeg blackdetect: таймаут") from None
+    if proc.returncode:
+        raise RuntimeError(f"ffmpeg blackdetect: {stderr.decode(errors='replace')[-400:]}")
+    output = stderr.decode(errors="replace")
+    found = []
+    for match in re.finditer(r"black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration:([\d.]+)", output):
+        start, end, duration = map(float, match.groups())
+        if duration >= 0.5:
+            found.append({"start": start, "end": end, "duration": duration})
+    return found
+
+
 def _tts_error_reason(error: Exception) -> str:
     """Keep useful provider diagnostics while removing common credential forms."""
     reason = str(error).replace("\n", " ").replace("\r", " ")[:240]
@@ -591,6 +614,18 @@ class VideoBuilder:
         burn = not NO_SUBS_RE.search(task.get("request") or "")
         await self._final(joined, final, srt if burn else None, Path(music["path"]) if music else None, t)
         length = await duration_s(final)
+        black_warning = ""
+        try:
+            black = await black_segments(final)
+            self.tasks.update_checkpoint(tid, black_segments=black)
+            if black:
+                spans = ", ".join(f"{fmt_ts(item['start'], srt=False)}–{fmt_ts(item['end'], srt=False)}"
+                                   for item in black)
+                black_warning = f"⚠️ Найдены чёрные участки (от 0,5 с): {spans}"
+        except Exception as e:  # noqa: BLE001 — quality checks must not discard a completed render
+            reason = str(e).replace("\n", " ").replace("\r", " ")[:240]
+            self.tasks.update_checkpoint(tid, black_segments=[], black_check_error=reason)
+            black_warning = "⚠️ Не удалось проверить видео на чёрные участки"
         used = [c for c in clips.values() if c]
         chap = chapters(scenes, starts)
         credits = []
@@ -624,11 +659,13 @@ class VideoBuilder:
                  f"музыка: {music['credit']}" if music else "без музыки (библиотека не ответила)"]
         if chap:
             extra.append("главы для YouTube — в описании")
+        quality_note = black_warning or "проверка чёрных участков: не найдены"
         return (f"🎬 Ролик готов: «{script['title']}» · {int(length // 60)}:{int(length % 60):02} · "
                 f"{total} сцен · {size_mb:.1f} МБ · {how}\n" + " · ".join(extra) +
                 f"\n\nОписание для YouTube:\n{script['description']}\n\n" + (f"{chap}\n\n" if chap else "")
                 + f"Теги: {', '.join(script['tags'])}\n\nВ архиве: обложка, субтитры, описание с главами и авторами "
-                "(для CC BY авторов нужно указать — уже в описании). Загружаете на YouTube вы сами." + note)
+                "(для CC BY авторов нужно указать — уже в описании). Загружаете на YouTube вы сами."
+                + f"\n\n{quality_note}" + note)
 
     async def _final(self, joined: Path, final: Path, srt: Path | None, music: Path | None, length: float) -> None:
         """One last pass: music ducked under the voice, loudness −14 LUFS, subtitles burned in."""

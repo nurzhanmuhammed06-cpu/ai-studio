@@ -23,8 +23,9 @@ def test_slide_escapes_html():
     assert "&lt;script&gt;" in slide_html({"headline": "<script>", "bullets": []}, 1, 3, "t")
 
 
+@pytest.mark.parametrize("black_check_fails", [False, True])
 @pytest.mark.skipif(not (CHROME and shutil.which("ffmpeg")), reason="needs Chromium and ffmpeg")
-async def test_video_pipeline_end_to_end(make_services, monkeypatch):
+async def test_video_pipeline_end_to_end(make_services, monkeypatch, black_check_fails):
     monkeypatch.setenv("CHROMIUM_PATH", CHROME)
 
     def responder(messages):
@@ -44,6 +45,13 @@ async def test_video_pipeline_end_to_end(make_services, monkeypatch):
 
     s.videos.tts = fake_tts
 
+    async def inspect_black(_path):
+        if black_check_fails:
+            raise RuntimeError("blackdetect unavailable")
+        return [{"start": 1.0, "end": 1.7, "duration": 0.7}]
+
+    monkeypatch.setattr("app.video.black_segments", inspect_black)
+
     async def notify(task):
         pass
     s.executor.notify = notify
@@ -60,6 +68,12 @@ async def test_video_pipeline_end_to_end(make_services, monkeypatch):
     assert Path(t["checkpoint"]["screenshot"]).exists()
     assert tts_calls == ["Первая сцена.", "Вторая сцена."]
     assert "Факты о космосе" in t["result"]
+    if black_check_fails:
+        assert t["checkpoint"]["black_check_error"] == "blackdetect unavailable"
+        assert "не удалось проверить" in t["result"].lower()
+    else:
+        assert t["checkpoint"]["black_segments"] == [{"start": 1.0, "end": 1.7, "duration": 0.7}]
+        assert "чёрные участки" in t["result"] and "0:01–0:01" in t["result"]
     dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                                 str(video)], capture_output=True, text=True).stdout)
     assert 2.5 < dur < 5
@@ -393,3 +407,39 @@ async def test_speak_reports_sanitized_edge_and_google_errors(tmp_path, monkeypa
     assert "NoAudioReceived" in message and "HTTP 503" in message
     assert "[скрыто]" in message
     assert "EDGE_SECRET" not in message and "GOOGLE_SECRET" not in message
+
+
+async def test_blackdetect_parses_only_sections_at_least_half_a_second(tmp_path, monkeypatch):
+    from app import video
+
+    class Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", (b"black_start:1.250 black_end:2.000 black_duration:0.750\n"
+                          b"black_start:3.000 black_end:3.400 black_duration:0.400\n")
+
+    async def create(*args, **kwargs):
+        assert "blackdetect=d=0.5:pix_th=0.10" in args
+        return Proc()
+
+    monkeypatch.setattr(video.asyncio, "create_subprocess_exec", create)
+    assert await video.black_segments(tmp_path / "finished.mp4") == [
+        {"start": 1.25, "end": 2.0, "duration": 0.75}]
+
+
+async def test_blackdetect_command_error_is_reported_for_quality_handling(tmp_path, monkeypatch):
+    from app import video
+
+    class Proc:
+        returncode = 1
+
+        async def communicate(self):
+            return b"", b"ffmpeg check failed"
+
+    async def create(*args, **kwargs):
+        return Proc()
+
+    monkeypatch.setattr(video.asyncio, "create_subprocess_exec", create)
+    with pytest.raises(RuntimeError, match="ffmpeg check failed"):
+        await video.black_segments(tmp_path / "finished.mp4")
