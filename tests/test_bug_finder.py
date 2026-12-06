@@ -106,7 +106,12 @@ async def test_ui_check_sees_a_server_error_behind_a_tab(svc, monkeypatch):
 
     async def broken_models(self, request):
         raise ValueError("broken")
+
+    async def broken_settings(self, request):
+        raise ValueError("broken")
+
     monkeypatch.setattr(web.WebApp, "models", broken_models)
+    monkeypatch.setattr(web.WebApp, "settings_get", broken_settings)
     f = bug_finder.BugFinder(svc)
     try:
         await f.check_ui(await f.check_web())
@@ -114,3 +119,4 @@ async def test_ui_check_sees_a_server_error_behind_a_tab(svc, monkeypatch):
         await f._client.close()
     ui = [x["what"] for x in f.findings if x["area"] == "ui"]
     assert any("500 GET api/models" in w for w in ui), ui
+    assert any("500 GET api/settings" in w for w in ui), ui

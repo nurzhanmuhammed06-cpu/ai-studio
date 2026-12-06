@@ -23,6 +23,7 @@ import json
 import logging
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import bugs
 
@@ -242,8 +243,12 @@ class BugFinder:
         page.on("pageerror", lambda e: errors.append(f"ошибка JavaScript: {str(e)[:400]}"))
         page.on("console", lambda m: errors.append(f"console: {m.text[:300]}")
                 if m.type == "error" and (logged_in["v"] or "401" not in m.text) else None)
-        page.on("response", lambda r: errors.append(f"{r.status} {r.request.method} {r.url.split('/', 3)[-1][:120]}")
-                if r.status >= 500 else None)
+        def on_response(response) -> None:
+            if response.status >= 500:
+                path = urlsplit(response.url).path.lstrip("/")
+                errors.append(f"{response.status} {response.request.method} {path[:120]}")
+
+        page.on("response", on_response)
         try:
             self.checked += 1
             await page.goto(url, wait_until="load", timeout=60_000)
