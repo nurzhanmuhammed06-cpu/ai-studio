@@ -145,6 +145,71 @@ def test_agent_helpers():
     assert worker_agent.safe_rel("C:/x.cs") is None
 
 
+@pytest.mark.parametrize("log", ["No valid license", "License has expired", "Personal activation required"])
+def test_unity_license_errors_are_recognized_from_logs(log):
+    assert worker_agent.unity_license_error(log)
+
+
+def _unity_job_with_license_log(tmp_path, precheck_log, precheck_code=0):
+    class FakeJob:
+        id = 1
+        payload = {"project": "TestGame", "files": {"Assets/Scripts/Game.cs": "class Game {}"}}
+
+        def __init__(self):
+            import threading
+            self.stopped = threading.Event()
+            self.commands = []
+
+        def say(self, _text):
+            pass
+
+        def run(self, args, *, cwd, timeout, env=None, log_file=None):
+            self.commands.append(args)
+            if "-createProject" in args:
+                project = Path(args[args.index("-createProject") + 1])
+                (project / "ProjectSettings").mkdir(parents=True)
+                return 0, ""
+            if "WayneBuild.CheckLicense" in args:
+                log = Path(args[args.index("-logFile") + 1])
+                log.write_text(precheck_log, encoding="utf-8")
+                return precheck_code, ""
+            if "WayneBuild.BuildWindows" in args:
+                return 1, "build failed"
+            raise AssertionError(f"unexpected Unity invocation: {args}")
+
+    return FakeJob()
+
+
+def test_unity_license_precheck_fails_fast_when_no_active_license(tmp_path):
+    job = _unity_job_with_license_log(tmp_path, "No valid Unity Editor license found", precheck_code=1)
+    result = worker_agent.job_unity(job, tmp_path, {"unity": "Unity.exe"})
+
+    assert result["ok"] is True
+    assert result["result"]["fatal"] is True
+    assert "нет активной лицензии" in result["result"]["errors"][0]
+    assert "Unity Hub" in result["result"]["errors"][0]
+    assert len(job.commands) == 2
+    assert "WayneBuild.CheckLicense" in job.commands[1]
+    assert not (tmp_path / "unity" / "TestGame" / "Assets/Scripts/Game.cs").exists()
+
+
+def test_unity_license_precheck_requires_editor_confirmation(tmp_path):
+    job = _unity_job_with_license_log(tmp_path, "Unity Editor initialized")
+    result = worker_agent.job_unity(job, tmp_path, {"unity": "Unity.exe"})
+
+    assert result["result"]["fatal"] is True
+    assert "не удалось подтвердить активную лицензию" in result["result"]["errors"][0]
+    assert len(job.commands) == 2
+
+
+def test_unity_license_precheck_allows_build_after_editor_confirmation(tmp_path):
+    job = _unity_job_with_license_log(tmp_path, worker_agent.LICENSE_PREFLIGHT_OK)
+    result = worker_agent.job_unity(job, tmp_path, {"unity": "Unity.exe"})
+
+    assert any("WayneBuild.BuildWindows" in command for command in job.commands)
+    assert result["result"].get("fatal") is not True
+
+
 class FakeVM:
     name = "vm1"
     ip = ""

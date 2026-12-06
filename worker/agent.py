@@ -257,6 +257,12 @@ public static class WayneBuild
         Debug.Log("WAYNE_BUILD_RESULT " + report.summary.result);
         EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
     }
+
+    public static void CheckLicense()
+    {
+        Debug.Log("KARA_UNITY_LICENSE_PREFLIGHT_OK");
+        EditorApplication.Exit(0);
+    }
 }
 """
 
@@ -324,8 +330,17 @@ public class WayneShot : MonoBehaviour
 }
 """
 
-LICENSE_HINTS = ("No valid Unity Editor license", "License is not active", "no valid license",
-                 "Unity license is invalid", "Failed to activate")
+LICENSE_HINTS = ("No valid Unity Editor license", "no valid license", "License has expired",
+                 "Personal activation required", "License is not active", "Unity license is invalid",
+                 "Failed to activate")
+LICENSE_PREFLIGHT_OK = "KARA_UNITY_LICENSE_PREFLIGHT_OK"
+LICENSE_HELP = ("Откройте Unity Hub на машине, войдите и активируйте лицензию Unity Personal, "
+                "затем повторите сборку.")
+
+
+def unity_license_error(log_text: str) -> bool:
+    low = log_text.lower()
+    return any(hint.lower() in low for hint in LICENSE_HINTS)
 
 
 def unity_errors(log_text: str) -> list[str]:
@@ -351,19 +366,58 @@ def job_unity(job: Job, work: Path, tools: dict) -> dict:
     logs.mkdir(parents=True, exist_ok=True)
     if not (proj / "ProjectSettings").exists():
         job.say("создаю проект Unity (первый раз 3–10 мин)")
+        (logs / "create.log").unlink(missing_ok=True)
         code, text = job.run([unity, "-batchmode", "-nographics", "-quit", "-createProject", str(proj),
                               "-logFile", str(logs / "create.log")], cwd=logs, timeout=1800,
                              log_file=logs / "create.out")
         text += (logs / "create.log").read_text(encoding="utf-8", errors="replace") if (logs / "create.log").exists() else ""
-        if any(h.lower() in text.lower() for h in LICENSE_HINTS):
+        if unity_license_error(text):
             return {"ok": True, "result": {"built": False, "fatal": True, "errors": [
-                "у Unity нет активной лицензии: откройте Unity Hub на машине, войдите и активируйте Personal"]}}
+                f"у Unity нет активной лицензии. {LICENSE_HELP}"]}}
         if not (proj / "ProjectSettings").exists():
             return {"ok": True, "result": {"built": False, "fatal": True, "log_tail": text[-4000:],
                                            "errors": [f"не удалось создать проект Unity (код {code})"]}}
-    # write the game's scripts; remove the ones a previous round wrote and this one does not have
+
     manifest = proj / ".wayne_files.json"
     old = set(json.loads(manifest.read_text())) if manifest.exists() else set()
+    (proj / "Assets/Editor").mkdir(parents=True, exist_ok=True)
+    (proj / "Assets/Editor/WayneBuild.cs").write_text(WAYNE_BUILD_CS, encoding="utf-8")
+    (proj / "Assets/Scripts/KARA").mkdir(parents=True, exist_ok=True)
+    (proj / "Assets/Scripts/KARA/WayneShot.cs").write_text(WAYNE_SHOT_CS, encoding="utf-8")
+
+    job.say("проверяю лицензию Unity перед сборкой")
+    license_log = logs / "license-precheck.log"
+    license_log.unlink(missing_ok=True)
+    # Keep prior generated code out of the license probe so compile errors cannot mask the result.
+    backed_up = {}
+    for rel in old:
+        if rel.lower().endswith(".cs"):
+            for path in (proj / rel, proj / (rel + ".meta")):
+                if path.is_file():
+                    backed_up[path] = path.read_bytes()
+                    path.unlink()
+    try:
+        code, output = job.run([unity, "-batchmode", "-nographics", "-quit", "-projectPath", str(proj),
+                                "-executeMethod", "WayneBuild.CheckLicense", "-logFile", str(license_log)],
+                               cwd=logs, timeout=180, log_file=logs / "license-precheck.out")
+    finally:
+        for path, data in backed_up.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    text = output
+    if license_log.exists():
+        text += license_log.read_text(encoding="utf-8", errors="replace")
+    if job.stopped.is_set():
+        return {"ok": False, "error": "задание остановлено ядром"}
+    if unity_license_error(text):
+        return {"ok": True, "result": {"built": False, "fatal": True, "errors": [
+            f"у Unity нет активной лицензии. {LICENSE_HELP}"]}}
+    if code != 0 or LICENSE_PREFLIGHT_OK not in text:
+        return {"ok": True, "result": {"built": False, "fatal": True, "log_tail": text[-4000:],
+                                       "errors": [f"не удалось подтвердить активную лицензию Unity по логу "
+                                                  f"предпроверки (код {code}). {LICENSE_HELP}"]}}
+
+    # Write the game's scripts only after the clean editor project confirmed its license.
     new = set()
     for rel, code_text in (p.get("files") or {}).items():
         rel = safe_rel(rel, "Assets/")
@@ -387,15 +441,12 @@ def job_unity(job: Job, work: Path, tools: dict) -> dict:
             if f.exists():
                 f.unlink()
     manifest.write_text(json.dumps(sorted(new)))
-    (proj / "Assets/Editor").mkdir(parents=True, exist_ok=True)
-    (proj / "Assets/Editor/WayneBuild.cs").write_text(WAYNE_BUILD_CS, encoding="utf-8")
-    (proj / "Assets/Scripts/KARA").mkdir(parents=True, exist_ok=True)
-    (proj / "Assets/Scripts/KARA/WayneShot.cs").write_text(WAYNE_SHOT_CS, encoding="utf-8")
 
     build_dir = proj / "Build" / "Windows"
     shutil.rmtree(build_dir, ignore_errors=True)
     job.say("собираю игру в Unity (5–20 мин)")
     unity_log = logs / "build.log"
+    unity_log.unlink(missing_ok=True)
     code, _ = job.run([unity, "-batchmode", "-nographics", "-quit", "-projectPath", str(proj),
                        "-executeMethod", "WayneBuild.BuildWindows", "-logFile", str(unity_log)],
                       cwd=logs, timeout=3600, env={"WAYNE_PRODUCT": str(p.get("title") or name), "WAYNE_EXE": name},
@@ -404,9 +455,9 @@ def job_unity(job: Job, work: Path, tools: dict) -> dict:
     exe = build_dir / f"{name}.exe"
     if job.stopped.is_set():
         return {"ok": False, "error": "задание остановлено ядром"}
-    if any(h.lower() in text.lower() for h in LICENSE_HINTS):
+    if unity_license_error(text):
         return {"ok": True, "result": {"built": False, "fatal": True, "errors": [
-            "у Unity нет активной лицензии: откройте Unity Hub на машине, войдите и активируйте Personal"]}}
+            f"у Unity нет активной лицензии. {LICENSE_HELP}"]}}
     if code != 0 or not exe.exists():
         errs = unity_errors(text) or [f"Unity завершилась с кодом {code}, exe не появился"]
         return {"ok": True, "result": {"built": False, "errors": errs, "log_tail": text[-6000:]}}
