@@ -148,6 +148,9 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     parallel = Parallel(db, router, tasks)
     executor.limit = parallel.limit
     parallel.running_load = executor.load
+    from .parallel import is_max
+    executor.owner_first = lambda: is_max(db)  # «максимум»: self-improvement never holds the owner's tasks back
+    router.spread = lambda: is_max(db)  # «максимум»: parallel parts go to different free models
     if own_router:  # the local model is off until the owner switches it on (06.12.2026); tests bring their own
         router.local_default = False
     async def _web_notify(task):

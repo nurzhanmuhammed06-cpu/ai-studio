@@ -86,6 +86,8 @@ class Executor:
         self._stopping = False
         # app/parallel.py: how many slots may be busy now (None: every worker takes work, the old behaviour)
         self.limit: Callable[[], int] | None = None
+        # «максимум»: the owner's tasks count only their own slots, so self-improvement never makes them wait
+        self.owner_first: Callable[[], bool] | None = None
 
     def wake(self) -> None:
         self._wake.set()
@@ -128,21 +130,35 @@ class Executor:
                 await asyncio.sleep(0.02)
         await asyncio.wait_for(_loop(), timeout)
 
-    def load(self) -> int:
-        """Busy slots: a heavy task takes two, a chat answer none (app/parallel.py)."""
-        from .parallel import cost
-        return sum(cost(k) for k in self._kinds.values())
+    def load(self, owner_only: bool = False) -> int:
+        """Busy slots: a heavy task takes two, a chat answer none (app/parallel.py); owner_only — without
+        KARA's own background work (self-improvement)."""
+        from .parallel import BACKGROUND, cost
+        return sum(cost(k) for k in self._kinds.values() if not (owner_only and k in BACKGROUND))
 
     def _claim(self) -> dict[str, Any] | None:
         if self.limit is None:
             return self.engine.claim_next()
-        from .parallel import HEAVY, INTERACTIVE
-        free = self.limit() - self.load()
+        from .parallel import BACKGROUND, HEAVY, INTERACTIVE
+        limit, load = self.limit(), self.load()
+        free = limit - load
+        if free >= 2 or (free == 1 and load == 0):
+            return self.engine.claim_next()
+        if free == 1:
+            task = self.engine.claim_next(exclude=HEAVY)  # a heavy task needs two free slots
+            if task:
+                return task
+        if self.owner_first and self.owner_first():
+            # the slots are held by self-improvement: the owner's work still starts, as if it were not there
+            own = self.load(owner_only=True)
+            free_own = limit - own
+            if free_own >= 2 or (free_own == 1 and own == 0):
+                return self.engine.claim_next(exclude=BACKGROUND)
+            if free_own == 1:
+                return self.engine.claim_next(exclude=HEAVY | BACKGROUND)
         if free <= 0:
             return self.engine.claim_next(kinds=INTERACTIVE)  # KARA always answers in chat
-        if free == 1 and self.load() > 0:
-            return self.engine.claim_next(exclude=HEAVY)  # a heavy task needs two free slots
-        return self.engine.claim_next()
+        return None
 
     async def _worker(self, n: int) -> None:
         while not self._stopping:

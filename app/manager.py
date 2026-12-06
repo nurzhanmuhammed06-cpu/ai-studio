@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from . import monitor
-from .parallel import level_of, step_call
+from .parallel import is_max, level_of, step_call
 from .awareness import STATE_RULES
 from .claude_reserve import ClaudeCodeReserve
 from .executor import Deferred, PermanentError
@@ -97,6 +97,9 @@ STRONG_QUALITY = 8  # "thinking" calls prefer models at least this good (data/mo
 # so in local-only mode planning waits for a cloud model instead (audit §11.3: safe deferral).
 PLAN_MIN_QUALITY = 6
 PLAN_THRESHOLD_CHARS = 350
+# «максимум»: at most this many calls at once go to one subscription brain (ChatGPT, Antigravity); the other parts
+# of a split task go to the strong free models at the same time instead of waiting for it
+BRAIN_PARALLEL_MAX = 2
 
 
 def guess_competency(text: str) -> str | None:
@@ -198,6 +201,7 @@ class AIManager:
         self.brain = None
         self.sandbox = None  # coder.Sandbox: the terminal for the free models in chat
         self.heavy_brain = None  # AgyBrain: Antigravity for heavy=True calls
+        self._inflight = {"chatgpt": 0, "antigravity": 0}  # subscription calls running now (for «максимум»)
 
     @property
     def handlers(self):
@@ -269,8 +273,9 @@ class AIManager:
             if prefer:
                 strong, min_quality = False, 0  # exactly the chosen model, not "the strongest available"
         # heavy=True: the hardest thinking (designs, game code, plans) goes to Antigravity first
-        if heavy and not sensitive and self.heavy_brain is not None and self.heavy_brain.active():
-            text = await self.heavy_brain.ask(messages, task["id"])
+        if heavy and not sensitive and self.heavy_brain is not None and self.heavy_brain.active() \
+                and self._brain_free("antigravity"):
+            text = await self._brain_ask("antigravity", self.heavy_brain, messages, task["id"])
             if text:
                 return text, "antigravity"
             if self.tasks:
@@ -278,8 +283,8 @@ class AIManager:
         strong = strong or heavy
         # personal topics (money, health…) stay off services that may train on chats, as for the router
         if strong and not sensitive and pin != "free" and not prefer and self.brain is not None \
-                and self.brain.active():
-            text = await self.brain.ask(messages, task["id"])
+                and self.brain.active() and self._brain_free("chatgpt"):
+            text = await self._brain_ask("chatgpt", self.brain, messages, task["id"])
             if text:
                 return text, "chatgpt"
             if self.tasks:
@@ -312,6 +317,18 @@ class AIManager:
                     f"/claude_approve {task['id']}"
                 ) from e
             raise Deferred(str(e), e.retry_at) from e
+
+    def _brain_free(self, name: str) -> bool:
+        """«Максимум»: a subscription brain already busy with BRAIN_PARALLEL_MAX calls is skipped — the part goes to
+        a strong free model now (the parts of a split task are shared between the models)."""
+        return not (is_max(getattr(self.router, "db", None)) and self._inflight.get(name, 0) >= BRAIN_PARALLEL_MAX)
+
+    async def _brain_ask(self, name: str, brain, messages: list[dict[str, str]], task_id: int) -> str | None:
+        self._inflight[name] = self._inflight.get(name, 0) + 1
+        try:
+            return await brain.ask(messages, task_id)
+        finally:
+            self._inflight[name] -= 1
 
     async def _pinned(self, task: dict[str, Any], pin: str, messages: list[dict[str, str]]) -> tuple[str, str] | None:
         """A subscription chosen for this task answers every call of it (None: unavailable now → usual order)."""

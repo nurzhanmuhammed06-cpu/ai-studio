@@ -18,8 +18,11 @@ and clipped by the owner's ceiling (settings, 2–16).
 Modes (Настройки → «Режим работы», also /mode in Telegram):
   auto     — KARA decides (default);
   fixed    — exactly N tasks at once;
-  max      — all slots, and every step of a split task goes to a strong model (the fastest and best result,
-             spends the free limits quicker);
+  max      — every slot of the pool (16, not the «auto» ceiling), the owner's tasks never wait behind
+             self-improvement, a complex request is split into parts that run at once on different models, every
+             part goes to a strong model and the parts are spread over the models instead of queueing on one (the
+             fastest and best result, spends the free limits quicker; owner, 06.12.2026: «задействовать все
+             вычислительные ресурсы kara… если задача сложная то разделить его и раздать работу моделям»);
   economy  — at most 2 tasks, only the hard steps go to strong models, background work is rarer;
   quiet    — only the owner's tasks: self-improvement, bug finder and the weekly model exam pause.
 
@@ -37,7 +40,8 @@ MODES = {
     "auto": ("Авто", "KARA сам решает, сколько задач вести одновременно, по очереди задач, процессору, "
                      "памяти и свободным моделям"),
     "fixed": ("Вручную", "ровно столько задач одновременно, сколько вы зададите"),
-    "max": ("Максимум", "все слоты и сильные модели на каждом шаге: быстрее и лучше, но лимиты тратятся быстрее"),
+    "max": ("Максимум", "все слоты сразу, сложные задачи делятся на части и идут параллельно на разных сильных "
+                        "моделях, самоулучшение не задерживает ваши задачи: быстрее и лучше, но лимиты тратятся быстрее"),
     "economy": ("Экономия", "не больше 2 задач, сильные модели только для сложных шагов, фоновая работа реже"),
     "quiet": ("Только мои задачи", "самоулучшение, поиск ошибок и экзамен моделей на паузе — все силы на ваши задачи"),
 }
@@ -51,6 +55,8 @@ HEAVY = {"video", "edit", "upgrade", "project", "project_edit", "code", "deep", 
          "blender", "web", "remote", "image", "trailer", "agent_gpu", "agent_host",
          "gen", "upscale", "subs", "music", "gpu_video"}
 INTERACTIVE = {"chat"}  # answered at once, whatever the limit
+BACKGROUND = {"upgrade", "reflect", "bench"}  # KARA's own work: in «максимум» it never holds the owner's tasks back
+MAX_SPLIT_CHARS = 180   # «максимум»: a request this long with several parts is split into parallel steps
 RATE_WINDOW_S = 600
 RATE_STORM = 6          # this many «too many requests» in 10 minutes halve the auto limit
 
@@ -85,6 +91,22 @@ def cost(kind: str | None) -> int:
     if kind in INTERACTIVE:
         return 0
     return 2 if kind in HEAVY else 1
+
+
+def is_max(db) -> bool:
+    return db is not None and mode(db) == "max"
+
+
+def wants_split(db, text: str) -> bool:
+    """«Максимум»: a complex request (long, with several parts — a list, several sentences or lines) becomes a
+    plan whose independent steps run at once on different models (app/manager.py handle_plan)."""
+    import re
+    t = (text or "").strip()
+    if not is_max(db) or len(t) < MAX_SPLIT_CHARS or t.startswith("/"):
+        return False
+    items = len(re.findall(r"(?m)^\s*(\d+[.)]|[-•*])\s+", t))
+    parts = len(re.findall(r"[.!?;]+\s+\S|\n\s*\S", t))
+    return items >= 2 or parts >= 2
 
 
 def background_allowed(db) -> bool:
@@ -166,9 +188,9 @@ class Parallel:
             return fixed(self.db), "задано вручную"
         if m == "economy":
             return ECONOMY_SLOTS, "режим экономии"
-        top = ceiling(self.db)
         if m == "max":
-            return top, "режим «максимум»"
+            return MAX_SLOTS, "режим «максимум»: все слоты"
+        top = ceiling(self.db)
         return auto_limit(demand=self.demand() + extra, cpus=self.cpus, mem_mb=self.mem_mb, models=free_models(self.router),
                           storm=rate_errors(self.db) >= RATE_STORM, top=top)
 

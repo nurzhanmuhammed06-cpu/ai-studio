@@ -7,15 +7,50 @@ A handler that is about to do something important (submit a form, publish, buy, 
   sends the question with buttons. The owner's answer is stored in the task checkpoint and the task
   is resumed, so the handler runs again from its checkpoint and gets the answer.
 Answers live in the DB, so a restart in between loses nothing.
+
+Auto-consent (Настройки → «Авто-согласие», owner 06.12.2026: «режим который автоматически соглашается с решениями,
+которые приходят во вкладке монитор»): `auto_approve` = off (ask, the default) | safe (yes to everything except
+paying, buying, ordering and money transfers — those are still asked) | all (yes to everything). An automatic
+answer is written to the task's history and the audit log, so the owner sees what was agreed in his name.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from typing import Any
 
 from .executor import NeedsApproval
 from .tasks import Status, TaskEngine
+
+
+AUTO_MODES = {
+    "off": ("Спрашивать", "каждое решение ждёт вашего «Да» или «Нет»"),
+    "safe": ("Да всему, кроме денег", "соглашается сам; оплату, покупки, заказы и переводы денег всё равно спрашивает"),
+    "all": ("Да всему", "соглашается со всеми решениями сам, включая оплату и покупки"),
+}
+AUTO_KEY = "auto_approve"
+MONEY = re.compile(r"оплат|плат[ёеи]ж|куп[иил]|покуп|заказ|перев[её]?д\w* (денег|средств)|перевест|списа|"
+                   r"\$\s?\d|\d\s?(\$|usd|₸|тенге|руб)|\bpay|purchase|\bbuy\b|checkout|\border\b|billing|subscribe",
+                   re.I)
+
+
+def auto_mode(db) -> str:
+    m = db.get_setting(AUTO_KEY) if db is not None else None
+    return m if m in AUTO_MODES else "off"
+
+
+def set_auto_mode(db, m: str) -> str:
+    if m not in AUTO_MODES:
+        raise ValueError(f"нет режима {m}: {', '.join(AUTO_MODES)}")
+    db.set_setting(AUTO_KEY, m)
+    return m
+
+
+def auto_yes(db, question: str) -> bool:
+    """Would the owner's auto-consent answer «Да» to this question by itself?"""
+    m = auto_mode(db)
+    return m == "all" or (m == "safe" and not MONEY.search(question or ""))
 
 
 def short_key(text: str) -> str:
@@ -27,6 +62,14 @@ def ask(tasks: TaskEngine, task: dict[str, Any], key: str, question: str) -> boo
     answer = (cp.get("approvals") or {}).get(key)
     if answer is not None:
         return answer == "yes"
+    db = getattr(tasks, "db", None)
+    if auto_yes(db, question):
+        approvals = dict(cp.get("approvals") or {})
+        approvals[key] = "yes"
+        tasks.update_checkpoint(task["id"], approvals=approvals)
+        tasks.note(task["id"], "approval", f"авто-да ({AUTO_MODES[auto_mode(db)][0]}): {question[:200]}")
+        db.audit("auto_approve", "approval_yes", "EXECUTE", str(task["id"]), auto_mode(db))
+        return True
     raise NeedsApproval(key, question)
 
 
@@ -91,6 +134,19 @@ async def clear_everywhere(s, task_id: int, key: str) -> None:
                 await bot.edit_message_text("✔️ Решено", chat_id=chat, message_id=msg)
             except Exception:  # noqa: BLE001
                 pass
+
+
+async def approve_waiting(s) -> int:
+    """Auto-consent was just switched on: the questions already waiting get their «Да» now (by the same rule)."""
+    n = 0
+    for a in pending(s.tasks):
+        if auto_yes(s.db, a.get("question") or "") and decide(s.tasks, a["task"], a["key"], True):
+            s.db.audit("auto_approve", "approval_yes", "EXECUTE", str(a["task"]), auto_mode(s.db))
+            await clear_everywhere(s, a["task"], a["key"])
+            n += 1
+    if n and getattr(s, "executor", None):
+        s.executor.wake()
+    return n
 
 
 def stamp(question: str, key: str) -> dict[str, Any]:

@@ -31,8 +31,8 @@ def test_modes_decide_the_limit(db):
     assert p.decide() == (5, "задано вручную")
     parallel.set_mode(db, "economy")
     assert p.decide()[0] == parallel.ECONOMY_SLOTS
-    parallel.set_mode(db, "max", 12)
-    assert p.decide()[0] == 12 and parallel.background_allowed(db)
+    parallel.set_mode(db, "max", 4)
+    assert p.decide()[0] == parallel.MAX_SLOTS and parallel.background_allowed(db)  # all slots, not the ceiling
     parallel.set_mode(db, "quiet")
     assert not parallel.background_allowed(db)
     with pytest.raises(ValueError):

@@ -548,6 +548,8 @@ def settings_view(s) -> dict[str, Any]:
         "mode": s.security.mode.value, "model_mode": s.router.mode.value,
         "name": persona.name(s.db),
         "work": s.parallel.status() if getattr(s, "parallel", None) else None,
+        "auto_approve": {"mode": approvals.auto_mode(s.db),
+                         "modes": [{"id": k, "name": v[0], "about": v[1]} for k, v in approvals.AUTO_MODES.items()]},
         "local_model": {"on": s.router.local_on(), "models": [m.id for m in s.router.models if m.local and not m.hub]},
     }
 
@@ -1302,6 +1304,9 @@ class WebApp:
         elif key in ("parallel_fixed", "parallel_ceiling") and isinstance(val, (int, float)) and not isinstance(val, bool):
             s.db.set_setting(key, parallel.clamp(int(val), 2 if key == "parallel_ceiling" else 1))
             s.executor.wake()
+        elif key == "auto_approve" and isinstance(val, str) and val in approvals.AUTO_MODES:
+            approvals.set_auto_mode(s.db, val)
+            await approvals.approve_waiting(s)  # what already waits in «Монитор» gets its answer now
         elif key == "local_model_on" and isinstance(val, bool):
             s.db.set_setting("local_model_on", val)
         elif key == "mode" and val in ("FULL_AUTONOMY", "MAINTENANCE"):
@@ -1635,6 +1640,8 @@ def handle_text(s, chat: int, text: str, actor: str) -> tuple[str, int | None]:
         kind, text = classify(text)
         if kind == "chat":
             kind = quick_intent(text) or "chat"
+        if kind == "chat" and parallel.wants_split(s.db, text):
+            kind = "plan"  # «максимум»: a complex request is split into parts that run at once on different models
     if kind == "remote":
         tid = s.tasks.create(text, kind="remote", goal=f"PowerShell: {text[:120]}", chat_id=chat)
         s.db.audit(actor, "remote_command", "EXECUTE", str(tid), "ok")

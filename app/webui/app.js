@@ -805,7 +805,8 @@ function renderSettings() {
   const workGroup = w ? `<div class="set-group"><h3>Режим работы</h3>
     ${row("Режим", esc(w.modes.find((x) => x.id === w.mode)?.about || ""), sel("work_mode", w.mode, w.modes.map((x) => [x.id, x.name])))}
     ${w.mode === "fixed" ? row("Задач одновременно", "сколько задач KARA ведёт сразу (тяжёлые — видео, браузер, агенты — занимают два места)", sel("parallel_fixed", String(w.fixed), Array.from({ length: 16 }, (_, i) => [String(i + 1), String(i + 1)]))) : ""}
-    ${["auto", "max"].includes(w.mode) ? row("Не больше", "потолок для режимов «Авто» и «Максимум»", sel("parallel_ceiling", String(w.ceiling), [2, 3, 4, 6, 8, 10, 12, 16].map((n) => [String(n), String(n)]))) : ""}
+    ${w.mode === "auto" ? row("Не больше", "потолок для режима «Авто» («Максимум» берёт все слоты)", sel("parallel_ceiling", String(w.ceiling), [2, 3, 4, 6, 8, 10, 12, 16].map((n) => [String(n), String(n)]))) : ""}
+    ${s.auto_approve ? row("Авто-согласие", "решения «Да / Нет» из вкладки «Монитор»: " + esc(s.auto_approve.modes.find((x) => x.id === s.auto_approve.mode)?.about || "") + ". Каждое авто-«Да» записывается в историю задачи", sel("auto_approve", s.auto_approve.mode, s.auto_approve.modes.map((x) => [x.id, x.name]))) : ""}
     ${row("Сейчас", `одновременно до <b>${w.limit}</b> (${esc(w.why)}), занято мест: ${w.load} · ядер ${w.cpus}, памяти ${Math.round(w.mem_mb / 102.4) / 10} ГБ`, "")}
     ${row("Локальная модель", "colibri (Qwen 3.6 35B) на сервере Oracle: работает без интернета и лимитов, но медленная и забирает процессор и память у параллельных задач. По умолчанию выключена. В Azure локальной модели нет: там только Windows-машина для Unity/Blender (вкладка «Экраны»)" + (lm.models?.length ? "" : " · на сервере не подключена (COLIBRI_BASE_URL)"), sw("local_model_on", lm.on, !lm.models?.length))}
   </div>` : "";
@@ -875,6 +876,7 @@ $("#settingsBox").addEventListener("change", async (e) => {
   const key = el.dataset.set; if (!key) return;
   let value = el.type === "checkbox" ? el.checked : el.value;
   if (key === "mode") value = el.checked ? "FULL_AUTONOMY" : "MAINTENANCE";
+  if (key === "auto_approve" && value === "all" && !confirm("KARA будет сама отвечать «Да» на все решения, включая оплату и покупки. Включить?")) { renderSettings(); return; }
   if (["upgrade_every_h", "upgrade_agent_daily", "mega_daily", "parallel_fixed", "parallel_ceiling"].includes(key)) value = +value;
   try { S.settings = await api("/api/settings", { method: "POST", body: { key, value } }); renderSettings(); toast("Сохранено"); }
   catch (err) { toast(err.message); loadSettings(); }

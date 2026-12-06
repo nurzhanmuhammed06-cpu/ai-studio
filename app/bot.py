@@ -15,7 +15,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import (BotCommand, CallbackQuery, ForceReply, FSInputFile, InlineKeyboardButton,
                            InlineKeyboardMarkup, Message, TelegramObject)
 
-from . import approvals, host
+from . import approvals, host, parallel
 from .azure_vm import POWER_RU, AzureVMError, remember_power
 from .claude_reserve import ClaudeMode
 from .health import problems, snapshot
@@ -953,6 +953,8 @@ def build_router(s: Services) -> Router:
         kind, text = classify(text)
         if kind == "chat":
             kind = quick_intent(text) or "chat"
+        if kind == "chat" and parallel.wants_split(s.db, text):
+            kind = "plan"  # «максимум»: a complex request is split into parts that run at once on different models
         if kind in ("deep", "mega", "project", "project_edit", "video", "web", "code", "fix", "improve"):
             await m.answer(start_work(s, m.chat.id, kind, text, prio, actor=f"tg:{m.from_user.id}"), parse_mode=None)
             return

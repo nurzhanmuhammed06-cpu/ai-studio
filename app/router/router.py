@@ -234,6 +234,8 @@ class ModelRouter:
         self._cooldown_until: dict[str, float] = {}
         self.hub_llm = None  # app/kaggle_llm.KaggleLLM, set by app/services.py
         self.local_default = True  # app/services.py: False — the server's local model waits for the owner's «вкл»
+        # «максимум» (app/parallel.py): parallel parts go to models that are free now instead of queueing on one
+        self.spread: Callable[[], bool] | None = None
         self._load_health()
 
     # ---- mode -----------------------------------------------------------
@@ -413,7 +415,8 @@ class ModelRouter:
         tried: list[str] = []
         failures: list[str] = []
         unchecked: ChatResult | None = None
-        for m in self.candidates(competency, sensitive=sensitive, min_quality=min_quality, prefer=prefer):
+        for m in self.spread_out(self.candidates(competency, sensitive=sensitive, min_quality=min_quality,
+                                                 prefer=prefer), prefer):
             tried.append(m.id)
             try:
                 res = await self._call(m, messages, max_tokens, task_id, timeout_s)
@@ -449,6 +452,18 @@ class ModelRouter:
             msg = "Нет доступной модели" + (f" (пробовали: {', '.join(failures)})" if failures else
                                           ": все провайдеры на паузе или исчерпали лимиты")
         raise NoModelAvailable(msg, retry_at=self.next_available_at(), too_hard=too_hard)
+
+    def busy(self, m: ModelSpec) -> bool:
+        """Every connection to this model's provider is taken: a new question would only wait in line."""
+        sem = self._sems.get(m.provider)
+        return bool(sem is not None and sem.locked())
+
+    def spread_out(self, models: list[ModelSpec], prefer: str | None = None) -> list[ModelSpec]:
+        """In «максимум» the models whose provider is busy go to the end (the order stays otherwise), so the parts of
+        a split task run at once on different models instead of waiting for the best one."""
+        if prefer or not self.spread or not self.spread():
+            return models
+        return sorted(models, key=self.busy)  # stable: free models first, best first among them
 
     # ---- provider health (persisted, so a restart does not hammer a dead provider) ------------
     def _load_health(self) -> None:
