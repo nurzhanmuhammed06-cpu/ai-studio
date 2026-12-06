@@ -76,8 +76,12 @@ class BugFinder:
         self.s = s
         self.db = s.db
         self.findings: list[Finding] = []
-        self.checked = 0
+        self._checked = 0
         self.notes: list[str] = []
+
+    @property
+    def checked(self) -> int:
+        return self._checked
 
     def problem(self, area: str, what: str, detail: str = "", kind: str = "code") -> None:
         self.findings.append(Finding(area=area, what=what, detail=detail[:4000], kind=kind))
@@ -107,7 +111,7 @@ class BugFinder:
         return str(c.make_url("/"))
 
     async def _get(self, c, path: str) -> Any:
-        self.checked += 1
+        self._checked += 1
         t0 = time.monotonic()
         try:
             r = await asyncio.wait_for(c.get(path), 60)
@@ -160,7 +164,7 @@ class BugFinder:
         cid = (await r.json())["id"]
         try:
             for cmd in SAFE_COMMANDS:
-                self.checked += 1
+                self._checked += 1
                 try:
                     r = await asyncio.wait_for(c.post(f"/api/convs/{cid}/send", json={"text": cmd}, headers=H), 90)
                 except TimeoutError:
@@ -179,7 +183,7 @@ class BugFinder:
                 elif "Команды:" in reply and "/deep" in reply and cmd != "/help":
                     self.problem("chat", f"команда {cmd} в веб-чате не распознана (показана справка)")
             # a file: upload, then download the same bytes
-            self.checked += 1
+            self._checked += 1
             from aiohttp import FormData
             form = FormData()
             form.add_field("conv", str(cid))
@@ -195,7 +199,7 @@ class BugFinder:
                     if r.status != 200 or await r.read() != b"bug finder test\n":
                         self.problem("web", "загруженный файл не скачивается обратно", f"HTTP {r.status}")
             # a schedule: created (off) and deleted again
-            self.checked += 1
+            self._checked += 1
             r = await c.post("/api/schedules", json={"text": "проверка bug finder", "repeat": "once",
                                                      "next_at": time.time() + 30 * 86400, "conv": cid}, headers=H)
             if r.status != 200:
@@ -250,14 +254,14 @@ class BugFinder:
 
         page.on("response", on_response)
         try:
-            self.checked += 1
+            self._checked += 1
             await page.goto(url, wait_until="load", timeout=60_000)
             await page.fill("#password", self.s.settings.web_password)
             await page.click("#loginForm button")
             await page.wait_for_selector("#app:not(.hidden)", timeout=20_000)
             logged_in["v"] = True
             for view in UI_VIEWS:
-                self.checked += 1
+                self._checked += 1
                 if opts.get("is_mobile"):
                     await page.click("#menuBtn")
                     await page.wait_for_timeout(250)
@@ -273,7 +277,7 @@ class BugFinder:
                     await page.wait_for_timeout(600)
                     row = page.locator("#taskList [data-open-task]").first
                     if await row.count():
-                        self.checked += 1
+                        self._checked += 1
                         await row.click()
                         await page.wait_for_selector("#modal:not(.hidden)", timeout=10_000)
                         await page.click("#modalClose")
@@ -288,7 +292,7 @@ class BugFinder:
     def check_data(self, now: float | None = None) -> None:
         now = now or time.time()
         db = self.db
-        self.checked += 1
+        self._checked += 1
         busy = set(self.s.executor.running_ids())
         for t in db.all("SELECT id, kind, updated_at FROM tasks WHERE status='running' AND updated_at<?",
                         (now - STUCK_RUNNING_S,)):

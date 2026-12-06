@@ -67,6 +67,63 @@ def test_due_after_start_and_every_few_hours(db):
 
 
 @pytest.mark.asyncio
+async def test_ui_check_counter_before_fix(svc):
+    class Locator:
+        first = None
+
+        def __init__(self):
+            self.first = self
+
+        async def is_hidden(self):
+            return False
+
+        async def count(self):
+            return 0
+
+    class Page:
+        def on(self, *_args):
+            pass
+
+        async def goto(self, *_args, **_kwargs):
+            pass
+
+        async def fill(self, *_args):
+            pass
+
+        async def click(self, *_args):
+            pass
+
+        async def wait_for_selector(self, *_args, **_kwargs):
+            pass
+
+        async def wait_for_timeout(self, *_args):
+            pass
+
+        async def evaluate(self, *_args):
+            return False
+
+        def locator(self, *_args):
+            return Locator()
+
+    class Context:
+        async def new_page(self):
+            return Page()
+
+        async def close(self):
+            pass
+
+    class Browser:
+        async def new_context(self, **_kwargs):
+            return Context()
+
+    finder = bug_finder.BugFinder(svc)
+    assert finder.checked == 0
+    await finder._ui_once(Browser(), "http://example.test", "компьютер",
+                          {"viewport": {"width": 1360, "height": 860}})
+    assert finder.checked == len(bug_finder.UI_VIEWS) + 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(not Path(CHROMIUM).exists(), reason="no Chromium here")
 async def test_ui_check_in_a_real_browser(svc, monkeypatch):
     monkeypatch.setenv("CHROMIUM_PATH", os.environ.get("CHROMIUM_PATH", CHROMIUM))
