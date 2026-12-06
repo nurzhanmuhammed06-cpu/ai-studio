@@ -1,15 +1,17 @@
 # hosts: a1
-# 2026-12-06T00:06:37Z
+# 2026-12-06T00:07:25Z
 cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
-git status -sb | head -3; git remote -v | head -2; git branch -a | head
-sudo tail -40 var/update/updater.log 2>/dev/null | cut -c1-220
-ls var/update/
-sudo docker compose logs --since 3h studio 2>&1 | grep -i -E "git|fetch|github|pull|fresh|свеж" | tail -25 | cut -c1-250
+sudo tail -60 var/update/last.log | cut -c1-220
+echo ====; sudo cat var/update/result.json; echo
 cat > /tmp/q.py <<'PY'
 from app.config import get_settings
 from app.db import Database
+import time
 s = get_settings(); db = Database(s.db_path)
-for r in db.all("SELECT id, kind, status, substr(goal,1,120) g, substr(coalesce(result,error,''),1,300) r, updated_at FROM tasks WHERE (goal LIKE '%git%' OR goal LIKE '%GitHub%' OR goal LIKE '%свеж%' OR result LIKE '%git%' OR error LIKE '%git%') ORDER BY id DESC LIMIT 8"):
+for r in db.all("SELECT id, status, substr(coalesce(result,error,''),1,400) r, updated_at FROM tasks WHERE kind='upgrade' ORDER BY id DESC LIMIT 8"):
+    d = dict(r); d["ago_h"] = round((time.time() - d.pop("updated_at")) / 3600, 1); print(d)
+print(db.get_setting("upgrade_blocked"), db.get_setting("upgrade_last_sync"))
+for r in db.all("SELECT task_id, kind, substr(text,1,200) t, at FROM task_notes WHERE text LIKE '%GitHub%' OR text LIKE '%свеж%' ORDER BY at DESC LIMIT 8"):
     print(dict(r))
 PY
-sudo docker compose exec -T studio python - </tmp/q.py 2>&1 | tail -12
+sudo docker compose exec -T studio python - </tmp/q.py 2>&1 | tail -20
