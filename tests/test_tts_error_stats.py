@@ -12,10 +12,11 @@ def test_video_tts_error_reason_records_provider_and_stats_snapshot(monkeypatch)
     first = builder._tts_error_reason("azure", RuntimeError("request failed"))
     assert "RuntimeError: request failed" == first
     assert tts_errors.get_stats()["azure"] == 1
+    assert tts_errors.get_stats()["total"] == 1
     assert video.get_tts_error_stats()["azure"] == 1
 
     builder._tts_error_reason("azure", RuntimeError("timeout"))
-    assert tts_errors.get_stats()["azure"] == 2
+    assert tts_errors.get_stats() == {"azure": 2, "total": 2}
 
 
 def test_tts_error_counters_are_thread_safe(monkeypatch):
@@ -28,4 +29,4 @@ def test_tts_error_counters_are_thread_safe(monkeypatch):
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(record_many, range(8)))
 
-    assert tts_errors.get_stats() == {"edge": 800}
+    assert tts_errors.get_stats() == {"edge": 800, "total": 800}

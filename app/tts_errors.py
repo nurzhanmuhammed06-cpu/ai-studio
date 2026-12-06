@@ -8,7 +8,8 @@ _errors: Counter[str] = Counter()
 _lock = Lock()
 
 
-def record(provider: str) -> None:
+def record(provider: str, error_type: str | None = None) -> None:
+    """Record a TTS failure by provider; error_type is reserved for richer reporting."""
     name = provider.strip().lower()
     if not name:
         return
@@ -18,4 +19,8 @@ def record(provider: str) -> None:
 
 def get_stats() -> dict[str, int]:
     with _lock:
-        return dict(sorted(_errors.items()))
+        if not _errors:
+            return {}
+        stats = dict(sorted(_errors.items()))
+        stats["total"] = sum(_errors.values())
+        return stats

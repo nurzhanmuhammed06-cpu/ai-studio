@@ -286,7 +286,15 @@ def _format_tts_error_reason(error: Exception) -> str:
 
 def _provider_tts_error_reason(provider: str, error: Exception) -> str:
     reason = _format_tts_error_reason(error)
-    tts_errors.record(provider)
+    error_name = type(error).__name__
+    error_text = str(error).lower()
+    if error_name == "NoAudioReceived" or "noaudioreceived" in error_text:
+        error_type = "no_audio"
+    elif error_name == "TTSAudioInvalidError" or "invalid audio" in error_text:
+        error_type = "invalid_audio"
+    else:
+        error_type = "provider_error"
+    tts_errors.record(provider, error_type)
     return reason
 
 

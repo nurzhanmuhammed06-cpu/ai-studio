@@ -30,7 +30,7 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
-from . import parallel, persona
+from . import parallel, persona, tts_errors
 from . import approvals, monitor
 from .dispatch import start_work
 from .intent import quick_intent
@@ -1299,6 +1299,9 @@ class WebApp:
             log.exception("web settings failed")
             return web.json_response({"error": "Не удалось загрузить настройки"}, status=500)
 
+    async def api_tts_errors(self, _request: web.Request):
+        return web.json_response(tts_errors.get_stats())
+
     async def settings_set(self, request: web.Request):
         """One change at a time: {"key": ..., "value": ...}."""
         from . import self_update as su
@@ -1580,7 +1583,8 @@ class WebApp:
             web.get("/api/desktops", self.desktops), web.post("/api/desktops/{did}/open", self.desktop_open),
             web.post("/api/desktops/unlock", self.desktop_unlock),
             web.route("*", "/desk{tail:(/.*)?}", self.desk),
-            web.get("/api/settings", self.api_settings), web.post("/api/settings", self.settings_set),
+            web.get("/api/settings", self.api_settings), web.get("/api/tts_errors", self.api_tts_errors),
+            web.post("/api/settings", self.settings_set),
             web.get("/api/mega", self.mega_list), web.post("/api/mega", self.mega_add),
             web.get("/api/mega/projects", self.mega_projects), web.post("/api/mega/start", self.mega_start),
             web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),
