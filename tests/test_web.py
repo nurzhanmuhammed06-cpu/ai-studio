@@ -270,7 +270,10 @@ async def test_rate_a_task_and_browser_errors_go_to_bug_control(client):
                                                 "stack": "at loadLive (app.js:900)", "where": "live"}, headers=H)
     assert r.status == 200
     items = bugs.all_(s.db)
-    assert any("TypeError" in b["title"] + b["sample"] for b in items)
+    bug = next(b for b in items if "TypeError: x is undefined" in b["sample"])
+    assert bug["source"] == "web" and bug["kind"] == "code"
+    assert bug["title"].startswith("[web/live]")
+    assert bug["trace"] == "at loadLive (app.js:900)"
     assert all(len(b["sample"]) <= 1100 for b in items)
     assert (await c.post("/api/client-error", json={"message": ""}, headers=H)).status == 200  # empty: ignored
     assert len(bugs.all_(s.db)) == len(items)
