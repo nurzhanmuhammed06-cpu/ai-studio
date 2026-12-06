@@ -167,6 +167,29 @@ def live_model(model: str, lid: int | None = None) -> None:
             e["tried"].append(model)
 
 
+def live_models(task_ids) -> list[str]:
+    """Which models / agents are answering these tasks right now (the web app's task cards)."""
+    ids = set(task_ids)
+    out: list[str] = []
+    for e in list(_LIVE.values()):
+        m = e.get("model") or ""
+        if e.get("task_id") in ids and m and m != "—" and m not in out:
+            out.append(m)
+    return out
+
+
+def task_models(db, task_ids) -> list[str]:
+    """The models that answered these tasks, most recent first (history of model_calls)."""
+    ids = [int(i) for i in task_ids if i]
+    if not ids:
+        return []
+    _init(db)
+    marks = ",".join("?" * len(ids))
+    rows = db.all(f"SELECT model, MAX(id) AS last FROM model_calls WHERE task_id IN ({marks}) AND ok=1 "
+                  f"AND model != '—' GROUP BY model ORDER BY last DESC LIMIT 6", tuple(ids))
+    return [r["model"] for r in rows]
+
+
 def live_append(lid: int, text: str, field: str = "output") -> None:
     e = _LIVE.get(lid)
     if e is not None and text:

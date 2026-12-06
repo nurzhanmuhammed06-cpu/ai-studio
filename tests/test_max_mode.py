@@ -20,9 +20,10 @@ async def _started(started, n, tries=150):
         await asyncio.sleep(0.02)
 
 
-async def test_max_runs_many_heavy_tasks_at_once_even_with_a_low_ceiling(make_services):
+async def test_max_runs_as_many_tasks_as_the_owner_chose(make_services):
     s, _ = make_services([spec("p", "p", comps=("writing", "reasoning"))])
-    parallel.set_mode(s.db, "max", 2)  # an old «auto» ceiling of 2 used to leave one heavy task at a time
+    s.db.set_setting("parallel_ceiling", 2)  # an old «auto» ceiling of 2 used to leave one heavy task at a time
+    parallel.set_mode(s.db, "max", 6)  # the owner's number: 6 tasks at once, a heavy one counts as one
     started, release = [], asyncio.Event()
 
     async def slow(task):
@@ -30,12 +31,13 @@ async def test_max_runs_many_heavy_tasks_at_once_even_with_a_low_ceiling(make_se
         await release.wait()
         return "ok"
     s.executor.handlers["video"] = slow
-    for i in range(5):
+    for i in range(9):
         s.tasks.create(f"видео {i}", kind="video")
     s.executor.start()
     try:
-        await _started(started, 5)
-        assert len(started) == 5
+        await _started(started, 6)
+        await asyncio.sleep(0.3)
+        assert len(started) == 6
     finally:
         release.set()
         await s.executor.stop()
@@ -43,7 +45,7 @@ async def test_max_runs_many_heavy_tasks_at_once_even_with_a_low_ceiling(make_se
 
 async def test_self_improvement_never_holds_the_owners_tasks_back_in_max(make_services):
     s, _ = make_services([spec("p", "p", comps=("writing", "reasoning"))])
-    parallel.set_mode(s.db, "max")
+    parallel.set_mode(s.db, "max", 4)
     started, release = [], asyncio.Event()
 
     async def slow(task):
@@ -51,20 +53,20 @@ async def test_self_improvement_never_holds_the_owners_tasks_back_in_max(make_se
         await release.wait()
         return "ok"
     s.executor.handlers["upgrade"] = s.executor.handlers["video"] = slow
-    for i in range(parallel.MAX_SLOTS // 2):  # self-improvement takes every slot
+    for i in range(4):  # self-improvement takes every place
         s.tasks.create(f"цикл {i}", kind="upgrade")
     s.executor.start()
     try:
-        await _started(started, parallel.MAX_SLOTS // 2)
-        assert s.executor.load() == parallel.MAX_SLOTS
+        await _started(started, 4)
+        assert s.executor.load() == 4
         s.tasks.create("видео владельца", kind="video")
         s.executor.wake()
-        await _started(started, parallel.MAX_SLOTS // 2 + 1)
+        await _started(started, 5)
         assert started[-1] == "video"
         s.tasks.create("ещё цикл", kind="upgrade")  # but KARA's own work still keeps to the limit
         s.executor.wake()
         await asyncio.sleep(0.3)
-        assert started.count("upgrade") == parallel.MAX_SLOTS // 2
+        assert started.count("upgrade") == 4
     finally:
         release.set()
         await s.executor.stop()
@@ -193,3 +195,31 @@ async def test_kaggle_model_switch_in_the_web_settings(client):
     r = await c.post("/api/settings", json={"key": "kaggle_llm_on", "value": False}, headers={"X-Bruce": "1"})
     assert r.status == 200 and (await r.json())["kaggle_llm"]["on"] is False
     assert not s.kaggle_llm.ready()
+
+
+async def test_max_task_count_in_the_web_settings(client):
+    c, s = client
+    h = {"X-Bruce": "1"}
+    await c.post("/api/settings", json={"key": "work_mode", "value": "max"}, headers=h)
+    st = await (await c.post("/api/settings", json={"key": "parallel_max", "value": 24}, headers=h)).json()
+    assert st["work"]["limit"] == 24 and st["work"]["max_tasks"] == 24
+    st = await (await c.post("/api/settings", json={"key": "parallel_max", "value": 500}, headers=h)).json()
+    assert st["work"]["max_tasks"] == parallel.MAX_SLOTS
+
+
+async def test_task_cards_show_which_model_works_on_it(client):
+    from app import monitor
+    c, s = client
+    tid = s.tasks.create("план", kind="plan")
+    kid = s.tasks.create("шаг", kind="step", parent_id=tid)
+    from app.tasks import Status
+    s.tasks.set_status(tid, Status.RUNNING)
+    lid = monitor.live_start(model="gemini-2.5-pro", task=s.tasks.get(kid))
+    try:
+        v = web.task_view(s, s.tasks.get(tid))
+        assert v["models_now"] == ["gemini-2.5-pro"]
+    finally:
+        monitor._LIVE.pop(lid, None)
+    monitor.record(s.db, model="qwen-coder", task=s.tasks.get(kid), prompt="p", output="o", latency_ms=5)
+    v = web.task_view(s, s.tasks.get(tid))
+    assert v["models_now"] == [] and v["models_used"] == ["qwen-coder"]

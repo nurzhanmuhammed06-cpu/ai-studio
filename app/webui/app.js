@@ -188,7 +188,7 @@ async function loadHome() {
     + (d.stability != null ? stat(d.stability + "%", "стабильность за сутки") : "");
   $("#homeActions").innerHTML = [["chat", "Новый чат"], ["files", `Файлы (${d.files})`], ["mega", "Мега-проект"], ["plan", "План улучшений"], ["limits", "Лимиты"], ["settings", "Режим работы"]]
     .map(([v, l]) => `<button class="btn small" data-go="${v}">${l}</button>`).join("") + (d.approvals || d.requests ? `<button class="btn small primary" data-go="${d.requests ? "requests" : "monitor"}">Ответить</button>` : "");
-  $("#homeRunning").innerHTML = d.running.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || esc(t.kind)}</span><b>${esc(t.goal || "")}</b></div>${t.last_step ? `<div class="small muted">${esc(t.last_step.text)} · ${ago(t.last_step.at)}</div>` : ""}</div>`).join("") || '<div class="muted small">Сейчас ничего не выполняется.</div>';
+  $("#homeRunning").innerHTML = d.running.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="pill">#${t.id}</span><span class="pill">${KIND[t.kind] || esc(t.kind)}</span><b>${esc(t.goal || "")}</b></div>${t.last_step ? `<div class="small muted">${esc(t.last_step.text)} · ${ago(t.last_step.at)}</div>` : ""}${modelLine(t)}</div>`).join("") || '<div class="muted small">Сейчас ничего не выполняется.</div>';
   $("#homeRecent").innerHTML = d.recent.map((t) => `<div class="row-item" data-open-task="${t.id}"><div class="top"><span class="dot ${t.status === "completed" ? "on" : "bad"}"></span><span class="pill">${KIND[t.kind] || esc(t.kind)}</span><span>${esc(t.goal)}</span><span class="muted small" style="margin-left:auto">${ago(t.at)}</span></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
   $("#homeNext").innerHTML = (d.upgrade.enabled ? "" : '<div class="muted">Самоулучшение выключено.</div>') + (d.upgrade.next.map((x, i) => `<div>${i + 1}. ${esc(x)}</div>`).join("") || '<div class="muted">План пуст.</div>');
 }
@@ -281,9 +281,16 @@ function taskCard(t) {
     ${t.deferred_reason && live ? `<div class="muted small" style="margin-top:6px">${esc(t.deferred_reason)}</div>` : ""}
     ${live && t.last_step ? `<div class="small step" style="margin-top:6px">▶ ${esc(t.last_step.text)} <span class="muted">· ${ago(t.last_step.at)}</span></div>` : ""}
     ${live && t.stage ? `<div class="muted small">этап: ${esc(STAGE[t.stage] || t.stage)}</div>` : ""}
+    ${modelLine(t)}
     ${askBox(t)}${res}${mediaBox(t.media)}
     ${live ? '<div class="progress-bar"><i></i></div>' : ""}
     <div style="margin-top:8px;display:flex;gap:8px;align-items:center"><a data-open-task="${t.id}">Подробнее и ход работы</a>${live ? `<a data-cancel="${t.id}" style="color:var(--bad);margin-left:auto">Отменить</a>` : ""}${rateBox(t)}</div></div>`;
+}
+function modelLine(t) {  // which model or agent works on the task now (or did it)
+  const now = t.models_now || [], used = (t.models_used || []).filter((m) => !now.includes(m));
+  if (now.length) return `<div class="small models" style="margin-top:4px">🧠 работает: <b>${now.map(esc).join(", ")}</b>${used.length ? ` <span class="muted">· до этого: ${used.slice(0, 3).map(esc).join(", ")}</span>` : ""}</div>`;
+  if (used.length) return `<div class="muted small models" style="margin-top:4px">🧠 ${ACTIVE.includes(t.status) ? "работали" : "сделали"}: ${used.slice(0, 4).map(esc).join(", ")}</div>`;
+  return "";
 }
 function rateBox(t) {
   if (t.status !== "completed" || ["chat", "step", "reflect"].includes(t.kind)) return "";
@@ -804,7 +811,8 @@ function renderSettings() {
   const w = s.work, lm = s.local_model || {};
   const workGroup = w ? `<div class="set-group"><h3>Режим работы</h3>
     ${row("Режим", esc(w.modes.find((x) => x.id === w.mode)?.about || ""), sel("work_mode", w.mode, w.modes.map((x) => [x.id, x.name])))}
-    ${w.mode === "fixed" ? row("Задач одновременно", "сколько задач KARA ведёт сразу (тяжёлые — видео, браузер, агенты — занимают два места)", sel("parallel_fixed", String(w.fixed), Array.from({ length: 16 }, (_, i) => [String(i + 1), String(i + 1)]))) : ""}
+    ${w.mode === "fixed" ? row("Задач одновременно", "сколько задач KARA ведёт сразу (тяжёлые — видео, браузер, агенты — занимают два места)", sel("parallel_fixed", String(w.fixed), Array.from({ length: w.max_slots || 16 }, (_, i) => [String(i + 1), String(i + 1)]))) : ""}
+    ${w.mode === "max" ? row("Задач одновременно", "сколько задач KARA ведёт параллельно в «Максимуме» (каждая задача — одно место). Много тяжёлых задач сразу (видео, браузер, агенты) забирают процессор и память сервера; если станет тормозить — уменьшите", sel("parallel_max", String(w.max_tasks), [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32].filter((n) => n <= (w.max_slots || 32)).map((n) => [String(n), String(n)]))) : ""}
     ${w.mode === "auto" ? row("Не больше", "потолок для режима «Авто» («Максимум» берёт все слоты)", sel("parallel_ceiling", String(w.ceiling), [2, 3, 4, 6, 8, 10, 12, 16].map((n) => [String(n), String(n)]))) : ""}
     ${s.auto_approve ? row("Авто-согласие", "решения «Да / Нет» из вкладки «Монитор»: " + esc(s.auto_approve.modes.find((x) => x.id === s.auto_approve.mode)?.about || "") + ". Каждое авто-«Да» записывается в историю задачи", sel("auto_approve", s.auto_approve.mode, s.auto_approve.modes.map((x) => [x.id, x.name]))) : ""}
     ${row("Сейчас", `одновременно до <b>${w.limit}</b> (${esc(w.why)}), занято мест: ${w.load} · ядер ${w.cpus}, памяти ${Math.round(w.mem_mb / 102.4) / 10} ГБ`, "")}
@@ -878,7 +886,7 @@ $("#settingsBox").addEventListener("change", async (e) => {
   let value = el.type === "checkbox" ? el.checked : el.value;
   if (key === "mode") value = el.checked ? "FULL_AUTONOMY" : "MAINTENANCE";
   if (key === "auto_approve" && value === "all" && !confirm("KARA будет сама отвечать «Да» на все решения, включая оплату и покупки. Включить?")) { renderSettings(); return; }
-  if (["upgrade_every_h", "upgrade_agent_daily", "mega_daily", "parallel_fixed", "parallel_ceiling"].includes(key)) value = +value;
+  if (["upgrade_every_h", "upgrade_agent_daily", "mega_daily", "parallel_fixed", "parallel_ceiling", "parallel_max"].includes(key)) value = +value;
   try { S.settings = await api("/api/settings", { method: "POST", body: { key, value } }); renderSettings(); toast("Сохранено"); }
   catch (err) { toast(err.message); loadSettings(); }
 });

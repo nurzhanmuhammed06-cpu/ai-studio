@@ -134,12 +134,19 @@ class Executor:
         """Busy slots: a heavy task takes two, a chat answer none (app/parallel.py); owner_only — without
         KARA's own background work (self-improvement)."""
         from .parallel import BACKGROUND, cost
-        return sum(cost(k) for k in self._kinds.values() if not (owner_only and k in BACKGROUND))
+        flat = self._flat()
+        return sum(cost(k, flat) for k in self._kinds.values() if not (owner_only and k in BACKGROUND))
+
+    def _flat(self) -> bool:
+        """«Максимум»: every task counts as one place (the owner sets the number of tasks at once)."""
+        return bool(self.owner_first and self.owner_first())
 
     def _claim(self) -> dict[str, Any] | None:
         if self.limit is None:
             return self.engine.claim_next()
-        from .parallel import BACKGROUND, HEAVY, INTERACTIVE
+        from .parallel import BACKGROUND, INTERACTIVE
+        from .parallel import HEAVY as heavy
+        HEAVY = set() if self._flat() else heavy  # noqa: N806
         limit, load = self.limit(), self.load()
         free = limit - load
         if free >= 2 or (free == 1 and load == 0):

@@ -249,6 +249,13 @@ def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
         if kid and (not last or kid["at"] > last["at"]):
             last = {"event": "sub", "detail": kid["detail"], "at": kid["at"]}
         v["last_step"] = {"text": str(last["detail"])[:300], "at": last["at"]} if last else None
+    # which model / agent works on it (its own calls and its sub-tasks': plan steps, agents' tool tasks)
+    kids = [r["id"] for r in s.db.all("SELECT id FROM tasks WHERE parent_id=? LIMIT 50", (t["id"],))]
+    v["models_now"] = monitor.live_models([t["id"], *kids]) if t.get("status") in ("running", "waiting") else []
+    try:
+        v["models_used"] = monitor.task_models(s.db, [t["id"], *kids])
+    except Exception:  # noqa: BLE001 — no calls table yet
+        v["models_used"] = []
     if events:
         v["events"] = s.db.all("SELECT id, event, detail, at FROM task_events WHERE task_id=? ORDER BY id DESC "
                                "LIMIT 80", (t["id"],))[::-1]
@@ -1302,8 +1309,9 @@ class WebApp:
         elif key == "work_mode" and isinstance(val, str) and val in parallel.MODES:
             parallel.set_mode(s.db, val)
             s.executor.wake()
-        elif key in ("parallel_fixed", "parallel_ceiling") and isinstance(val, (int, float)) and not isinstance(val, bool):
-            s.db.set_setting(key, parallel.clamp(int(val), 2 if key == "parallel_ceiling" else 1))
+        elif key in ("parallel_fixed", "parallel_ceiling", "parallel_max") and isinstance(val, (int, float)) \
+                and not isinstance(val, bool):
+            s.db.set_setting(key, parallel.clamp(int(val), 1 if key == "parallel_fixed" else 2))
             s.executor.wake()
         elif key == "auto_approve" and isinstance(val, str) and val in approvals.AUTO_MODES:
             approvals.set_auto_mode(s.db, val)

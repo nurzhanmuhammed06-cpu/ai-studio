@@ -18,7 +18,8 @@ and clipped by the owner's ceiling (settings, 2–16).
 Modes (Настройки → «Режим работы», also /mode in Telegram):
   auto     — KARA decides (default);
   fixed    — exactly N tasks at once;
-  max      — every slot of the pool (16, not the «auto» ceiling), the owner's tasks never wait behind
+  max      — as many tasks at once as the owner chose (setting parallel_max, 16 by default, up to 32; every task
+             counts as one place, not the «auto» ceiling), the owner's tasks never wait behind
              self-improvement, a complex request is split into parts that run at once on different models, every
              part goes to a strong model and the parts are spread over the models instead of queueing on one (the
              fastest and best result, spends the free limits quicker; owner, 06.12.2026: «задействовать все
@@ -46,7 +47,8 @@ MODES = {
     "quiet": ("Только мои задачи", "самоулучшение, поиск ошибок и экзамен моделей на паузе — все силы на ваши задачи"),
 }
 DEFAULT_MODE = "auto"
-MAX_SLOTS = 16          # the executor's pool: the most any mode may run
+MAX_SLOTS = 32          # the executor's pool: the most any mode may run
+DEFAULT_MAX = 16        # «максимум»: tasks at once unless the owner chose another number (setting parallel_max)
 DEFAULT_CEILING = 8     # the owner's ceiling for «auto» / «max»
 DEFAULT_FIXED = 3
 SLOT_MB = 256
@@ -71,7 +73,8 @@ def set_mode(db, m: str, n: int | None = None) -> str:
         raise ValueError(f"нет режима {m}: {', '.join(MODES)}")
     db.set_setting("work_mode", m)
     if n is not None:
-        db.set_setting("parallel_fixed" if m == "fixed" else "parallel_ceiling", clamp(int(n)))
+        key = {"fixed": "parallel_fixed", "max": "parallel_max"}.get(m, "parallel_ceiling")
+        db.set_setting(key, clamp(int(n)))
     return m
 
 
@@ -83,14 +86,20 @@ def ceiling(db) -> int:
     return clamp(db.get_setting("parallel_ceiling") or DEFAULT_CEILING, 2)
 
 
+def max_tasks(db) -> int:
+    """«Максимум»: how many tasks run at once — the owner's number in the settings (each task counts as one)."""
+    return clamp(db.get_setting("parallel_max") or DEFAULT_MAX, 2)
+
+
 def fixed(db) -> int:
     return clamp(db.get_setting("parallel_fixed") or DEFAULT_FIXED)
 
 
-def cost(kind: str | None) -> int:
+def cost(kind: str | None, flat: bool = False) -> int:
+    """Slots a task takes; flat («максимум») — every task counts as one, so the owner's number is tasks at once."""
     if kind in INTERACTIVE:
         return 0
-    return 2 if kind in HEAVY else 1
+    return 2 if kind in HEAVY and not flat else 1
 
 
 def is_max(db) -> bool:
@@ -189,7 +198,7 @@ class Parallel:
         if m == "economy":
             return ECONOMY_SLOTS, "режим экономии"
         if m == "max":
-            return MAX_SLOTS, "режим «максимум»: все слоты"
+            return max_tasks(self.db), "режим «максимум»"
         top = ceiling(self.db)
         return auto_limit(demand=self.demand() + extra, cpus=self.cpus, mem_mb=self.mem_mb, models=free_models(self.router),
                           storm=rate_errors(self.db) >= RATE_STORM, top=top)
@@ -209,7 +218,8 @@ class Parallel:
         n, why = self.decide()
         m = mode(self.db)
         return {"mode": m, "mode_name": MODES[m][0], "limit": n, "why": why, "load": self.running_load(),
-                "ceiling": ceiling(self.db), "fixed": fixed(self.db), "cpus": self.cpus, "mem_mb": self.mem_mb,
+                "ceiling": ceiling(self.db), "fixed": fixed(self.db), "max_tasks": max_tasks(self.db),
+                "max_slots": MAX_SLOTS, "cpus": self.cpus, "mem_mb": self.mem_mb,
                 "modes": [{"id": k, "name": v[0], "about": v[1]} for k, v in MODES.items()]}
 
 
