@@ -168,7 +168,7 @@ async def test_ui_check_sees_a_server_error_behind_a_tab(svc, monkeypatch):
         raise ValueError("broken")
 
     monkeypatch.setattr(web.WebApp, "models", broken_models)
-    monkeypatch.setattr(web.WebApp, "settings_get", broken_settings)
+    monkeypatch.setattr(web.WebApp, "api_settings", broken_settings)
     f = bug_finder.BugFinder(svc)
     try:
         await f.check_ui(await f.check_web())

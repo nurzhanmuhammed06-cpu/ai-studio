@@ -1253,8 +1253,16 @@ class WebApp:
                         "agent_line": up.agent_line(self.db, _agents(self.s))},
             "approvals": approvals.pending(self.s.tasks), "settings": settings_view(self.s)})
 
-    async def settings_get(self, _request: web.Request):
-        return web.json_response(settings_view(self.s))
+    async def api_settings(self, _request: web.Request):
+        try:
+            from . import self_update as su
+            data = settings_view(self.s)
+            data["version"] = su.version(su.update_dir(self.s.settings.data_dir))
+            data["status"] = self.s.modes.mode.value
+            return web.json_response(data)
+        except Exception:
+            log.exception("web settings failed")
+            return web.json_response({"error": "Не удалось загрузить настройки"}, status=500)
 
     async def settings_set(self, request: web.Request):
         """One change at a time: {"key": ..., "value": ...}."""
@@ -1535,7 +1543,7 @@ class WebApp:
             web.get("/api/desktops", self.desktops), web.post("/api/desktops/{did}/open", self.desktop_open),
             web.post("/api/desktops/unlock", self.desktop_unlock),
             web.route("*", "/desk{tail:(/.*)?}", self.desk),
-            web.get("/api/settings", self.settings_get), web.post("/api/settings", self.settings_set),
+            web.get("/api/settings", self.api_settings), web.post("/api/settings", self.settings_set),
             web.get("/api/mega", self.mega_list), web.post("/api/mega", self.mega_add),
             web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),
             web.post("/api/plan/items/reorder", self.plan_reorder), web.patch("/api/plan/items/{n}", self.plan_edit),

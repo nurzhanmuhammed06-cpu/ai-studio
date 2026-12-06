@@ -64,6 +64,37 @@ async def test_login_required_and_wrong_password_locks(client):
 
 
 @pytest.mark.asyncio
+async def test_api_settings_returns_json(client):
+    c, s, _ = client
+    await login(c)
+    version_dir = s.settings.data_dir / "update"
+    version_dir.mkdir()
+    (version_dir / "version.json").write_text(json.dumps({"rev": "test-revision"}), encoding="utf-8")
+
+    response = await c.get("/api/settings")
+    assert response.status == 200
+    data = await response.json()
+    assert {"version", "mode", "status", "claude", "upgrade", "work"} <= data.keys()
+    assert data["version"] == {"rev": "test-revision"}
+    assert data["mode"] == s.security.mode.value
+    assert data["status"] == s.modes.mode.value
+
+
+@pytest.mark.asyncio
+async def test_api_settings_returns_json_error_when_collection_fails(client, monkeypatch):
+    c, _s, _ = client
+    await login(c)
+
+    def fail(_services):
+        raise RuntimeError("internal detail")
+
+    monkeypatch.setattr(web, "settings_view", fail)
+    response = await c.get("/api/settings")
+    assert response.status == 500
+    assert await response.json() == {"error": "Не удалось загрузить настройки"}
+
+
+@pytest.mark.asyncio
 async def test_chat_message_becomes_a_task_and_the_answer_and_model_call_show(client):
     c, s, _fake = client
     await login(c)
