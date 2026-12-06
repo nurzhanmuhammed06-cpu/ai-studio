@@ -1,29 +1,37 @@
 # hosts: a1
-# 2026-12-05T23:52:59Z
-sudo systemctl stop colibri; sleep 3; free -m | head -2
-cd ~/qwen4
-M=m/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
-nohup ./llama.cpp/build/bin/llama-server --model $M --host 127.0.0.1 --port 8011 -t 4 -c 16384 \
-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --jinja > server.log 2>&1 &
-for i in $(seq 1 60); do curl -s 127.0.0.1:8011/health | grep -q ok && break; sleep 5; done
-curl -s 127.0.0.1:8011/health; echo; tail -5 server.log | cut -c1-200
-cat > /tmp/t.py <<'PY'
-import json, time, urllib.request
-def ask(q, think, n=400):
-    body = {"messages": [{"role": "user", "content": q}], "max_tokens": n,
-            "chat_template_kwargs": {"enable_thinking": think},
-            "temperature": 1.0 if think else 0.7, "top_p": 0.95 if think else 0.8, "top_k": 20}
-    t = time.time()
-    r = json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8011/v1/chat/completions",
-        json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=900))
-    tm = r.get("timings", {})
-    c = r["choices"][0]["message"]
-    print(f"--- think={think} {time.time()-t:.1f}s gen {tm.get('predicted_per_second',0):.2f} tok/s prompt {tm.get('prompt_per_second',0):.1f} tok/s, out {r['usage']['completion_tokens']} tok")
-    print("A:", (c.get("content") or "")[:500].replace("\n", " | "))
-ask("Сколько будет 17*23? Ответь числом.", False, 20)
-ask("Напиши функцию на Python, которая проверяет, является ли строка палиндромом, игнорируя регистр и пробелы. Только код.", False, 200)
-ask("У Маши 3 брата. У каждого брата 2 сестры. Сколько сестёр у Маши? Коротко объясни.", False, 150)
-ask("Поезд выехал в 14:40 и ехал 2 ч 35 мин. Во сколько он прибыл?", True, 800)
+# 2026-12-06T00:03:35Z
+cd ~/ai-studio; git checkout -- ops/job.sh 2>/dev/null
+sudo python3 - <<'PY'
+import os
+p = ".env"; st = os.stat(p)
+lines = open(p).read().splitlines(True)
+keep = [l for l in lines if not l.startswith(("MISTRAL_API_KEY=", "ZAI_API_KEY="))]
+print("removed lines:", len(lines) - len(keep))
+open(p, "w").writelines(keep); os.chown(p, st.st_uid, st.st_gid); os.chmod(p, st.st_mode)
 PY
-python3 /tmp/t.py 2>&1
-free -m | head -2; grep -E "MemoryCurrent" /dev/null; ps -o rss= -C llama-server | awk '{print "rss MB", $1/1024}'
+for i in $(seq 1 60); do s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" != running ] && break; sleep 10; done
+sudo rm -f var/update/result.json; echo '{}' | sudo tee var/update/request.json >/dev/null; sudo chown 10001:10001 var/update/request.json
+for i in $(seq 1 150); do sleep 10; s=$(sudo python3 -c "import json;print(json.load(open('var/update/result.json')).get('state'))" 2>/dev/null); [ "$s" = done ] && break; done
+sudo python3 -c "import json;r=json.load(open('var/update/result.json'));print({k:r.get(k) for k in ('ok','message','rolled_back')})"
+git log --oneline -2 | cat
+bash scripts/qwen4_service.sh
+for i in $(seq 1 60); do curl -s http://172.18.0.1:8010/health | grep -q ok && break; sleep 5; done
+systemctl is-active kara-llm colibri | cat
+cat > /tmp/q.py <<'PY'
+import asyncio
+from app.services import build_services
+from app.config import get_settings
+async def main():
+    s = build_services(get_settings())
+    ids = [m.id for m in s.router.models]
+    print("mistral/zai left:", [i for i in ids if i.startswith(("mistral", "zai"))], "| qwen4:", "qwen4-local" in ids)
+    m = next(m for m in s.router.models if m.id == "qwen4-local")
+    print(m.base_url, m.model, s.router.off_reason(m))
+asyncio.run(main())
+PY
+sudo docker compose exec -T studio python - </tmp/q.py 2>&1 | tail -4
+sudo docker compose exec -T studio python -c "
+import httpx,os,time;t=time.time()
+r=httpx.post(os.environ['COLIBRI_BASE_URL']+'/chat/completions',json={'model':'qwen4-35b','messages':[{'role':'user','content':'Назови столицу Казахстана одним словом.'}],'max_tokens':20},timeout=300)
+print(r.status_code, round(time.time()-t,1), r.json()['choices'][0]['message']['content'])" 2>&1 | tail -2
+free -m | head -2
