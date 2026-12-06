@@ -30,7 +30,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import montage, tts_errors
+from . import frame_selection_stats, montage, tts_errors
+from .frame_selection_stats import record
 from .executor import PermanentError
 from .screenshot import render_html
 
@@ -294,6 +295,11 @@ def get_tts_error_stats() -> dict[str, int]:
     return tts_errors.get_stats()
 
 
+def get_frame_selection_stats() -> dict[str, int]:
+    """Return a snapshot of video-frame selection counts."""
+    return frame_selection_stats.get_stats()
+
+
 def _sanitize_tts_text(text: str) -> str:
     """Keep narration readable while removing markup and characters unsafe for plain-text TTS."""
     text = unicodedata.normalize("NFKC", html.unescape(text))
@@ -499,6 +505,12 @@ class VideoBuilder:
                         "author": got[0][1].get("author", ""), "authors": [g[1].get("author", "") for g in got],
                         "page": got[0][1].get("page", ""), "pages": [g[1].get("page", "") for g in got]}
         return None
+
+    async def _choose_clip(self, scene: dict[str, Any], dest: Path, title: str,
+                           task: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        clip = await self._footage(scene, dest, title, task=task)
+        record(success=bool(clip))
+        return clip
 
     async def _footage_relevant(self, task: dict[str, Any], scene: dict[str, Any], query: str,
                                clip: Path) -> bool:
@@ -726,7 +738,7 @@ class VideoBuilder:
                 self.tasks.update_checkpoint(tid, slides=slides)
             clips = dict(cp.get("clips") or {})
             if str(i) not in clips:
-                clips[str(i)] = await self._footage(sc, root / f"c{i:02}.mp4", script["title"], task=task)
+                clips[str(i)] = await self._choose_clip(sc, root / f"c{i:02}.mp4", script["title"], task=task)
                 cp = self.tasks.update_checkpoint(tid, clips=clips)
             self.tasks.note(tid, "video_scene", f"сцена {i}/{total}: "
                             + ("видеокадры «" + clips[str(i)]["query"] + "»" if clips[str(i)] else "слайд"))
