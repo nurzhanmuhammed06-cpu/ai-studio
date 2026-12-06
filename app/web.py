@@ -1294,6 +1294,7 @@ class WebApp:
             data = settings_view(self.s)
             data["version"] = su.version(su.update_dir(self.s.settings.data_dir))
             data["status"] = self.s.modes.mode.value
+            data["owner_display_name"] = self.s.settings.owner_display_name
             return web.json_response(data)
         except Exception:
             log.exception("web settings failed")
