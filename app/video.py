@@ -323,10 +323,10 @@ async def google_tts(text: str, out: Path, lang: str = "ru", *, client=None) -> 
 
 
 async def speak(text: str, out: Path, *, sleep=None) -> None:
-    """KARA's voice: Edge TTS (Svetlana for Russian), then Google's voice if Microsoft gives no audio."""
+    """KARA's voice: Edge TTS (10, 20, 30 s retry pauses), then Google's voice if Microsoft gives no audio."""
     ru = is_russian(text)
     try:
-        await edge_tts(text, out, VOICES if ru else VOICES_EN, tries=3, sleep=sleep)
+        await edge_tts(text, out, VOICES if ru else VOICES_EN, tries=4, backoff_s=10.0, sleep=sleep)
         return
     except PermanentError:
         raise

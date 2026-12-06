@@ -352,7 +352,7 @@ async def test_speak_retries_edge_no_audio_then_returns_edge_audio(tmp_path, mon
     monkeypatch.setattr(video, "google_tts", google_tts)
     out = tmp_path / "retry.mp3"
     await video.speak("Привет", out, sleep=sleep)
-    assert len(calls) == 3 and waits == [5.0, 10.0]
+    assert len(calls) == 3 and waits == [10.0, 20.0]
     assert out.read_bytes() == b"valid audio" and not google
 
 
@@ -386,7 +386,7 @@ async def test_speak_falls_back_to_google_after_edge_no_audio(tmp_path, monkeypa
     monkeypatch.setattr(video, "google_tts", google_tts)
     out = tmp_path / "fallback.mp3"
     await video.speak("Привет", out, sleep=sleep)
-    assert len(calls) == 3 and waits == [5.0, 10.0]
+    assert len(calls) == 4 and waits == [10.0, 20.0, 30.0]
     assert google == [("Привет", "ru")] and out.read_bytes() == b"Google audio"
 
 
