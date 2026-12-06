@@ -139,7 +139,7 @@ class CodeAgent:
             res, tried = await delegate(agents, DELEGATE_PROMPT.format(request=task["request"]), root, task,
                                         self.tasks.note, skip=skip,
                                         timeout_s=int(cp.get("agent_timeout_s") or 1800),
-                                        must_change=bool(cp.get("trust_agent")))
+                                        must_change=bool(cp.get("trust_agent")), prefer=prefer)
             if res:
                 log.append(f"{res.agent}: написал код")
                 if cp.get("trust_agent"):

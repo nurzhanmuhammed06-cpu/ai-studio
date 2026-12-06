@@ -169,6 +169,7 @@ class ProjectBuilder:
         skip: set[str] = set()
         pin = pin_of(self.tasks, task)
         agents = self.agents
+        prefer = None
         if pin in ("claude-code", "antigravity", "copilot", "codex", "chatgpt"):
             prefer = "codex" if pin == "chatgpt" else pin
             agents = sorted(self.agents, key=lambda a: a.name != prefer)
@@ -179,7 +180,7 @@ class ProjectBuilder:
         draft = "\n".join(f"- {f['path']}: {f.get('purpose', '')}" for f in plan["files"][:60])
         res, tried = await delegate(agents, AGENT_PROMPT.format(request=task["request"],
                                                                 plan=f"{plan['name']} ({plan['engine']})\n{draft}"),
-                                    root, task, self.tasks.note, skip=skip, must_change=True)
+                                    root, task, self.tasks.note, skip=skip, must_change=True, prefer=prefer)
         self.tasks.update_checkpoint(task["id"], delegated=True, agent=res.agent if res else None)
         if not res and tried:
             self.tasks.note(task["id"], "handoff", f"{', '.join(tried)}: не получилось — пишу сама")

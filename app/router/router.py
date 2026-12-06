@@ -232,6 +232,7 @@ class ModelRouter:
             if m.local and not m.hub:
                 self._sems[m.provider] = asyncio.Semaphore(1)
         self._cooldown_until: dict[str, float] = {}
+        self._inflight: dict[str, int] = defaultdict(int)  # questions to each provider now (asked or waiting)
         self.hub_llm = None  # app/kaggle_llm.KaggleLLM, set by app/services.py
         self.local_default = True  # app/services.py: False — the server's local model waits for the owner's «вкл»
         # «максимум» (app/parallel.py): parallel parts go to models that are free now instead of queueing on one
@@ -459,11 +460,13 @@ class ModelRouter:
         return bool(sem is not None and sem.locked())
 
     def spread_out(self, models: list[ModelSpec], prefer: str | None = None) -> list[ModelSpec]:
-        """In «максимум» the models whose provider is busy go to the end (the order stays otherwise), so the parts of
-        a split task run at once on different models instead of waiting for the best one."""
+        """In «максимум» the models whose provider is already answering another question go after the idle ones,
+        and the fully busy ones go last (the order by strength stays otherwise), so the parts of a split task and
+        parallel tasks run at once on different models instead of all going to the best one."""
         if prefer or not self.spread or not self.spread():
             return models
-        return sorted(models, key=self.busy)  # stable: free models first, best first among them
+        # stable: idle providers first, then those with a free connection, then the full ones; best first in each
+        return sorted(models, key=lambda m: (self.busy(m), self._inflight.get(m.provider, 0) > 0))
 
     # ---- provider health (persisted, so a restart does not hammer a dead provider) ------------
     def _load_health(self) -> None:
@@ -585,34 +588,43 @@ class ModelRouter:
         started = time.perf_counter()
         from .. import monitor
         monitor.live_model(m.id)  # the «Работа» view: which model is being asked right now
-        async with self._sems[m.provider]:
-            try:
-                r = await self.client.post(
-                    f"{m.base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {m.api_key}"},
-                    json={"model": m.model, "messages": messages, "max_tokens": max_tokens,
-                          # a local thinking model (Qwen 3.5 on the CPU) spent 40 s and the whole answer budget on
-                          # thinking aloud; without it the same answer came in 0.7 s (measured on A1, 05.12.2026)
-                          **({"reasoning_effort": "none"} if m.local else {}), **m.extra},
-                    **({"timeout": timeout_s} if timeout_s else {}),
-                )
-                r.raise_for_status()
-                data: dict[str, Any] = r.json()
-                msg = data["choices"][0].get("message") or {}
-                text = msg.get("content") or ""
-                thinking = msg.get("reasoning_content") or msg.get("reasoning") or ""  # models that think out loud
-                text, inline = split_thinking(text)  # Gemma 4 writes <thought>…</thought> into the answer itself
-                thinking = thinking or inline
-                if isinstance(thinking, str) and thinking:
-                    monitor.THINKING.set(thinking)
-                usage = data.get("usage") or {}
-                pt, ct = int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
-                cost = (pt + ct) / 1_000_000 * m.cost_per_mtok_usd
-                self._record(m, task_id, pt, ct, cost, started, True, None)
-                return ChatResult(text=text, model_id=m.id, prompt_tokens=pt, completion_tokens=ct, cost_usd=cost)
-            except Exception as e:
-                self._record(m, task_id, 0, 0, 0.0, started, False, _short(e))
-                raise
+        self._inflight[m.provider] += 1  # counted while waiting too: «максимум» sends the next part elsewhere
+        try:
+            async with self._sems[m.provider]:
+                return await self._post(m, messages, max_tokens, task_id, timeout_s, started)
+        finally:
+            self._inflight[m.provider] -= 1
+
+    async def _post(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int, task_id: int | None,
+                    timeout_s: float | None, started: float) -> ChatResult:
+        from .. import monitor
+        try:
+            r = await self.client.post(
+                f"{m.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {m.api_key}"},
+                json={"model": m.model, "messages": messages, "max_tokens": max_tokens,
+                      # a local thinking model (Qwen 3.5 on the CPU) spent 40 s and the whole answer budget on
+                      # thinking aloud; without it the same answer came in 0.7 s (measured on A1, 05.12.2026)
+                      **({"reasoning_effort": "none"} if m.local else {}), **m.extra},
+                **({"timeout": timeout_s} if timeout_s else {}),
+            )
+            r.raise_for_status()
+            data: dict[str, Any] = r.json()
+            msg = data["choices"][0].get("message") or {}
+            text = msg.get("content") or ""
+            thinking = msg.get("reasoning_content") or msg.get("reasoning") or ""  # models that think out loud
+            text, inline = split_thinking(text)  # Gemma 4 writes <thought>…</thought> into the answer itself
+            thinking = thinking or inline
+            if isinstance(thinking, str) and thinking:
+                monitor.THINKING.set(thinking)
+            usage = data.get("usage") or {}
+            pt, ct = int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+            cost = (pt + ct) / 1_000_000 * m.cost_per_mtok_usd
+            self._record(m, task_id, pt, ct, cost, started, True, None)
+            return ChatResult(text=text, model_id=m.id, prompt_tokens=pt, completion_tokens=ct, cost_usd=cost)
+        except Exception as e:
+            self._record(m, task_id, 0, 0, 0.0, started, False, _short(e))
+            raise
 
     async def _hub_call(self, m: ModelSpec, messages: list[dict[str, str]], max_tokens: int,
                         task_id: int | None) -> ChatResult:

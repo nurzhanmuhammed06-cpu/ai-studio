@@ -236,6 +236,11 @@ def agent_runs(db, now: float | None = None) -> tuple[int, int]:
 
 
 def budget_spent(db, now: float | None = None) -> bool:
+    """Today's strong-agent runs for self-improvement are used up. In «подряд» there is no daily limit (the owner,
+    06.12.2026: «в режиме подряд не работало ограничение запусков агентов за сутки для самоулучшения»): the agents
+    work as long as their own plans allow (an agent that hits its plan limit rests by itself, app/cli_agents.py)."""
+    if continuous(db):
+        return False
     return agent_runs(db, now)[0] >= agent_budget(db)
 
 
@@ -250,8 +255,8 @@ def every_h(db) -> float:
 # parallel module's slots allow, up to MAX_CYCLES): while one deploys or is watched, the next is already writing
 # code. Quality stays: every cycle still passes the whole exam and the review; deploys go one at a time; a change
 # that another deploy overtook is re-checked on the fresh code first (stage «rebase»); the next deploy waits for
-# the previous one's watch (CONTINUOUS_CANARY_S), so a revert always undoes the right change. When today's
-# strong-agent budget is spent, cycles go on with the free models instead of stopping.
+# the previous one's watch (CONTINUOUS_CANARY_S), so a revert always undoes the right change. The daily
+# strong-agent budget (upgrade_agent_daily) does not apply here: it limits only the cycles on a schedule.
 CONTINUOUS_KEY = "upgrade_continuous"
 MACHINERY_STAGES = ("sync", "prepare", "deploy")  # a failure here is KARA's own bug, not a bad change
 MAX_CYCLES = 3
@@ -263,11 +268,11 @@ UPGRADE_SLOTS = 2  # a cycle is heavy work (app/parallel.py)
 # inside the work mode (app/parallel.py): cycles never take more slots than it gives, and «только мои задачи»
 # pauses them all.
 PACES = {
-    "balanced": ("Сбалансированный", "циклов столько, сколько дают свободные слоты режима работы (до 3); кончился "
-                                     "бюджет сильных агентов — дальше бесплатные модели"),
-    "max": ("Максимум", "как можно больше циклов разом (до 3) и бесплатные модели, когда сильные агенты исчерпаны — "
-                        "самый быстрый темп"),
-    "careful": ("Качество", "по одному циклу, только сильные агенты (бюджет кончился — ждёт), полное наблюдение за "
+    "balanced": ("Сбалансированный", "циклов столько, сколько дают свободные слоты режима работы (до 3); сильные "
+                                     "агенты без суточного лимита запусков"),
+    "max": ("Максимум", "как можно больше циклов разом (до 3), сильные агенты без суточного лимита — самый быстрый "
+                        "темп"),
+    "careful": ("Качество", "по одному циклу, только сильные агенты (без суточного лимита), полное наблюдение за "
                             "каждой выкаткой (1–3 ч)"),
     "economy": ("Экономия", "по одному циклу и только бесплатные модели — подписки не тратятся"),
     "plan": ("Только мой план", "делает только пункты вашего плана; план пуст — сам ничего не придумывает и ждёт"),
@@ -304,8 +309,6 @@ def continuous_status(s) -> dict[str, Any]:
         held = f"на паузе: режим работы «{MODES[mode(s.db)][0]}»"
     elif not enabled(s.db):
         held = "самоулучшение выключено"
-    elif pace(s.db) == "careful" and budget_spent(s.db):
-        held = "бюджет сильных агентов на сегодня исчерпан — «Качество» ждёт завтра"
     return {"on": continuous(s.db), "pace": pace(s.db), "pace_name": PACES[pace(s.db)][0],
             "paces": [{"id": k, "name": v[0], "about": v[1]} for k, v in PACES.items()],
             "cycles": cycles_allowed(s), "active": len(active_cycles(s.db)), "held": held,
@@ -342,10 +345,9 @@ def free_slots(s) -> int:
 
 
 def writer_choice(db) -> str:
-    """Who writes the code: the owner's choice; «подряд» with today's agent budget spent — the free models."""
+    """Who writes the code: the owner's choice; «подряд» at the «экономия» pace — the free models. The daily agent
+    budget does not apply in «подряд» (budget_spent)."""
     if continuous(db) and pace(db) == "economy":
-        return "free"
-    if continuous(db) and pace(db) != "careful" and budget_spent(db):
         return "free"
     return agent_choice(db)
 
@@ -720,7 +722,8 @@ def status_text(db, update_dir: Path, agents: list | None = None) -> str:
     used, other = agent_runs(db)
     lines.append(f"🎟 Бюджет агентов на самоулучшение: {used} из {agent_budget(db)} запусков за сутки "
                  f"(вашим задачам — {other}); изменить: /upgrade budget N"
-                 + (" — исчерпан, следующий плановый цикл подождёт" if used >= agent_budget(db) else ""))
+                 + (" — в режиме «подряд» не действует" if continuous(db) else
+                    " — исчерпан, следующий плановый цикл подождёт" if used >= agent_budget(db) else ""))
     if blocked(db):
         lines.append("⏸ На паузе: код на GitHub и самоулучшения на сервере конфликтуют. Попросите Claude Code «слей "
                      "самоулучшения KARA», затем /update — пауза снимется сама.")
@@ -1502,8 +1505,6 @@ def tick(s, now: float | None = None) -> str | None:
         running = len(active_cycles(db))
         if running >= cycles_allowed(s) or free_slots(s) < (UPGRADE_SLOTS if running else 1):
             return None  # no room: the owner's tasks and the running cycles have the slots (one may always go)
-        if pace(db) == "careful" and budget_spent(db, now):
-            return None  # «качество»: only the strong agents — wait for tomorrow's budget
         item_n = (timed or next_item(db, now) or {}).get("n")  # the plan first; empty — KARA thinks one up
         if not item_n and pace(db) == "plan":
             return None  # «только мой план»: nothing in the plan — wait

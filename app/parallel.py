@@ -51,6 +51,8 @@ MAX_SLOTS = 32          # the executor's pool: the most any mode may run
 DEFAULT_MAX = 16        # «максимум»: tasks at once unless the owner chose another number (setting parallel_max)
 DEFAULT_CEILING = 8     # the owner's ceiling for «auto» / «max»
 DEFAULT_FIXED = 3
+DEFAULT_AGENT_MAX = 2   # «максимум»: tasks one subscription agent (Codex, Antigravity, Copilot, Claude) takes at once
+AGENT_MAX_TOP = 8
 SLOT_MB = 256
 ECONOMY_SLOTS = 2
 HEAVY = {"video", "edit", "upgrade", "project", "project_edit", "code", "deep", "mega", "desktop", "unity",
@@ -93,6 +95,20 @@ def max_tasks(db) -> int:
 
 def fixed(db) -> int:
     return clamp(db.get_setting("parallel_fixed") or DEFAULT_FIXED)
+
+
+def agent_max(db) -> int:
+    """«Максимум»: how many tasks one subscription agent (Codex, Antigravity, Copilot, Claude Code) works on at once;
+    the next task goes to another agent that is free, and when every agent is full — to the strong free models,
+    so all of them work in parallel instead of queueing on one (owner, 06.12.2026: «только copilot используется»).
+    Setting agent_parallel_max (1–8, 2 by default)."""
+    return clamp(db.get_setting("agent_parallel_max") or DEFAULT_AGENT_MAX, 1, AGENT_MAX_TOP)
+
+
+def agent_load() -> dict[str, int]:
+    """Tasks each subscription agent is working on right now (app/cli_agents.py)."""
+    from .cli_agents import running
+    return running()
 
 
 def cost(kind: str | None, flat: bool = False) -> int:
@@ -219,6 +235,7 @@ class Parallel:
         m = mode(self.db)
         return {"mode": m, "mode_name": MODES[m][0], "limit": n, "why": why, "load": self.running_load(),
                 "ceiling": ceiling(self.db), "fixed": fixed(self.db), "max_tasks": max_tasks(self.db),
+                "agent_max": agent_max(self.db), "agents_busy": agent_load(),
                 "max_slots": MAX_SLOTS, "cpus": self.cpus, "mem_mb": self.mem_mb,
                 "modes": [{"id": k, "name": v[0], "about": v[1]} for k, v in MODES.items()]}
 
