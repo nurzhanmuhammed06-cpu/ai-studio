@@ -209,3 +209,71 @@ async def test_google_tts_joins_the_pieces(tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
         await video.google_tts("Раз два три. " * 30, tmp_path / "g.mp3", client=c)
     assert len(seen) > 1 and (tmp_path / "g.mp3").read_bytes().startswith(b"F1F2")
+
+
+async def test_footage_ignores_only_generic_title_and_keeps_slide(make_services, monkeypatch, tmp_path):
+    from app import stock, video
+
+    s, _ = make_services([spec("p", "p")])
+    s.videos.stock_key = "test-key"
+    asked = []
+
+    async def videos(key, query, n=3, max_w=1920):
+        asked.append(query)
+        if query == "Общий заголовок":
+            return [{"url": "https://cdn/x.mp4", "author": "Автор", "page": "p"}]
+        return []
+
+    async def download(item, dest):
+        dest.write_bytes(b"video")
+        return dest
+
+    monkeypatch.setattr(stock, "pixabay_videos", videos)
+    monkeypatch.setattr(stock, "download", download)
+    dest = tmp_path / "c01.mp4"
+    clip = await s.videos._footage({"footage": "точный запрос сцены", "headline": "Заголовок сцены"},
+                                   dest, "Общий заголовок")
+
+    assert clip is None
+    assert asked == ["точный запрос сцены", "Заголовок сцены"]
+
+    async def duration(_path):
+        return 1.0
+
+    commands = []
+
+    async def fake_run(command, *_args, **_kwargs):
+        commands.append(command)
+        Path(command[-1]).write_bytes(b"rendered slide")
+
+    monkeypatch.setattr(video, "duration_s", duration)
+    monkeypatch.setattr(video, "run", fake_run)
+    (tmp_path / "s01.png").write_bytes(b"slide")
+    (tmp_path / "s01.mp3").write_bytes(b"voice")
+    part = await s.videos._part(tmp_path, 1, {"headline": "Заголовок сцены"}, clip)
+    assert part.read_bytes() == b"rendered slide"
+    assert "-loop" in commands[0] and str(tmp_path / "s01.png") in commands[0]
+
+
+async def test_footage_uses_scene_query(make_services, monkeypatch, tmp_path):
+    from app import stock
+
+    s, _ = make_services([spec("p", "p")])
+    s.videos.stock_key = "test-key"
+    asked = []
+
+    async def videos(key, query, n=3, max_w=1920):
+        asked.append(query)
+        return ([{"url": "https://cdn/x.mp4", "author": "Автор", "page": "p"}]
+                if query == "точный запрос сцены" else [])
+
+    async def download(item, dest):
+        dest.write_bytes(b"video")
+        return dest
+
+    monkeypatch.setattr(stock, "pixabay_videos", videos)
+    monkeypatch.setattr(stock, "download", download)
+    clip = await s.videos._footage({"footage": "точный запрос сцены", "headline": "Заголовок сцены"},
+                                   tmp_path / "c01.mp4", "Общий заголовок")
+    assert clip and clip["query"] == "точный запрос сцены"
+    assert asked == ["точный запрос сцены"]

@@ -344,7 +344,7 @@ class VideoBuilder:
         if not self.stock_key:
             return None
         from . import stock
-        for q in [scene.get("footage"), scene.get("headline"), title]:
+        for q in [scene.get("footage"), scene.get("headline")]:
             q = str(q or "").strip()
             if not q:
                 continue
