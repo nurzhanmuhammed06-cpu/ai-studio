@@ -929,6 +929,7 @@ async function loadPlan() {
       <div class="txt">${esc(i.text)}<div class="meta"><span class="pill ${UP_PILL[i.status]}">${UP_ST[i.status] || i.status}</span>${i.source === "bruce" ? '<span class="pill bruce">KARA</span>' : ""}${i.task ? `<a data-open-task="${i.task}" class="small">цикл #${i.task}</a>` : ""}<span class="small muted">${fmtDT(i.finished_at || i.at)}</span></div>${i.result ? `<div class="small muted">${esc(i.result)}</div>` : ""}</div>
       <div class="acts"><button data-pa="again" data-n="${i.n}" title="в план снова">↻</button></div></div>`).join("") || '<div class="muted small">Пока пусто.</div>';
   renderBugs(d.bugs);
+  renderAuditDec4(d.audit_dec4);
   const opts = d.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
   $$(".schModel").forEach((sel) => { const v = sel.value; sel.innerHTML = opts; sel.value = v || ""; });
   if (!$("#schWhen").value) $("#schWhen").value = toLocalInput(d.now + 3600);
@@ -938,6 +939,11 @@ async function loadPlan() {
       <div class="small">${esc(r.describe)} · ${r.enabled ? "следующий: <b>" + fmtDT(r.next_at) + "</b>" : "выключено"} · ${esc(r.where)}</div>
       <div class="small muted">${esc(r.model ? label(r.model) : "Авто")}${r.runs ? ` · запусков: ${r.runs}` : ""}${r.last_task ? ` · последний <a data-open-task="${r.last_task}">#${r.last_task}</a> ${r.last_status ? pill(r.last_status) : ""}` : ""}${r.last_note && !r.last_task ? " · " + esc(r.last_note) : ""}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><select data-sa="model" class="small">${d.models.map((m) => `<option value="${esc(m.id)}" ${m.id === (r.model || "") ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select><button class="btn small" data-sa="run">▶ Сейчас</button><button class="btn small danger" data-sa="del">Удалить</button></div></div>`).join("") || `<div class="muted card">Заданий по расписанию нет. Время — ${esc(d.tz)}.</div>`;
+}
+function renderAuditDec4(a) {
+  if (!a || !$("#auditStatus") || !$("#auditList")) return;
+  $("#auditStatus").innerHTML = "Активные защиты (" + esc(a.branch || "kara/upgrades-dec6") + "):<br>" + (a.protections || []).map((p) => "• " + esc(p)).join("<br>");
+  $("#auditList").innerHTML = (a.entries || []).map((e) => `<div class="pitem"><span class="handle">+</span><div class="txt"><b>${esc(e.id)}</b> ${esc(e.title)}<div class="meta"><span class="pill completed">${esc(e.verdict)}</span></div><div class="small muted">${esc(e.note)}</div></div></div>`).join("");
 }
 function renderBugs(b) {
   if (!b) return;

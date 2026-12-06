@@ -31,7 +31,7 @@ from typing import Any, AsyncIterator, Callable
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 LYRIA_WS = ("wss://generativelanguage.googleapis.com/ws/"
-            "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateMusic?key={}")
+            "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateMusic")
 TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts")
 IMAGE_MODELS = ("gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
 MUSIC_MODEL = "lyria-realtime-exp"
@@ -79,7 +79,7 @@ async def lyria_stream(key: str, prompt: str, bpm: int | None) -> AsyncIterator[
     """Lyria RealTime over a websocket: PCM chunks (48 kHz, stereo, 16 bit) as they are generated."""
     import aiohttp
     async with aiohttp.ClientSession() as ses:
-        async with ses.ws_connect(LYRIA_WS.format(key), timeout=30, max_msg_size=0) as ws:
+        async with ses.ws_connect(LYRIA_WS, headers={"x-goog-api-key": key}, timeout=30, max_msg_size=0) as ws:
             await ws.send_json({"setup": {"model": f"models/{MUSIC_MODEL}"}})
             await ws.receive(timeout=30)  # setupComplete
             await ws.send_json({"clientContent": {"weightedPrompts": [{"text": prompt[:500], "weight": 1.0}]}})
@@ -168,7 +168,10 @@ class NativeMedia:
                     "contents": [{"parts": [{"text": text}]}],
                     "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {
                         "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}})
-                part = d["candidates"][0]["content"]["parts"][0]["inlineData"]
+                parts = d["candidates"][0]["content"]["parts"]
+                part = next((p["inlineData"] for p in parts if "inlineData" in p), None)
+                if not part:
+                    raise KeyError("inlineData")
                 data = base64.b64decode(part["data"])
                 if len(data) < 1000:
                     raise NativeError(f"{model}: пустой звук")

@@ -384,7 +384,7 @@ def journal_file_entry(db, tid: int, prop: dict[str, Any], cp: dict[str, Any], c
     lines = [f"## {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))} UTC · #{tid} · "
              f"{str(prop.get('title') or '')[:150]} ({prop.get('kind') or '—'})",
              f"- Зачем: {' '.join(str(prop.get('why') or '').split())[:500]}",
-             f"- Что сделано: {' '.join(str(prop.get('plan') or '').split())[:900]}",
+             f"- Что сделано: {('; '.join(' '.join(str(x).split()) for x in prop.get('plan') if str(x).strip()) if isinstance(prop.get('plan'), list) else ' '.join(str(prop.get('plan') or '').split()))[:900]}",
              f"- Файлы: {', '.join(c for c in changed if c != JOURNAL_FILE)[:500]}",
              f"- Тесты: прошло {ex.get('passed')} (до правки {base.get('passed')}); доказывает: "
              f"{' '.join(str(prop.get('test') or '').split())[:300]}",
@@ -1140,6 +1140,16 @@ class UpgradeControl:
             return False
         return any(c.startswith("tests/") for c in changed)
 
+    def _touches_runtime_code(self, tid: int) -> bool:
+        try:
+            _, changed = make_patch(self._base(tid), self._work(tid))
+        except ValueError:
+            return False
+        return any(
+            not c.startswith("tests/") and not c.startswith("docs/") and c != JOURNAL_FILE
+            for c in changed
+        )
+
     async def handle(self, task: dict[str, Any]) -> str:
         task = self.tasks.get(task["id"]) or task
         tid = task["id"]
@@ -1304,6 +1314,9 @@ class UpgradeControl:
             base = cp.get("baseline") or {"passed": 0, "failed": 0, "errors": 0}
             ok, by_test = await self._judge(tid, base, res)
             planned = item(self.db, cp["item"]) if cp.get("item") else None
+            if ok and prop.get("kind") != "docs" and not self._touches_runtime_code(tid):
+                ok = False  # Anti-Placebo Gate (#232/#226): test-only or docs-only patches cannot close a code cycle
+                by_test = ("ANTI_PLACEBO: правка затронула только tests/ или docs/, не изменив рабочий код приложения.\n" + by_test)
             if ok and planned and planned.get("bug") and not self._touches_tests(tid):
                 ok = False  # plan 4.4: a fixed bug stays fixed only with a test that would catch it again
                 by_test = (NO_REGRESSION_TEST + "\n" + by_test)

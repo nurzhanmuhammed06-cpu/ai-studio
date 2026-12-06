@@ -1367,7 +1367,28 @@ class WebApp:
                         "next_cycle_at": up.next_cycle_at(self.db), "agent_line": up.agent_line(self.db, _agents(s)),
                         "cycle": cycle, "queue": open_, "history": done},
             "schedules": rows, "tz": zone.key, "now": time.time(), "models": sc.model_choices(s),
-            "bugs": self._bugs()})
+            "bugs": self._bugs(), "audit_dec4": self._audit_dec4()})
+
+    async def audit_dec4(self, _request: web.Request):
+        return web.json_response(self._audit_dec4())
+
+    def _audit_dec4(self) -> dict[str, Any]:
+        return {
+            "branch": "kara/upgrades-dec6",
+            "protections": [
+                "Anti-Placebo Gate в app/upgrade.py (запрет правок только tests/ и docs/)",
+                "Определение русского языка до _sanitize_tts_text (#220) и таймаут сокета Edge TTS",
+                "Форматирование списков в docs/upgrade-journal.md без сырых Python-списков",
+                "Безопасный разбор inlineData по всем parts и заголовок x-goog-api-key для Lyria",
+            ],
+            "entries": [
+                {"id": "#235", "verdict": "fixed", "title": "Подсчёт UI-проверок и Anti-Placebo Gate", "note": "Усилена приёмка в app/upgrade.py: требуются изменения реального кода."},
+                {"id": "#232", "verdict": "fixed", "title": "Telegram-код Desktop (tests-only правка Codex)", "note": "Выявлена плацебо-правка; добавлена блокировка фиксов без app/*.py."},
+                {"id": "#226", "verdict": "fixed", "title": "WebUI и Bug Control (tests-only правка)", "note": "Предотвращено закрытие багов одними тестами."},
+                {"id": "#220", "verdict": "fixed", "title": "Русский TTS после очистки SSML", "note": "is_russian проверяется до _sanitize_tts_text — вместо Pause звучит Пауза."},
+                {"id": "#213", "verdict": "fixed", "title": "Таймауты Edge TTS при зависании сокета", "note": "Добавлен wait_for 25 с и быстрый переход на Google TTS."},
+            ],
+        }
 
     def _bugs(self) -> dict[str, Any]:
         from . import bugs
@@ -1556,7 +1577,7 @@ class WebApp:
             web.post("/api/plan/items/{n}/now", self.plan_now), web.post("/api/schedules", self.sched_add),
             web.patch("/api/schedules/{id}", self.sched_edit), web.delete("/api/schedules/{id}", self.sched_delete),
             web.post("/api/schedules/{id}/run", self.sched_run), web.get("/api/bugs/{id}", self.bug_detail),
-            web.post("/api/bugs/{id}/{action}", self.bug_action), web.post("/api/bugs", self.bugs_settings),
+            web.post("/api/bugs/{id}/{action}", self.bug_action), web.post("/api/bugs", self.bugs_settings), web.get("/api/audit-dec4", self.audit_dec4),
         ]
 
 

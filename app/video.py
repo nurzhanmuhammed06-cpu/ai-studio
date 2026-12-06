@@ -315,7 +315,7 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tr
         for n in range(tries):
             try:
                 out.unlink(missing_ok=True)
-                await et.Communicate(text, voice).save(str(out))
+                await asyncio.wait_for(et.Communicate(text, voice).save(str(out)), timeout=25.0)
                 if out.exists() and out.stat().st_size > 0:
                     return
                 errors.append(f"{voice}: пустой файл")
@@ -374,10 +374,11 @@ async def google_tts(text: str, out: Path, lang: str = "ru", *, client=None) -> 
 
 async def speak(text: str, out: Path, *, sleep=None) -> None:
     """KARA's voice: retry Edge TTS with exponential pauses, then use Google TTS if all voices fail."""
+    raw_ru = is_russian(text)
     text = _sanitize_tts_text(text)
     if not any(char.isalnum() for char in text):
-        text = "Пауза." if is_russian(text) else "Pause."
-    ru = is_russian(text)
+        text = "Пауза." if raw_ru else "Pause."
+    ru = is_russian(text) or raw_ru
     try:
         await edge_tts(text, out, VOICES if ru else VOICES_EN, tries=4, backoff_s=10.0, sleep=sleep)
         return
