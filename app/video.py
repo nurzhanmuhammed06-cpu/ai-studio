@@ -26,6 +26,7 @@ import logging
 import math
 import re
 import shutil
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -276,6 +277,29 @@ def _tts_error_reason(error: Exception) -> str:
     return f"{type(error).__name__}: {reason}" if reason else type(error).__name__
 
 
+def _sanitize_tts_text(text: str) -> str:
+    """Keep narration readable while removing markup and characters unsafe for plain-text TTS."""
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    text = re.sub(r"(?is)<!--.*?-->", " ", text)
+    text = re.sub(r"</?[A-Za-z][^>]*>", " ", text)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+    text = re.sub(r"(?m)^\s{0,3}>\s?", "", text)
+    text = re.sub(r"(?m)^\s*(?:[-+*]|\d+[.)])\s+", "", text)
+    text = re.sub(r"[*_~`|]+", " ", text)
+    text = text.translate(str.maketrans({
+        "…": "...", "—": "-", "–": "-", "―": "-", "−": "-",
+        "“": '"', "”": '"', "„": '"', "‘": "'", "’": "'",
+        "•": " ", "‣": " ",
+    }))
+    readable = []
+    for char in text:
+        category = unicodedata.category(char)
+        readable.append(char if char not in "<>&" and (char.isspace() or category[0] in "LMNPZ") else " ")
+    return re.sub(r"\s+", " ", "".join(readable)).strip()
+
+
 async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tries: int = 4,
                    backoff_s: float = 5.0, sleep=None) -> None:
     """Speak `text` with Edge TTS. Microsoft rate-limits bursts and answers NoAudioReceived, so each voice is
@@ -350,6 +374,9 @@ async def google_tts(text: str, out: Path, lang: str = "ru", *, client=None) -> 
 
 async def speak(text: str, out: Path, *, sleep=None) -> None:
     """KARA's voice: retry Edge TTS with exponential pauses, then use Google TTS if all voices fail."""
+    text = _sanitize_tts_text(text)
+    if not any(char.isalnum() for char in text):
+        text = "Пауза." if is_russian(text) else "Pause."
     ru = is_russian(text)
     try:
         await edge_tts(text, out, VOICES if ru else VOICES_EN, tries=4, backoff_s=10.0, sleep=sleep)

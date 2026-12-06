@@ -262,6 +262,39 @@ async def test_speak_falls_back_to_google_when_edge_gives_no_audio(tmp_path, mon
     assert video.VOICES == ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural")
 
 
+async def test_speak_sanitizes_input_text_for_tts(tmp_path, monkeypatch):
+    from app import video
+    calls = []
+
+    async def edge(text, out, voices, **kwargs):
+        calls.append((text, voices))
+        out.write_bytes(b"mp3")
+
+    monkeypatch.setattr(video, "edge_tts", edge)
+    await video.speak(
+        '# **Космос** & <break time="bad"/> [звёзды](https://example.test) — 🚀\n`мир`',
+        tmp_path / "sanitized.mp3",
+    )
+
+    assert calls == [("Космос звёзды - мир", video.VOICES)]
+    assert (tmp_path / "sanitized.mp3").read_bytes() == b"mp3"
+
+
+async def test_speak_uses_safe_fallback_for_punctuation_only_input(tmp_path, monkeypatch):
+    from app import video
+    calls = []
+
+    async def edge(text, out, voices, **kwargs):
+        calls.append(text)
+        out.write_bytes(b"mp3")
+
+    monkeypatch.setattr(video, "edge_tts", edge)
+    await video.speak("— … ** ~~", tmp_path / "fallback.mp3")
+
+    assert calls == ["Pause."]
+    assert (tmp_path / "fallback.mp3").read_bytes() == b"mp3"
+
+
 async def test_google_tts_joins_the_pieces(tmp_path):
     import httpx
 
