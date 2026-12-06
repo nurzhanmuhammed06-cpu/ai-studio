@@ -215,6 +215,19 @@ class TaskEngine:
         self.set_status(parent_id, Status.PENDING, detail="sub-tasks finished")
         return True
 
+    def wake_waiters(self, done_id: int) -> list[int]:
+        """Tasks that wait for a fix of the bug they ran into (app/bugs.py hotfix) go on once it is final."""
+        woke = []
+        for r in self.db.all("SELECT id, checkpoint FROM tasks WHERE status='waiting' AND checkpoint LIKE ?",
+                             ('%"hotfix"%',)):
+            try:
+                cp = json.loads(r["checkpoint"] or "{}")
+            except ValueError:
+                continue
+            if done_id in (cp.get("waiting_on") or []) and self.wake_parent_if_done(r["id"]):
+                woke.append(r["id"])
+        return woke
+
     def cancel(self, task_id: int) -> bool:
         ok = self._transition(task_id, Status.CANCELLED, frm={"pending", "running", "paused", "waiting"})
         if ok:

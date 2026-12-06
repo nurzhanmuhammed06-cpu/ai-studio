@@ -61,3 +61,9 @@ The owner speaks Russian: every text the owner sees (bot replies, web UI, notifi
 - Keep the safety nets working: the exam, the review, the canary and rollback in `app/upgrade.py`, the
   updater's checks in `scripts/wayne_updater.sh`, the owner's stop (`/upgrade off`, emergency stop).
 - Do not swallow errors to hide a bug (`except Exception: pass`); bug control needs to see them.
+
+## Self-improvement «подряд» and hotfixes
+- Several upgrade cycles may run at once: never assume a single active cycle — use `upgrade.active_cycles(db)`;
+  deploys go one at a time through `upgrade.deploy_blocker`.
+- A task that falls on a bug in KARA's code may be WAITING on a fix cycle (`checkpoint.hotfix`); the executor wakes
+  it through `tasks.wake_waiters`, `bugs.release_waiters` is the safety net.

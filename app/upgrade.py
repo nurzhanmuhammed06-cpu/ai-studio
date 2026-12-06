@@ -167,8 +167,9 @@ EXAM_SH = """#!/usr/bin/env bash
 # (or the tests named as arguments: `bash .upgrade/exam.sh tests/test_x.py`).
 # The venv is shared by cycles; an install cut short (a restart in the middle of pip) used to leave it half-built,
 # and then every exam failed on import. It is checked on every install and rebuilt when broken or outdated.
-V=${UPGRADE_VENV:-/work/.upgrade-venv}
+# One venv per set of requirements: parallel cycles («подряд») never rebuild the venv another exam is using.
 REQ=$(cat requirements*.txt 2>/dev/null | sha256sum | cut -c1-16)
+V=${UPGRADE_VENV:-/work/.upgrade-venv-$REQ}
 healthy() { [ -x "$V/bin/python" ] && [ "$(cat "$V/.req" 2>/dev/null)" = "$REQ" ] \\
   && "$V/bin/python" -c "import aiogram.types, aiohttp, pytest" >/dev/null 2>&1; }
 if [ "$1" = "install" ]; then
@@ -240,6 +241,113 @@ def budget_spent(db, now: float | None = None) -> bool:
 
 def every_h(db) -> float:
     return float(db.get_setting("upgrade_every_h", DEFAULT_EVERY_H) or DEFAULT_EVERY_H)
+
+
+# --- «подряд»: self-improvement without waiting (the owner, 06.12.2026: «режим самоулучшений подряд без ожидания:
+# он выполняет самоулучшения, которые я планирую, а когда в плане нет — сам придумывает… максимально
+# производительно и качественно, помнишь модуль параллельной работы») -----------------------------------------
+# The next cycle starts as soon as there is room, not every N hours. Several cycles run at once (as many as the
+# parallel module's slots allow, up to MAX_CYCLES): while one deploys or is watched, the next is already writing
+# code. Quality stays: every cycle still passes the whole exam and the review; deploys go one at a time; a change
+# that another deploy overtook is re-checked on the fresh code first (stage «rebase»); the next deploy waits for
+# the previous one's watch (CONTINUOUS_CANARY_S), so a revert always undoes the right change. When today's
+# strong-agent budget is spent, cycles go on with the free models instead of stopping.
+CONTINUOUS_KEY = "upgrade_continuous"
+MACHINERY_STAGES = ("sync", "prepare", "deploy")  # a failure here is KARA's own bug, not a bad change
+MAX_CYCLES = 3
+CONTINUOUS_CANARY_S = 30 * 60
+UPGRADE_SLOTS = 2  # a cycle is heavy work (app/parallel.py)
+
+
+# Paces of «подряд» (the owner, 06.12.2026: «хотел бы ещё выбирать режимы для самоулучшений подряд»). They live
+# inside the work mode (app/parallel.py): cycles never take more slots than it gives, and «только мои задачи»
+# pauses them all.
+PACES = {
+    "balanced": ("Сбалансированный", "циклов столько, сколько дают свободные слоты режима работы (до 3); кончился "
+                                     "бюджет сильных агентов — дальше бесплатные модели"),
+    "max": ("Максимум", "как можно больше циклов разом (до 3) и бесплатные модели, когда сильные агенты исчерпаны — "
+                        "самый быстрый темп"),
+    "careful": ("Качество", "по одному циклу, только сильные агенты (бюджет кончился — ждёт), полное наблюдение за "
+                            "каждой выкаткой (1–3 ч)"),
+    "economy": ("Экономия", "по одному циклу и только бесплатные модели — подписки не тратятся"),
+    "plan": ("Только мой план", "делает только пункты вашего плана; план пуст — сам ничего не придумывает и ждёт"),
+}
+PACE_KEY = "upgrade_pace"
+DEFAULT_PACE = "balanced"
+
+
+def continuous(db) -> bool:
+    return bool(db.get_setting(CONTINUOUS_KEY, False))
+
+
+def pace(db) -> str:
+    p = db.get_setting(PACE_KEY) or DEFAULT_PACE
+    return p if p in PACES else DEFAULT_PACE
+
+
+def set_pace(db, p: str) -> str:
+    if p not in PACES:
+        raise ValueError(f"нет режима {p}: {', '.join(PACES)}")
+    db.set_setting(PACE_KEY, p)
+    return p
+
+
+def set_continuous(db, on: bool) -> None:
+    db.set_setting(CONTINUOUS_KEY, bool(on))
+
+
+def continuous_status(s) -> dict[str, Any]:
+    """For the web app: the pace, how many cycles may run now and what holds them back."""
+    from .parallel import MODES, background_allowed, mode
+    held = None
+    if not background_allowed(s.db):
+        held = f"на паузе: режим работы «{MODES[mode(s.db)][0]}»"
+    elif not enabled(s.db):
+        held = "самоулучшение выключено"
+    elif pace(s.db) == "careful" and budget_spent(s.db):
+        held = "бюджет сильных агентов на сегодня исчерпан — «Качество» ждёт завтра"
+    return {"on": continuous(s.db), "pace": pace(s.db), "pace_name": PACES[pace(s.db)][0],
+            "paces": [{"id": k, "name": v[0], "about": v[1]} for k, v in PACES.items()],
+            "cycles": cycles_allowed(s), "active": len(active_cycles(s.db)), "held": held,
+            "work_mode": MODES[mode(s.db)][0]}
+
+
+def active_cycles(db) -> list[int]:
+    return [r["id"] for r in db.all("SELECT id FROM tasks WHERE kind='upgrade' AND status IN "
+                                    "('pending','running','waiting') ORDER BY id")]
+
+
+def cycles_allowed(s) -> int:
+    """How many cycles may run at once: one on a schedule; «подряд» — by the parallel module's limit."""
+    if not continuous(s.db) or pace(s.db) in ("careful", "economy"):
+        return 1
+    par = getattr(s, "parallel", None)
+    try:  # as if all of them were wanted: an idle queue must not cap «auto» at one slot
+        limit = int(par.decide(MAX_CYCLES * UPGRADE_SLOTS)[0]) if par is not None else 4
+    except Exception:  # noqa: BLE001
+        limit = 4
+    keep = 0 if pace(s.db) == "max" else 1  # «максимум» leaves no slot spare for the owner's next task
+    return max(1, min(MAX_CYCLES, limit // UPGRADE_SLOTS - keep))
+
+
+def free_slots(s) -> int:
+    """Slots left for one more cycle, counting it in the demand (app/parallel.py)."""
+    par = getattr(s, "parallel", None)
+    if par is None:
+        return UPGRADE_SLOTS
+    try:
+        return int(par.headroom(UPGRADE_SLOTS))
+    except Exception:  # noqa: BLE001
+        return UPGRADE_SLOTS
+
+
+def writer_choice(db) -> str:
+    """Who writes the code: the owner's choice; «подряд» with today's agent budget spent — the free models."""
+    if continuous(db) and pace(db) == "economy":
+        return "free"
+    if continuous(db) and pace(db) != "careful" and budget_spent(db):
+        return "free"
+    return agent_choice(db)
 
 
 JOURNAL_FILE = "docs/upgrade-journal.md"  # in git: every deployed change writes what it did, the next cycle reads it
@@ -395,17 +503,32 @@ def reorder(db, ns: list[Any]) -> None:
     _save(db, items)
 
 
+def _waits_for_earlier(i: dict[str, Any], items: list[dict[str, Any]]) -> bool:
+    """Parallel cycles: a step builds on the earlier steps, a series goes one at a time."""
+    if i.get("parent"):
+        k = _step_no(i)
+        if any(s.get("parent") == i["parent"] and s is not i and s.get("status") in OPEN and _step_no(s) < k
+               for s in items):
+            return True
+    if i.get("series"):
+        return any(s.get("series") == i["series"] and s.get("status") == "working" for s in items)
+    return False
+
+
 def next_item(db, now: float | None = None) -> dict[str, Any] | None:
     now = now or time.time()
-    return next((i for i in ideas(db) if float(i.get("not_before") or 0) <= now), None)
+    items = plan(db)
+    return next((i for i in ideas(db) if float(i.get("not_before") or 0) <= now
+                 and not _waits_for_earlier(i, items)), None)
 
 
 def due_owner_item(db, now: float | None = None) -> dict[str, Any] | None:
     """An item that starts a cycle without waiting for the schedule: one the owner timed ("не раньше …") that is
     now due, or a bug to fix (bug control)."""
     now = now or time.time()
+    items = plan(db)
     return next((i for i in ideas(db) if (i.get("not_before") or i.get("bug") or i.get("now"))
-                 and float(i.get("not_before") or 0) <= now), None)
+                 and float(i.get("not_before") or 0) <= now and not _waits_for_earlier(i, items)), None)
 
 
 def finish_item(db, task_id: int, status: str, detail: str = "") -> None:
@@ -812,6 +935,48 @@ def exam_ok(base: dict[str, int], now: dict[str, int]) -> bool:
 
 
 # --- the department -------------------------------------------------------------------------------------------
+# --- deploys one at a time ------------------------------------------------------------------------------------
+GEN_KEY = "upgrade_gen"  # +1 with every deployed self-change: a cycle that began on an older one is re-checked
+
+
+def deploy_gen(db) -> int:
+    return int(db.get_setting(GEN_KEY, 0) or 0)
+
+
+def deploy_blocker(db, tid: int) -> str | None:
+    """Why this cycle may not deploy right now (None: go)."""
+    for other in active_cycles(db):
+        if other == tid:
+            continue
+        r = db.one("SELECT checkpoint FROM tasks WHERE id=?", (other,))
+        try:
+            ocp = json.loads(r["checkpoint"] or "{}") if r else {}
+        except ValueError:
+            ocp = {}
+        if ocp.get("stage") == "deploy" and ocp.get("requested_at"):
+            return f"выкатывается правка #{other} — выкачу следом"
+    can = db.get_setting("upgrade_canary")
+    if can and continuous(db) and can.get("task") != tid:
+        return f"слежу за прошлой правкой #{can.get('task')} — выкачу, когда наблюдение закончится"
+    return None
+
+
+async def _git_apply(root: Path, patch: Path) -> bool:
+    """`git apply` of a patch onto a plain folder (no repository needed)."""
+    import asyncio
+    for args in (("--check",), ()):
+        proc = await asyncio.create_subprocess_exec("git", "apply", *args, str(patch.resolve()), cwd=str(root),
+                                                    stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+        if await proc.wait() != 0:
+            return False
+    return True
+
+
+def _span(seconds: float) -> str:
+    return f"{seconds / 3600:g} ч" if seconds >= 3600 else f"{int(seconds // 60)} мин"
+
+
 class UpgradeControl:
     def __init__(self, manager, tasks, settings, sandbox, projects_dir: Path, src_root: Path | None = None,
                  claude=None):
@@ -886,7 +1051,7 @@ class UpgradeControl:
         tid = task["id"]
         cid = self.tasks.create(request, kind="code", goal=f"Самоулучшение #{tid}: {title[:100]}",
                                 priority=task.get("priority", 3), parent_id=tid)
-        who, skip = successor(self.agents, agent_choice(self.db))
+        who, skip = successor(self.agents, writer_choice(self.db))
         self.tasks.checkpoint(cid, {"project": f"upgrade-{tid}", "quiet": True, "max_steps": 40,
                                     "agent_timeout_s": 3600,  # time to run the tests and fix in the terminal
                                     "prefer_agent": who, "skip_agents": skip,
@@ -898,11 +1063,57 @@ class UpgradeControl:
 
     def _end(self, task: dict[str, Any], title: str, status: str, detail: str) -> str:
         log_entry(self.db, task["id"], title or "цикл самоулучшения", status, detail)
+        if status == "failed":
+            # a cycle that failed on the machinery (sync, preparing, deploy) — not on the agent's code, which the
+            # exam judges — is a bug of KARA himself: bug control sees it and fixes it once it repeats. Six cycles
+            # in a row failed on «новая версия не запустилась» (06.12.2026) and nobody noticed.
+            stage = ((self.tasks.get(task["id"]) or {}).get("checkpoint") or {}).get("stage") or "sync"
+            if stage in MACHINERY_STAGES:
+                from . import bugs
+                bugs.record(self.db, detail, where=f"upgrade:{stage}", source="upgrade", task_id=task["id"])
         finish_item(self.db, task["id"], status, detail)
         shutil.rmtree(self._work(task["id"]), ignore_errors=True)
         shutil.rmtree(self._base(task["id"]).parent, ignore_errors=True)
         icon = STATUS_RU.get(status, status)
         return f"🧬 Upgrade control: {icon}{(' — ' + title) if title else ''}\n{detail}"
+
+    async def _rebase(self, task: dict[str, Any], title: str) -> str:
+        """Another cycle deployed while this one worked: put this change onto the fresh code and pass the exam on
+        it again (a change tested on yesterday's code is not tested). Does not apply → the item goes back to the
+        queue and is done anew on the fresh code."""
+        tid = task["id"]
+        pfile = self.update_dir / "patches" / f"{tid}.patch"
+        work, base = self._work(tid), self._base(tid)
+        old = work.with_name(work.name + "-old")
+        shutil.rmtree(old, ignore_errors=True)
+        work.rename(old)
+        shutil.rmtree(base, ignore_errors=True)
+        snapshot(self.src, base)
+        snapshot(self.src, work)
+        applied = pfile.exists() and await _git_apply(work, pfile)
+        shutil.rmtree(old, ignore_errors=True)
+        if not applied:
+            cp = (self.tasks.get(tid) or {}).get("checkpoint") or {}
+            if cp.get("item"):  # not this item's fault: done anew on the fresh code (bugs keep their attempts)
+                update_item(self.db, cp["item"], status="queued", task=None)
+            pfile.unlink(missing_ok=True)
+            return self._end(task, title, "idle", "правку обогнала другая выкаченная правка и она не ложится на "
+                                                  "свежий код — пункт вернул в очередь, сделаю заново")
+        # the baseline of the fresh code: the exam compares against it
+        clean = work.with_name(work.name + "-clean")
+        shutil.rmtree(clean, ignore_errors=True)
+        work.rename(clean)
+        snapshot(self.src, work)
+        baseline = await self._exam(tid, install=True)
+        shutil.rmtree(work, ignore_errors=True)
+        clean.rename(work)
+        (work / ".upgrade").mkdir(exist_ok=True)
+        self._baseline_file(tid).parent.mkdir(parents=True, exist_ok=True)
+        self._baseline_file(tid).write_text(json.dumps(baseline.get("tests") or {}), encoding="utf-8")
+        self.tasks.note(tid, "rebase", "другая правка выкачена раньше: переложил эту на свежий код, экзамен заново")
+        self.tasks.update_checkpoint(tid, stage="exam", gen=deploy_gen(self.db), fix_rounds=0,
+                                     baseline={k: baseline[k] for k in ("passed", "failed", "errors")})
+        raise Deferred("переложил правку на свежий код — экзамен заново", time.time() + 1)
 
     def _reading(self, tid: int, prop: dict[str, Any]) -> str:
         """Layer 2: write the code map into the work copy and list what must be read in full before the change."""
@@ -987,6 +1198,17 @@ class UpgradeControl:
                     extra += PLAN_TASK.format(n=planned["n"], text=planned["text"])
             else:
                 planned = None
+            others = [t for t in active_cycles(self.db) if t != tid]
+            busy_titles = []
+            for o in others:
+                ocp = (self.tasks.get(o) or {}).get("checkpoint") or {}
+                t = (ocp.get("proposal") or {}).get("title") or \
+                    ((item(self.db, ocp["item"]) or {}).get("text", "") if ocp.get("item") else "")
+                if t:
+                    busy_titles.append(f"#{o}: {str(t)[:150]}")
+            if busy_titles:
+                extra += ("\n\nПараллельно уже идут другие циклы самоулучшения — не повторяй их и не трогай те же "
+                          "места без нужды:\n" + "\n".join(busy_titles))
             from . import reflect  # KARA's picture of himself from facts: improve the real weak spots
             try:
                 extra += "\n\nМой портрет из фактов (app/reflect.py):\n" + reflect.portrait(self.db)[:3000]
@@ -1054,7 +1276,7 @@ class UpgradeControl:
                 return self._end(task, title, "failed", "экзамен не запускается даже на текущем коде (ошибки "
                                  "переданы в bug control, /bugs): " + baseline["tail"][-1200:])
             cp = self.tasks.update_checkpoint(tid, baseline={k: baseline[k] for k in ("passed", "failed", "errors")},
-                                              stage="code")
+                                              stage="code", gen=deploy_gen(self.db))
             stage = "code"
 
         if stage == "code":
@@ -1137,7 +1359,9 @@ class UpgradeControl:
             # next cycle reads what was done (after the owner's «Да» above, so the asked-about patch is unchanged)
             since = float(self.db.get_setting("upgrade_journal_file_at", 0) or 0)
             cp = self.tasks.update_checkpoint(tid, review=str(v.get("notes") or "")[:600])
-            append_journal_file(self._work(tid), journal_file_entry(self.db, tid, prop, cp, changed, since))
+            if not cp.get("journaled"):  # a rebased change already carries its entry
+                append_journal_file(self._work(tid), journal_file_entry(self.db, tid, prop, cp, changed, since))
+                cp = self.tasks.update_checkpoint(tid, journaled=True)
             patch, changed = make_patch(self._base(tid), self._work(tid))
             pdir = self.update_dir / "patches"
             pdir.mkdir(parents=True, exist_ok=True)
@@ -1150,6 +1374,11 @@ class UpgradeControl:
                 return self._end(task, title, "failed", "сторож на сервере не установлен: "
                                                         "sudo bash scripts/install_updater.sh")
             if not cp.get("requested_at"):
+                wait = deploy_blocker(self.db, tid)
+                if wait:
+                    raise Deferred(wait, time.time() + 60)
+                if "gen" in cp and int(cp["gen"]) != deploy_gen(self.db):
+                    return await self._rebase(task, title)  # another change was deployed after this one began
                 if self.probe is not None and "base_probe" not in cp:
                     cp = self.tasks.update_checkpoint(tid, base_probe=await safe_probe(self.probe))
                 if not su.request(self.update_dir, task.get("chat_id") or 0, action="self",
@@ -1165,10 +1394,13 @@ class UpgradeControl:
             if not res.get("ok"):
                 return self._end(task, title, "failed", f"на сервере: {res.get('message')}")
             self.db.set_setting("upgrade_journal_file_at", float(cp.get("journal_at") or time.time()))
+            self.db.set_setting(GEN_KEY, deploy_gen(self.db) + 1)
             n, rate = failure_rate(self.db, time.time() - 7 * 86400, time.time())
             planned = item(self.db, cp["item"]) if cp.get("item") else None
             watch = (BUG_CANARY_S if planned and planned.get("bug") else
                      SERIES_CANARY_S if planned and planned.get("series") else CANARY_S)
+            if continuous(self.db) and pace(self.db) != "careful":
+                watch = min(watch, CONTINUOUS_CANARY_S)  # the next change is waiting for its turn
             self.db.set_setting("upgrade_canary", {"task": tid, "title": title, "rev": res.get("new"),
                                                    "old": res.get("old"), "since": time.time(),
                                                    "base_rate": rate, "base_n": n, "len": watch,
@@ -1176,7 +1408,7 @@ class UpgradeControl:
             ex = cp.get("exam") or {}
             detail = (f"{prop.get('why', '')[:250]}\nФайлы: {', '.join(cp.get('changed') or [])[:300]}\n"
                       f"Тесты: {ex.get('passed')} прошли. Ревью: {cp.get('review', '')[:200]}\n"
-                      f"Следующие {watch // 3600} ч слежу за ошибками; станет хуже — откачу сам.")
+                      f"Следующие {_span(watch)} слежу за ошибками; станет хуже — откачу сам.")
             return self._end(task, title, "deployed", detail)
         raise PermanentError(f"неизвестный этап {stage}")
 
@@ -1207,12 +1439,14 @@ def improve_from_text(s, chat_id: int, text: str) -> str:
 
 
 def start_cycle(s, request: str = "плановое самоулучшение", asked: bool = False,
-                item_n: int | None = None, chat_id: int | None = None) -> int | None:
-    active = s.db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')")
-    if active:
+                item_n: int | None = None, chat_id: int | None = None, urgent: bool = False) -> int | None:
+    """A new cycle, if there is room: one at a time on a schedule, more in «подряд»; an urgent bug fix (a task is
+    waiting for it, app/bugs.py hotfix) may run next to one more cycle and goes first in the queue."""
+    if len(active_cycles(s.db)) >= cycles_allowed(s) + (1 if urgent else 0):
         return None
     owner = s.settings.owner_telegram_ids[0] if s.settings.owner_telegram_ids else None
-    tid = s.tasks.create(request, kind="upgrade", goal="Самоулучшение", priority=3, chat_id=chat_id or owner)
+    tid = s.tasks.create(request, kind="upgrade", goal="Самоулучшение", priority=1 if urgent else 3,
+                         chat_id=chat_id or owner)
     s.tasks.checkpoint(tid, {"asked": asked, **({"item": item_n} if item_n else {})})
     s.db.set_setting("upgrade_last_start", time.time())
     s.executor.wake()
@@ -1252,8 +1486,8 @@ def tick(s, now: float | None = None) -> str | None:
         log_entry(db, can["task"], can["title"], "kept", f"задач после правки: {n}, провалов {rate:.0%}")
         finish_item(db, can["task"], "kept", f"прижилось: задач {n}, провалов {rate:.0%}")
         return None
-    if can or blocked(db):
-        return None
+    if blocked(db) or (can and not continuous(db)):
+        return None  # «подряд»: the next cycles write code during the watch; only their deploy waits for it
     if stopped(d):
         return None  # the owner's stop: the watchdog refuses self-changes, starting a cycle only wastes the agents
     from .parallel import background_allowed
@@ -1261,6 +1495,21 @@ def tick(s, now: float | None = None) -> str | None:
         return None  # the work mode «только мои задачи» (app/parallel.py): no new cycle; the canary above still runs
     timed = due_owner_item(db, now)
     if not enabled(db) and not (timed and timed.get("now")):  # the owner's own request runs even when off
+        return None
+    if continuous(db):
+        if not enabled(db):
+            return None
+        running = len(active_cycles(db))
+        if running >= cycles_allowed(s) or free_slots(s) < (UPGRADE_SLOTS if running else 1):
+            return None  # no room: the owner's tasks and the running cycles have the slots (one may always go)
+        if pace(db) == "careful" and budget_spent(db, now):
+            return None  # «качество»: only the strong agents — wait for tomorrow's budget
+        item_n = (timed or next_item(db, now) or {}).get("n")  # the plan first; empty — KARA thinks one up
+        if not item_n and pace(db) == "plan":
+            return None  # «только мой план»: nothing in the plan — wait
+        tid = start_cycle(s, item_n=item_n, request="самоулучшение подряд")
+        if tid and item_n:
+            update_item(db, item_n, status="working", task=tid)  # the next cycle takes the next item
         return None
     if not timed and now - float(db.get_setting("upgrade_last_start", 0) or 0) < every_h(db) * 3600:
         return None
@@ -1333,4 +1582,6 @@ def reconcile(db) -> None:
 def next_cycle_at(db) -> float | None:
     if not enabled(db):
         return None
+    if continuous(db):
+        return time.time()
     return float(db.get_setting("upgrade_last_start", 0) or 0) + every_h(db) * 3600

@@ -186,5 +186,6 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     from . import bugs
     bugs.init(db)
     executor.on_error = lambda task, err, trace: bugs.record_task(db, task, err, trace)
+    executor.on_bug = lambda task, bug_id: bugs.hotfix(svc, task, bug_id)  # fix first, then continue the task
     manager.dispatch = lambda chat_id, kind, text, prio=2, hint=None: start_work(svc, chat_id, kind, text, prio, hint)
     return svc

@@ -496,6 +496,7 @@ def rating_facts(s, now: float | None = None) -> dict[str, Any]:
 
 
 def settings_view(s) -> dict[str, Any]:
+    from . import bugs
     from . import self_update as su
     from . import upgrade as up
     from .cli_agents import successor
@@ -514,7 +515,9 @@ def settings_view(s) -> dict[str, Any]:
         "brain_gpt": s.db.get_setting("brain", "gpt") == "gpt", "agy_brain": bool(s.db.get_setting("agy_brain", False)),
         "upgrade": {"enabled": up.enabled(s.db), "every_h": up.every_h(s.db), "agent": up.agent_choice(s.db),
                     "agent_daily": up.agent_budget(s.db), "agent_runs": up.agent_runs(s.db)[0],
-                    "writer": who, "watchdog": su.installed(d)},
+                    "writer": who, "watchdog": su.installed(d), "continuous": up.continuous(s.db),
+                    "cycles": up.cycles_allowed(s), "active": len(up.active_cycles(s.db)),
+                    "flow": up.continuous_status(s), "hotfix": bugs.hotfix_on(s.db)},
         "laptops": {n: s.workers.policy(n) for n in laptops} if s.workers else {},
         "mega_daily": int(s.db.get_setting("mega_daily") or 8),
         "mode": s.security.mode.value, "model_mode": s.router.mode.value,
@@ -1247,6 +1250,15 @@ class WebApp:
             s.db.set_setting("mega_daily", max(1, min(48, int(val))))
         elif key == "upgrade_every_h" and isinstance(val, (int, float)):
             s.db.set_setting("upgrade_every_h", max(1.0, float(val)))
+        elif key == "upgrade_continuous" and isinstance(val, bool):
+            up.set_continuous(s.db, val)
+            s.executor.wake()
+        elif key == "upgrade_pace" and isinstance(val, str) and val in up.PACES:
+            up.set_pace(s.db, val)
+            s.executor.wake()
+        elif key == "bugfix_hotfix" and isinstance(val, bool):
+            from . import bugs
+            s.db.set_setting(bugs.HOTFIX_KEY, val)
         elif key == "upgrade_agent" and isinstance(val, str) and up.set_agent_choice(s.db, val):
             pass
         elif key.startswith("laptop:") and val in ("on", "ask", "off") and s.workers:

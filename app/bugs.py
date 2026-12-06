@@ -12,6 +12,14 @@ ids and paths), so one bug seen 40 times is one entry with count 40. Each bug is
 - task     — a task failed with its own message: fixed when it repeats (REPEAT_TO_FIX times);
 - external — limits, network, a service or machine that is off, the owner's cancel: not a code bug, only counted.
 
+Hotfix (the owner, 06.12.2026: «замечает что-то при выполнении задания и идёт сразу же исправлять баг перед
+продолжением работы над заданием или параллельно»): when a task falls on an exception in KARA's own code, the
+executor asks `hotfix` at once — not after three repeats. A fix cycle starts right away, first in the queue and next
+to a running cycle if needed; the task waits for it (status «жду исправления ошибки») and goes on on the fixed code.
+The rest of the work goes on in parallel. If the fix does not work out, the task goes on with its usual retries;
+if it waits longer than HOTFIX_MAX_WAIT_S, it goes on anyway. A chat answer never waits (the bug is fixed in
+parallel), nor do self-improvement's own tasks (no fixing the fixer in a loop).
+
 `tick` (every few minutes, with upgrade control on and auto-fix on) takes the worst open bug, puts it at the top
 of the upgrade plan with the full report (traceback, tasks, requests) and starts a cycle: the coding agent
 finds the cause, fixes it and adds a regression test; the exam, the review, the deploy and the canary are the
@@ -326,15 +334,95 @@ def queue_fix(db, bug: dict[str, Any], tasks=None) -> int:
     return n
 
 
-def start_fix(s, bug: dict[str, Any]) -> tuple[int, int | None]:
+def start_fix(s, bug: dict[str, Any], urgent: bool = False) -> tuple[int, int | None]:
     """Queue the bug and start a cycle on it now (unless a cycle is running: then it is next in the plan)."""
     from . import upgrade
     n = queue_fix(s.db, bug, s.tasks)
-    tid = upgrade.start_cycle(s, request=f"исправить ошибку B{bug['id']}", item_n=n)
+    tid = upgrade.start_cycle(s, request=f"исправить ошибку B{bug['id']}", item_n=n, urgent=urgent)
     if tid:
         upgrade.update_item(s.db, n, task=tid)  # the item's outcome follows this cycle even if it dies early
         set_status(s.db, bug["id"], "fixing", fix_task=tid, tried_at=time.time())
     return n, tid
+
+
+HOTFIX_KEY = "bugfix_hotfix"
+HOTFIX_MAX_WAIT_S = 2 * 3600
+NO_HOTFIX_KINDS = {"chat", "upgrade"}
+
+
+def hotfix_on(db) -> bool:
+    return bool(db.get_setting(HOTFIX_KEY, True))
+
+
+def _root_kind(s, task: dict[str, Any]) -> str:
+    t, seen = task, 0
+    while t.get("parent_id") and seen < 10:
+        t = s.tasks.get(t["parent_id"]) or {}
+        seen += 1
+    return t.get("kind") or ""
+
+
+def fix_in_progress(s, bug: dict[str, Any]) -> int | None:
+    """The cycle already fixing this bug, if any."""
+    from . import upgrade
+    cands = [bug.get("fix_task")]
+    it = upgrade.item(s.db, bug["item"]) if bug.get("item") else None
+    if it and it.get("status") in upgrade.OPEN:
+        cands.append(it.get("task"))
+    for c in cands:
+        if c and (s.tasks.get(int(c)) or {}).get("status") in ("pending", "running", "waiting"):
+            return int(c)
+    return None
+
+
+def hotfix(s, task: dict[str, Any], bug_id: Any) -> int | None:
+    """A task just fell on bug `bug_id`: start fixing it now and return the fix cycle the task should wait for
+    (None: no hotfix — the task goes on with its usual retries; the bug stays queued for `tick`)."""
+    from . import self_update as su
+    from . import upgrade
+    db = s.db
+    if not (hotfix_on(db) and auto(db) and upgrade.enabled(db)) or upgrade.blocked(db):
+        return None
+    if upgrade.stopped(su.update_dir(s.settings.data_dir)):
+        return None
+    up = getattr(s, "upgrade", None)
+    if up is None or not up.sandbox.enabled:
+        return None
+    if task.get("kind") in NO_HOTFIX_KINDS or _root_kind(s, task) in NO_HOTFIX_KINDS:
+        return None
+    bug = get(db, bug_id)
+    if not bug or bug["kind"] != "code" or bug["status"] not in ("open", "fixing") or bug["attempts"] >= MAX_ATTEMPTS:
+        return None
+    running = fix_in_progress(s, bug)
+    if running:
+        return running  # someone is already on it: wait for that fix
+    _, tid = start_fix(s, bug, urgent=True)
+    if tid:
+        s.tasks.note(tid, "hotfix", f"задача #{task['id']} упала на этой ошибке и ждёт исправления")
+    return tid
+
+
+def release_waiters(s, now: float | None = None) -> list[int]:
+    """Tasks waiting for a fix: go on once it is final, or after HOTFIX_MAX_WAIT_S anyway."""
+    now = now or time.time()
+    out = []
+    for r in s.db.all("SELECT id, checkpoint FROM tasks WHERE status='waiting' AND checkpoint LIKE ?",
+                      ('%"hotfix"%',)):
+        try:
+            cp = json.loads(r["checkpoint"] or "{}")
+        except ValueError:
+            continue
+        hf = cp.get("hotfix") or {}
+        if not cp.get("waiting_on"):
+            continue
+        fix = s.tasks.get(int(hf.get("fix") or 0)) or {}
+        if fix.get("status") in ("completed", "failed", "cancelled", None) or now - float(hf.get("at") or now) > \
+                HOTFIX_MAX_WAIT_S:
+            from .tasks import Status
+            s.tasks.update_checkpoint(r["id"], waiting_on=[])
+            s.tasks.set_status(r["id"], Status.PENDING, detail="исправление ошибки закончено — продолжаю")
+            out.append(r["id"])
+    return out
 
 
 def on_item_finished(db, it: dict[str, Any], status: str, detail: str) -> None:
@@ -415,15 +503,24 @@ def tick(s, now: float | None = None) -> str | None:
     init(db)
     if db.get_setting("bugs_scanned_at") is None:
         scan_history(db, now)
-    if not (auto(db) and upgrade.enabled(db)) or db.get_setting("upgrade_canary") or upgrade.blocked(db):
-        return None
-    if db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')"):
+    if release_waiters(s, now):
+        s.executor.wake()
+    if not (auto(db) and upgrade.enabled(db)) or upgrade.blocked(db):
         return None
     if any(i.get("bug") for i in upgrade.ideas(db)):
         return None  # a bug is already queued: upgrade.tick takes it
-    busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")
-    if busy and busy["n"]:
-        return None
+    if upgrade.continuous(db):
+        # «подряд»: next to the running cycles, as the slots allow (upgrade.start_cycle counts them)
+        if upgrade.free_slots(s) < upgrade.UPGRADE_SLOTS:
+            return None
+    else:
+        if db.get_setting("upgrade_canary"):
+            return None
+        if db.one("SELECT id FROM tasks WHERE kind='upgrade' AND status IN ('pending','running','waiting')"):
+            return None
+        busy = db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='running' AND kind!='upgrade'")
+        if busy and busy["n"]:
+            return None
     b = worst(db, now)
     if not b:
         return None

@@ -159,7 +159,8 @@ class Parallel:
         c = self.engine.counts()
         return int(self.engine.count_ready()) + int(c.get("running") or 0)
 
-    def decide(self) -> tuple[int, str]:
+    def decide(self, extra: int = 0) -> tuple[int, str]:
+        """The limit now; `extra` — work that would start (an idle queue alone would leave a single slot)."""
         m = mode(self.db)
         if m == "fixed":
             return fixed(self.db), "задано вручную"
@@ -168,7 +169,7 @@ class Parallel:
         top = ceiling(self.db)
         if m == "max":
             return top, "режим «максимум»"
-        return auto_limit(demand=self.demand(), cpus=self.cpus, mem_mb=self.mem_mb, models=free_models(self.router),
+        return auto_limit(demand=self.demand() + extra, cpus=self.cpus, mem_mb=self.mem_mb, models=free_models(self.router),
                           storm=rate_errors(self.db) >= RATE_STORM, top=top)
 
     def limit(self) -> int:
@@ -177,6 +178,10 @@ class Parallel:
             n, why = self.decide()
             self._cache = (time.monotonic(), n, why)
         return self._cache[1]
+
+    def headroom(self, extra: int) -> int:
+        """Free slots if `extra` slots of new work started now (for background work that decides to start)."""
+        return self.decide(extra)[0] - int(self.running_load())
 
     def status(self) -> dict[str, Any]:
         n, why = self.decide()

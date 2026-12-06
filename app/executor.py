@@ -73,7 +73,8 @@ class Executor:
         self.max_attempts = max_attempts
         self.retry_base_delay_s = retry_base_delay_s
         self.notify = notify
-        self.on_error = None  # (task, error, traceback) → bug control (app/bugs.py)
+        self.on_error = None  # (task, error, traceback) → bug control (app/bugs.py); returns the bug's id
+        self.on_bug = None  # (task, bug id) → the id of a fix cycle the task waits for, or None (bugs.hotfix)
         self.on_finish = None  # (task) when it completed or failed → self-reflection (app/reflect.py)
         self.poll_interval_s = poll_interval_s
         self.max_defer_s = max_defer_s
@@ -213,7 +214,17 @@ class Executor:
             return
         except Exception as e:  # noqa: BLE001
             log.exception("task %s failed (attempt %s)", tid, task["attempts"])
-            self._report(task, f"{type(e).__name__}: {e}", traceback.format_exc())
+            bug = self._report(task, f"{type(e).__name__}: {e}", traceback.format_exc())
+            fix = self._hotfix(task, bug)
+            if fix:  # a bug in KARA's own code: fixed first (tests, review, deploy), then the task goes on
+                self.engine.update_checkpoint(tid, waiting_on=[fix], hotfix={"bug": bug, "fix": fix,
+                                                                             "at": time.time()})
+                self.engine.set_status(tid, Status.WAITING, detail=f"жду исправления ошибки B{bug}: цикл #{fix}",
+                                       attempts=max(task["attempts"] - 1, 0))
+                if self.engine.wake_parent_if_done(tid):
+                    self.wake()
+                self.wake()
+                return
             if task["attempts"] < self.max_attempts:
                 delay = self.retry_base_delay_s * (2 ** (task["attempts"] - 1))
                 # persisted (not a timer): a retry scheduled before a restart is not lost
@@ -232,15 +243,28 @@ class Executor:
         self._wake_parent(task)
         await self._notify(tid)
 
-    def _report(self, task: dict[str, Any], error: str, trace: str) -> None:
+    def _report(self, task: dict[str, Any], error: str, trace: str) -> Any:
         if self.on_error is not None:
             try:
-                self.on_error(task, error, trace)
+                return self.on_error(task, error, trace)
             except Exception:  # noqa: BLE001 — reporting must never break the executor
                 log.debug("error report failed", exc_info=True)
+        return None
+
+    def _hotfix(self, task: dict[str, Any], bug: Any) -> int | None:
+        """bug control (app/bugs.py hotfix): the id of the fix cycle this task should wait for, or None."""
+        if self.on_bug is None or not bug or (task.get("checkpoint") or {}).get("hotfix"):
+            return None  # one fix per task: if it fails again after the fix, the usual retries go on
+        try:
+            return self.on_bug(task, bug)
+        except Exception:  # noqa: BLE001
+            log.debug("hotfix failed", exc_info=True)
+            return None
 
     def _wake_parent(self, task: dict[str, Any]) -> None:
         if task.get("parent_id") and self.engine.wake_parent_if_done(task["parent_id"]):
+            self.wake()
+        if task.get("kind") == "upgrade" and self.engine.wake_waiters(task["id"]):
             self.wake()
 
     def wake_later(self, delay: float) -> None:
