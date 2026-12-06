@@ -64,6 +64,24 @@ async def test_login_required_and_wrong_password_locks(client):
 
 
 @pytest.mark.asyncio
+async def test_ui_refresh_preserves_chat_and_monitor_scroll(client):
+    c, _s, _ = client
+    response = await c.get("/static/app.js")
+    assert response.status == 200
+    script = await response.text()
+
+    assert "box.scrollHeight - box.scrollTop - box.clientHeight < 50" in script
+    assert "if (scroll || nearBottom) box.scrollTop = box.scrollHeight;" in script
+
+    feed_refresh = script.split("async function pollFeed(first) {", 1)[1].split(
+        "// browser notifications", 1
+    )[0]
+    assert 'feed.insertAdjacentHTML("afterbegin"' in feed_refresh
+    assert "scrollTop" not in feed_refresh
+    assert "scrollTo(" not in feed_refresh
+
+
+@pytest.mark.asyncio
 async def test_api_settings_returns_json(client):
     c, s, _ = client
     await login(c)

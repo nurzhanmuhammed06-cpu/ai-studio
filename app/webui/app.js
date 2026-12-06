@@ -250,7 +250,7 @@ async function loadMessages(scroll) {
   Object.assign(S.tasks, data.tasks);
   S.convLive = Object.values(data.tasks).some((t) => ACTIVE.includes(t.status));
   const box = $("#messages");
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 50;
   if (!data.messages.length) return renderEmpty();
   box.innerHTML = data.messages.map(renderMsg).join("");
   if (scroll || nearBottom) box.scrollTop = box.scrollHeight;
