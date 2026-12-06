@@ -443,3 +443,127 @@ async def test_blackdetect_command_error_is_reported_for_quality_handling(tmp_pa
     monkeypatch.setattr(video.asyncio, "create_subprocess_exec", create)
     with pytest.raises(RuntimeError, match="ffmpeg check failed"):
         await video.black_segments(tmp_path / "finished.mp4")
+
+
+@pytest.mark.parametrize("probe_result, error", [
+    ('{"streams":[{"codec_type":"audio"}],"format":{"duration":"1.25"}}', None),
+    ('{"streams":[{"codec_type":"audio"}],"format":{"duration":"0"}}', "нулевую длительность"),
+    ('{"streams":[{"codec_type":"video"}],"format":{"duration":"1.25"}}', "нет аудиопотока"),
+    (RuntimeError("ffprobe не смог прочитать файл"), "Не удалось проверить аудиодорожку"),
+])
+async def test_validate_audio_checks_probe_stream_and_duration(tmp_path, monkeypatch, probe_result, error):
+    from app import video
+
+    calls = []
+
+    async def probe(command, timeout=900):
+        calls.append(command)
+        if isinstance(probe_result, Exception):
+            raise probe_result
+        return probe_result
+
+    monkeypatch.setattr(video, "run", probe)
+    audio = tmp_path / "voice.mp3"
+    audio.write_bytes(b"mock file")
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            await video.validate_audio(audio)
+    else:
+        await video.validate_audio(audio)
+    assert calls == [["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(audio)]]
+
+
+@pytest.mark.parametrize(("probe_result", "expected_error", "empty_file"), [
+    ('{"streams":[{"codec_type":"audio"}],"format":{"duration":"0"}}',
+     "нулевую длительность", True),
+    ('{"streams":[{"codec_type":"video"}],"format":{"duration":"1.0"}}',
+     "нет аудиопотока", False),
+    (RuntimeError("Invalid data found"), "Не удалось проверить аудиодорожку", False),
+])
+async def test_invalid_scene_audio_stops_before_final_render(
+        make_services, monkeypatch, tmp_path, probe_result, expected_error, empty_file):
+    from app import video
+
+    s, _ = make_services([spec("p", "p")])
+    tid = s.tasks.create("ролик", kind="video")
+    scenes = [{"narration": "Первая."}, {"narration": "Вторая."}]
+    script = {"title": "Проверка", "description": "Описание", "tags": [], "scenes": scenes}
+    s.tasks.update_checkpoint(tid, script=script, voiced=[1, 2], slides=[1, 2], clips={"1": None, "2": None}, music=None)
+    root = s.videos.dir_for(tid)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "s01.mp3").write_bytes(b"" if empty_file else b"corrupt audio")
+    (root / "s02.mp3").write_bytes(b"valid")
+
+    async def probe(command, timeout=900):
+        assert command[-1].endswith("s01.mp3")
+        if isinstance(probe_result, Exception):
+            raise probe_result
+        return probe_result
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("render must not start when narration is invalid")
+
+    async def fake_thumb(*args):
+        thumb = tmp_path / "thumb.png"
+        thumb.write_bytes(b"thumbnail")
+        return thumb
+
+    monkeypatch.setattr(s.videos, "_thumbnail", fake_thumb)
+    monkeypatch.setattr(video, "run", probe)
+    monkeypatch.setattr(s.videos, "_part", forbidden)
+    monkeypatch.setattr(s.videos, "_final", forbidden)
+    with pytest.raises(RuntimeError, match=expected_error):
+        await s.videos.handle_video(s.tasks.get(tid))
+
+
+async def test_valid_scene_audio_reaches_final_render(make_services, monkeypatch, tmp_path):
+    from app import video
+
+    s, _ = make_services([spec("p", "p")])
+    tid = s.tasks.create("ролик", kind="video")
+    scenes = [{"narration": "Первая."}, {"narration": "Вторая."}]
+    script = {"title": "Проверка", "description": "Описание", "tags": ["тест"], "scenes": scenes}
+    s.tasks.update_checkpoint(tid, script=script, voiced=[1, 2], slides=[1, 2], clips={"1": None, "2": None}, music=None)
+    root = s.videos.dir_for(tid)
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 3):
+        (root / f"s{i:02}.mp3").write_bytes(b"valid mock audio")
+
+    async def probe_or_concat(command, timeout=900):
+        if command[0] == "ffprobe":
+            return '{"streams":[{"codec_type":"audio"}],"format":{"duration":"1.0"}}'
+        Path(command[-1]).write_bytes(b"joined")
+        return ""
+
+    async def thumb(*args):
+        path = tmp_path / "thumb.png"
+        path.write_bytes(b"thumbnail")
+        return path
+
+    async def part(_root, i, _scene, _clip):
+        path = _root / f"p{i:02}.mp4"
+        path.write_bytes(b"part")
+        return path
+
+    async def duration(_path):
+        return 1.0
+
+    final_calls = []
+
+    async def final(_joined, final_path, _srt, _music, _length):
+        final_calls.append(final_path)
+        final_path.write_bytes(b"rendered video")
+
+    async def no_black(_path):
+        return []
+
+    monkeypatch.setattr(s.videos, "_thumbnail", thumb)
+    monkeypatch.setattr(s.videos, "_part", part)
+    monkeypatch.setattr(s.videos, "_final", final)
+    monkeypatch.setattr(video, "run", probe_or_concat)
+    monkeypatch.setattr(video, "duration_s", duration)
+    monkeypatch.setattr(video, "black_segments", no_black)
+    result = await s.videos.handle_video(s.tasks.get(tid))
+    assert final_calls == [root / "video.mp4"]
+    assert (root / "video.mp4").read_bytes() == b"rendered video"
+    assert "Ролик готов" in result

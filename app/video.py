@@ -217,6 +217,22 @@ async def duration_s(path: Path) -> float:
     return float(out.strip() or 0)
 
 
+async def validate_audio(path: Path) -> None:
+    """Reject narration files that ffprobe cannot read, do not contain audio, or have no duration."""
+    try:
+        raw = await run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)], 60)
+        info = json.loads(raw)
+        streams = info.get("streams") or []
+        has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
+        duration = float((info.get("format") or {}).get("duration") or 0)
+    except Exception as e:  # noqa: BLE001 — an unreadable narration must stop the render
+        raise RuntimeError(f"Не удалось проверить аудиодорожку {path.name}: {e}") from e
+    if not has_audio:
+        raise RuntimeError(f"В аудиофайле {path.name} нет аудиопотока.")
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError(f"Аудиофайл {path.name} пустой или имеет нулевую длительность.")
+
+
 async def black_segments(path: Path) -> list[dict[str, float]]:
     """Find black sections at least half a second long in the finished video."""
     proc = await asyncio.create_subprocess_exec(
@@ -598,6 +614,8 @@ class VideoBuilder:
         if "music" not in cp:
             cp = self.tasks.update_checkpoint(tid, music=await self._music(script, root))
         music = cp.get("music")
+        for i in range(1, total + 1):
+            await validate_audio(root / f"s{i:02}.mp3")
         parts = [await self._part(root, i, scenes[i - 1], clips.get(str(i))) for i in range(1, total + 1)]
         listing = root / "parts.txt"
         listing.write_text("".join(f"file '{p.name}'\n" for p in parts), encoding="utf-8")
