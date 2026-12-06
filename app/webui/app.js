@@ -710,10 +710,16 @@ $("#reqList").addEventListener("click", (e) => {
 // ---------- mega-projects ----------
 const MEGA_ST = { pending: ["warn", "в очереди"], running: ["on", "в работе"], waiting: ["warn", "ждёт"], completed: ["on", "готов"], failed: ["bad", "ошибка"], cancelled: ["", "остановлен"] };
 async function loadMega() {
-  const d = await api("/api/mega");
+  const [d, projectData] = await Promise.all([api("/api/mega"), api("/api/mega/projects")]);
   $("#megaPace").textContent = `Сегодня этапов: ${d.today} из ${d.daily} (меняется в Настройках)`;
   const active = d.projects.filter((p) => ["pending", "running", "waiting"].includes(p.status)).length;
   const b = $("#badgeMega"); b.textContent = active; b.classList.toggle("hidden", !active);
+  $("#projectBuildList").innerHTML = projectData.projects.map((p) => {
+    const activeBuild = ["pending", "running", "waiting"].includes(p.status);
+    const label = p.status === "waiting" ? "Ожидает решения" : activeBuild ? "Уже запущен" : "Запустить";
+    return `<div class="card"><div class="h"><b>${esc(p.name)}</b><span class="muted small">#${esc(p.id)}</span></div>
+      <div class="row"><button class="btn small" data-project-start="${esc(p.id)}" ${activeBuild ? "disabled" : ""}>${label}</button></div></div>`;
+  }).join("") || '<div class="muted">Сборок проектов пока нет.</div>';
   $("#megaList").innerHTML = d.projects.map((p) => {
     const st = p.approval ? ["warn", "ждёт вашего «Да»"] : MEGA_ST[p.status] || ["", p.status];
     const ph = p.phases.map((x, i) => `<li class="mph ${x.state}"><b>${x.state === "done" ? "✓" : x.state === "now" ? "▶" : "·"} ${i + 1}. ${esc(x.title)}</b> <span class="muted small">${esc(x.goal)}</span></li>`).join("");
@@ -736,6 +742,14 @@ $("#megaForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try { const r = await api("/api/mega", { method: "POST", body: { text: $("#megaText").value } }); $("#megaText").value = ""; toast(r.message.split("\n")[0]); loadMega(); }
   catch (err) { toast(err.message); }
+});
+$("#projectBuildList").addEventListener("click", async (e) => {
+  const button = e.target.closest("[data-project-start]"); if (!button) return;
+  try {
+    await api("/api/mega/start", { method: "POST", body: { project_id: button.dataset.projectStart } });
+    toast("Сборка проекта запущена");
+    loadMega();
+  } catch (err) { toast(err.message); }
 });
 $("#megaList").addEventListener("click", async (e) => {
   const card = e.target.closest("[data-mega]"); if (!card) return;

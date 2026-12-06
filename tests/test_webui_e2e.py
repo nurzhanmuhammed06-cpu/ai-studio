@@ -575,6 +575,29 @@ async def test_mega_tab_shows_projects_and_starts_one(app):
     assert await page.evaluate("document.documentElement.scrollWidth") <= 392
 
 
+async def test_mega_tab_restarts_a_saved_project_build(app):
+    page, s, _ = app
+    from app.tasks import Status
+
+    project_id = s.tasks.create("сделай игру", kind="project", goal="Игра")
+    s.tasks.checkpoint(project_id, {
+        "plan": {"name": "Игра", "files": [{"path": "README.md", "purpose": "описание"}]},
+        "done": ["README.md"],
+    })
+    s.projects.dir_for(project_id).mkdir(parents=True)
+    (s.projects.dir_for(project_id) / "README.md").write_text("Сборка")
+    s.tasks.set_status(project_id, Status.FAILED)
+
+    await go(page, "mega")
+    button = page.locator(f'[data-project-start="{project_id}"]')
+    await button.wait_for()
+    await button.click()
+    await page.wait_for_function(
+        "() => document.querySelector('#toast').textContent.includes('Сборка проекта запущена')",
+    )
+    assert any(event["event"] == "pending" for event in s.tasks.history(project_id))
+
+
 async def test_requests_tab_lets_the_owner_answer_kara(app, monkeypatch):
     """«🙋 Просьбы»: KARA's requests with the right field — a password field for a key (it goes to .env, never shown
     again), buttons for a choice, «Готово» for an action; the badge counts what is open."""

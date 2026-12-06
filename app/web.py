@@ -977,6 +977,29 @@ class WebApp:
         msg = start_work(self.s, owners[0] if owners else None, "mega", text[:6000], actor="web")
         return web.json_response({"ok": True, "message": msg})
 
+    async def mega_projects(self, _request: web.Request):
+        if self.s.projects is None:
+            return web.json_response({"error": "Список проектов недоступен"}, status=503)
+        return web.json_response({"projects": self.s.projects.list_projects()})
+
+    async def mega_start(self, request: web.Request):
+        data = await _json(request)
+        project_id = str(data.get("project_id") or "")
+        if not project_id.isdecimal():
+            return web.json_response({"error": "Укажите корректный project_id"}, status=400)
+        if not self.s.security.accepts_new_work():
+            return web.json_response({"error": f"Система на паузе ({self.s.security.mode.value})."}, status=409)
+        if self.s.projects is None:
+            return web.json_response({"error": "Запуск проектов недоступен"}, status=503)
+        try:
+            started = self.s.projects.start_project(int(project_id))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        if not started:
+            return web.json_response({"error": "Project not found"}, status=404)
+        self.s.executor.wake()
+        return web.json_response({"result": "started"})
+
     # ---- KARA's requests to the owner («🙋 Просьбы», app/owner_requests.py) ----
     async def requests_list(self, _request: web.Request):
         from . import owner_requests as orq
@@ -1559,6 +1582,7 @@ class WebApp:
             web.route("*", "/desk{tail:(/.*)?}", self.desk),
             web.get("/api/settings", self.api_settings), web.post("/api/settings", self.settings_set),
             web.get("/api/mega", self.mega_list), web.post("/api/mega", self.mega_add),
+            web.get("/api/mega/projects", self.mega_projects), web.post("/api/mega/start", self.mega_start),
             web.get("/api/plan", self.plan), web.post("/api/plan/items", self.plan_add),
             web.post("/api/plan/items/reorder", self.plan_reorder), web.patch("/api/plan/items/{n}", self.plan_edit),
             web.post("/api/plan/items/{n}/now", self.plan_now), web.post("/api/schedules", self.sched_add),

@@ -27,6 +27,7 @@ from typing import Any
 from . import critic
 from .executor import PermanentError
 from .screenshot import screenshot_page
+from .tasks import Status
 
 MAX_FILES = 20
 MAX_FILE_CHARS = 60_000
@@ -195,6 +196,40 @@ class ProjectBuilder:
 
     def zip_for(self, project_id: int) -> Path:
         return self.base / f"{project_id}.zip"
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        """Projects with a saved build plan that can be restarted from the web app."""
+        projects = []
+        rows = self.tasks.db.all("SELECT id FROM tasks WHERE kind='project' ORDER BY id DESC LIMIT 100")
+        for row in rows:
+            task = self.tasks.get(row["id"])
+            if not task:
+                continue
+            checkpoint = task.get("checkpoint") or {}
+            plan = checkpoint.get("plan")
+            if checkpoint.get("imported_from") or not isinstance(plan, dict) or not self.dir_for(task["id"]).is_dir():
+                continue
+            projects.append({"id": str(task["id"]), "name": str(plan.get("name") or task["goal"] or task["request"]),
+                             "status": task["status"]})
+        return projects
+
+    def start_project(self, project_id: int) -> bool:
+        """Queue a saved project build again, preserving its plan but rebuilding its files."""
+        task = self.tasks.get(project_id)
+        if (not task or task["kind"] != "project" or not isinstance((task.get("checkpoint") or {}).get("plan"), dict)
+                or (task.get("checkpoint") or {}).get("imported_from") or not self.dir_for(project_id).is_dir()):
+            return False
+        if task["status"] in (Status.PENDING, Status.RUNNING):
+            return True
+        if task["status"] == Status.WAITING:
+            raise ValueError("Проект ожидает решения владельца и не может быть запущен повторно.")
+        checkpoint = {key: value for key, value in (task.get("checkpoint") or {}).items()
+                      if key not in {"done", "review", "delegated", "agent", "screenshot", "zip"}}
+        checkpoint["done"] = []
+        self.tasks.checkpoint(project_id, checkpoint)
+        self.tasks.set_status(project_id, Status.PENDING, detail="project restarted",
+                              result=None, error=None, attempts=0, not_before=0)
+        return True
 
     def import_zip(self, zip_path: Path, project_id: int) -> dict[str, Any]:
         """Unpack an uploaded project archive as project #project_id and return its plan."""
