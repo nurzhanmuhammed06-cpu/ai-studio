@@ -1,0 +1,8 @@
+{
+  "name": "Autonomous AI Studio",
+  "description": "Консоль управления, система самоулучшения, умный роутер моделей и мультимодальная студия (код, приложения, игры, 3D, видео, аудио, графика) для Autonomous AI Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
