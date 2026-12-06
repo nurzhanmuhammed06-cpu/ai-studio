@@ -219,6 +219,18 @@ def stability(db, now: float | None = None) -> int | None:
     return round(100 * ok / (ok + bad)) if ok + bad else None
 
 
+def ui_version() -> str:
+    """Changes whenever the web app's script or styles change: their links carry it, so a browser never keeps an old
+    app.js from its cache after /update (owner, 06.12.2026: the new Kaggle switch did not show up)."""
+    return str(max(int((UI_DIR / f).stat().st_mtime) for f in ("app.js", "app.css")))
+
+
+def index_html() -> str:
+    v = ui_version()
+    html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    return html.replace('"/static/app.js"', f'"/static/app.js?v={v}"').replace('"/static/app.css"', f'"/static/app.css?v={v}"')
+
+
 def task_view(s, t: dict[str, Any], events: bool = False) -> dict[str, Any]:
     cp = t.get("checkpoint") or {}
     if isinstance(cp, str):
@@ -663,7 +675,7 @@ class WebApp:
                                                            "Cache-Control": "no-cache"})
 
     async def index(self, _request: web.Request):
-        return web.FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        return web.Response(text=index_html(), content_type="text/html", headers={"Cache-Control": "no-cache"})
 
     # ---- conversations ----
     async def home(self, _request: web.Request):
@@ -1324,6 +1336,8 @@ class WebApp:
         elif key == "auto_approve" and isinstance(val, str) and val in approvals.AUTO_MODES:
             approvals.set_auto_mode(s.db, val)
             await approvals.approve_waiting(s)  # what already waits in «Монитор» gets its answer now
+        elif key == "agent_parallel_max" and isinstance(val, (int, float)) and not isinstance(val, bool):
+            s.db.set_setting(key, parallel.clamp(int(val), 1, parallel.AGENT_MAX_TOP))
         elif key == "kaggle_llm_on" and isinstance(val, bool) and getattr(s, "kaggle_llm", None):
             s.kaggle_llm.set_on(val)
         elif key == "local_model_on" and isinstance(val, bool):

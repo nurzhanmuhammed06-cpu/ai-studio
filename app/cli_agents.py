@@ -26,6 +26,16 @@ from pathlib import Path
 
 from . import monitor
 
+# Tasks each agent works on right now (all its runs in this process) — «максимум» spreads tasks over the agents by it
+RUNNING: dict[str, int] = {}
+# «максимум» (app/services.py): returns how many tasks one agent may take at once, or None outside «максимум»
+SPREAD_CAP = None
+
+
+def running() -> dict[str, int]:
+    return {k: v for k, v in RUNNING.items() if v > 0}
+
+
 LIMIT_HINTS = ("limit", "quota", "rate", "exceeded", "usage", "лимит", "429", "credit")
 REST_DEFAULT_S = 30 * 60
 REST_MAX_S = 8 * 86400
@@ -265,6 +275,7 @@ class CLIAgent:
             env["MCP_TOOL_TIMEOUT"] = "3600000"  # Claude Code: an owner's «Да» or a GPU start takes minutes
         beat = asyncio.ensure_future(self._heartbeat(cwd, task_id, started))
         lid = monitor.live_start(model=self.name, source="agent", task_id=task_id, prompt=prompt)
+        RUNNING[self.name] = RUNNING.get(self.name, 0) + 1
         try:
             proc = await asyncio.create_subprocess_exec(*self.command(prompt, cwd, term), cwd=str(cwd), env=env,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -275,6 +286,7 @@ class CLIAgent:
                 self._log(task_id, started, False, "timeout")
                 return AgentResult(self.name, False, "таймаут")
         finally:
+            RUNNING[self.name] = max(0, RUNNING.get(self.name, 1) - 1)
             beat.cancel()
             monitor.live_end(lid)
             if term:
@@ -738,15 +750,37 @@ def _fingerprint(root: Path) -> dict[str, tuple[int, int]]:
     return out
 
 
+def spread(agents: list[CLIAgent], prefer: str | None = None) -> tuple[list[CLIAgent], set[str]]:
+    """«Максимум»: the least busy agents first (the order stays among equals) and the agents already working on
+    as many tasks as the owner allows are left out, so parallel tasks go to different agents — and to the free
+    models when every agent is full — instead of all queueing on the first one. The agent the owner chose for
+    the task (prefer) is never left out. Outside «максимум»: the order as given. Returns (agents, full)."""
+    try:
+        cap = SPREAD_CAP() if SPREAD_CAP else None
+    except Exception:  # noqa: BLE001 — the setting cannot be read: the usual order
+        cap = None
+    if not cap:
+        return list(agents), set()
+    full = {a.name for a in agents if a.name != prefer and RUNNING.get(a.name, 0) >= cap}
+    ordered = sorted((a for a in agents if a.name not in full),
+                     key=lambda a: (a.name != prefer, RUNNING.get(a.name, 0)))
+    return ordered, full
+
+
 async def delegate(agents: list[CLIAgent], prompt: str, cwd: Path, task: dict, note,
                    skip: set[str] = frozenset(), timeout_s: int = 1800,
-                   must_change: bool = False) -> tuple[AgentResult | None, list[str]]:
+                   must_change: bool = False, prefer: str | None = None) -> tuple[AgentResult | None, list[str]]:
     """Try allowed agents in order; return (first success or None, names tried).
 
     An agent that stops halfway (plan limit, error, timeout) may leave files half-changed: the next one is told
-    who stopped and why, and continues that work in the same folder instead of starting over."""
+    who stopped and why, and continues that work in the same folder instead of starting over.
+    In «максимум» the agents are spread (see spread()): a busy agent gives the task to a free one."""
     tried: list[str] = []
     stopped: list[str] = []
+    agents, full = spread(agents, prefer)
+    if full and not any(a.name not in skip and a.allowed(task) for a in agents):
+        note(task["id"], "handoff", f"агенты заняты другими задачами ({', '.join(sorted(full))}) — "
+                                    "задачу параллельно берут бесплатные модели")
     for a in agents:
         if a.name in skip or not a.allowed(task):
             continue

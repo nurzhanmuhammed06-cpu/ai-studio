@@ -89,12 +89,16 @@ def test_deploys_go_one_at_a_time_and_wait_for_the_watch(make_services):
     assert "наблюдение" in up.deploy_blocker(s.db, t2)
 
 
-def test_when_the_agent_budget_is_spent_continuous_goes_on_with_free_models(make_services, monkeypatch):
+def test_the_daily_agent_budget_does_not_apply_in_continuous(make_services, monkeypatch):
+    # the owner, 06.12.2026: «в режиме подряд не работало ограничение запусков агентов за сутки для самоулучшения»
     s, _ = make_services([spec("p", "p")])
-    monkeypatch.setattr(up, "budget_spent", lambda db, now=None: True)
-    assert up.writer_choice(s.db) == up.agent_choice(s.db)
+    monkeypatch.setattr(up, "agent_runs", lambda db, now=None: (999, 0))
+    assert up.budget_spent(s.db)  # on a schedule the budget still holds
     up.set_continuous(s.db, True)
-    assert up.writer_choice(s.db) == "free"
+    assert not up.budget_spent(s.db)
+    for p in ("balanced", "max", "careful"):
+        up.set_pace(s.db, p)
+        assert up.writer_choice(s.db) == up.agent_choice(s.db)  # the strong agents keep writing the code
 
 
 async def test_a_change_overtaken_by_another_is_put_onto_the_fresh_code(tmp_path):
@@ -226,13 +230,8 @@ def test_paces_of_continuous_live_inside_the_work_mode(make_services, monkeypatc
         parallel.set_mode(s.db, "fixed", 16)
         assert up.cycles_allowed(s) == 1
     assert up.writer_choice(s.db) == "free"  # «экономия»: the subscriptions are not spent
-    monkeypatch.setattr(up, "budget_spent", lambda db, now=None: True)
     up.set_pace(s.db, "careful")
-    assert up.writer_choice(s.db) == up.agent_choice(s.db)  # «качество»: strong agents only…
-    up.tick(s)
-    assert not up.active_cycles(s.db)  # …and it waits for tomorrow's budget
-    assert "бюджет" in up.continuous_status(s)["held"]
-    monkeypatch.setattr(up, "budget_spent", lambda db, now=None: False)
+    assert up.writer_choice(s.db) == up.agent_choice(s.db)  # «качество»: strong agents only, no daily limit
     up.set_pace(s.db, "plan")
     up.tick(s)
     assert not up.active_cycles(s.db)  # «только мой план»: an empty plan — nothing is thought up

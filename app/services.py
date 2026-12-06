@@ -151,6 +151,11 @@ def build_services(settings: Settings, *, db: Database | None = None, router: Mo
     from .parallel import is_max
     executor.owner_first = lambda: is_max(db)  # «максимум»: self-improvement never holds the owner's tasks back
     router.spread = lambda: is_max(db)  # «максимум»: parallel parts go to different free models
+    from . import cli_agents
+    from .parallel import agent_max
+    # «максимум»: parallel tasks go to different subscription agents (Codex, Antigravity, Copilot, Claude Code) and
+    # to the free models when every agent is full, instead of all waiting on the first agent in the list
+    cli_agents.SPREAD_CAP = lambda: agent_max(db) if is_max(db) else None
     if own_router:  # the local model is off until the owner switches it on (06.12.2026); tests bring their own
         router.local_default = False
     async def _web_notify(task):
