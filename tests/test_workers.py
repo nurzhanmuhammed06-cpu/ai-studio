@@ -12,7 +12,7 @@ import pytest
 
 from app import approvals
 from app.intent import quick_intent
-from app.remote import IDLE_STOP_S, idle_vm_check, parse_script, parse_unity_files
+from app.remote import IDLE_STOP_S, gimp_script_error, idle_vm_check, parse_script, parse_unity_files
 from app.workers import MAX_JOB_ATTEMPTS, WorkerHub
 
 from .conftest import OWNER, FakeLLM, spec
@@ -593,6 +593,15 @@ async def test_gimp_legacy_buffer_api_is_repaired_before_worker_job(make_service
     result = await s.remote.handle_script(s.tasks.get(tid))
     assert "готово" in result and "image.png" in result
     assert s.tasks.get(tid)["checkpoint"]["zip"] is None
+
+
+def test_gimp_script_error_includes_api_version_and_license():
+    error = gimp_script_error("fmt = Buffer.get_format()", "gimp")
+
+    assert error is not None
+    assert "GIMP 3 API" in error
+    assert "GPL-3.0-or-later" in error
+    assert "Buffer.get_format()" in error
 
 
 @pytest.mark.skipif(not __import__("tests.test_studio", fromlist=["CHROME"]).CHROME, reason="needs Chromium")

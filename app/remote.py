@@ -173,14 +173,15 @@ def parse_script(raw: str) -> dict[str, str]:
 
 
 def gimp_script_error(script: str, app: str) -> str | None:
-    """Reject GIMP 2 pixel-buffer calls that are unavailable in the GIMP 3 script API."""
+    """Reject unsupported pixel-buffer calls and identify the GIMP API/license in the report."""
     if app != "gimp":
         return None
+    prefix = "GIMP 3 API (GIMP is GPL-3.0-or-later): "
     if re.search(r"\bBuffer\s*\.\s*get_format\s*\(", script):
-        return "GIMP 3: Buffer.get_format() недоступен; убери прямую работу с пикселями и используй API слоёв."
+        return prefix + "Buffer.get_format() недоступен; убери прямую работу с пикселями и используй API слоёв."
     if (re.search(r"\bGegl\s*\.\s*Buffer\b", script)
             or re.search(r"\b(?:get_buffer|get_format|set_pixel|get_pixel)\s*\(", script)):
-        return "GIMP 3: запрещены Gegl.Buffer и прямые операции с пикселями (get_buffer, get_format, set_pixel); "\
+        return prefix + "запрещены Gegl.Buffer и прямые операции с пикселями (get_buffer, get_format, set_pixel); "\
                "используй API слоёв."
     return None
 
