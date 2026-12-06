@@ -556,6 +556,45 @@ async def test_gimp_failure_falls_back_to_drawing_on_the_server(make_services, m
         assert {"image.png", "image.html"} <= set(zf.namelist())
 
 
+@pytest.mark.asyncio
+async def test_gimp_legacy_buffer_api_is_repaired_before_worker_job(make_services):
+    from app.executor import Deferred
+
+    calls = []
+    bad = "import os\nfmt = Buffer.get_format()\n" + "# procedural drawing\n" * 5
+    good = "import os\n# GIMP 3 layer API\n" + "# procedural drawing\n" * 5
+
+    def responder(messages):
+        user = messages[-1]["content"]
+        calls.append(user)
+        script = good if "Ошибки проверки скрипта до запуска" in user else bad
+        return json.dumps({"title": "Постер", "about": "тест", "script": script})
+
+    s, fake = make_services([spec("p", "p", quality=8, comps=("coding", "reasoning", "writing"))],
+                            FakeLLM(responder=responder))
+    s.workers.heartbeat("azure-win", ["shell", "gimp"])
+    tid = s.tasks.create("нарисуй постер", kind="image", chat_id=OWNER)
+    s.tasks.update_checkpoint(tid, app="gimp", approvals={"script": "yes"})
+    task = s.tasks.get(tid)
+
+    with pytest.raises(Deferred):
+        await s.remote.handle_script(task)
+    jobs = s.workers.active()
+    assert len(jobs) == 1
+    job = s.workers.get(jobs[0]["id"])
+    assert job["payload"]["script"] == good
+    assert "get_format" not in job["payload"]["script"]
+    assert len(calls) == 2 and "Buffer.get_format" in calls[1]
+    assert s.tasks.get(tid)["checkpoint"]["round"] == 1
+
+    leased = s.workers.lease("azure-win", ["gimp"])
+    assert leased["id"] == job["id"]
+    s.workers.complete(job["id"], "azure-win", True, {"done": True, "outputs": ["image.png"]})
+    result = await s.remote.handle_script(s.tasks.get(tid))
+    assert "готово" in result and "image.png" in result
+    assert s.tasks.get(tid)["checkpoint"]["zip"] is None
+
+
 @pytest.mark.skipif(not __import__("tests.test_studio", fromlist=["CHROME"]).CHROME, reason="needs Chromium")
 async def test_image_without_any_windows_machine_is_drawn_right_away(make_services, monkeypatch):
     from tests.test_studio import CHROME

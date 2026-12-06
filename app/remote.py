@@ -172,6 +172,19 @@ def parse_script(raw: str) -> dict[str, str]:
     return {"title": str(d.get("title") or "")[:120], "about": str(d.get("about") or "")[:600], "script": script}
 
 
+def gimp_script_error(script: str, app: str) -> str | None:
+    """Reject GIMP 2 pixel-buffer calls that are unavailable in the GIMP 3 script API."""
+    if app != "gimp":
+        return None
+    if re.search(r"\bBuffer\s*\.\s*get_format\s*\(", script):
+        return "GIMP 3: Buffer.get_format() недоступен; убери прямую работу с пикселями и используй API слоёв."
+    if (re.search(r"\bGegl\s*\.\s*Buffer\b", script)
+            or re.search(r"\b(?:get_buffer|get_format|set_pixel|get_pixel)\s*\(", script)):
+        return "GIMP 3: запрещены Gegl.Buffer и прямые операции с пикселями (get_buffer, get_format, set_pixel); "\
+               "используй API слоёв."
+    return None
+
+
 def parse_drawing(raw: str) -> dict[str, Any]:
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
@@ -367,6 +380,22 @@ class RemoteRunner:
                              f"🎨 {APP_RU[app]}: {art['title']}\n{art['about']}\n\nЗапустить на Windows-машине? "
                              "Если она выключена, включу (тратится кредит Azure) и выключу после работы."):
             return "Хорошо, не запускаю. Напишите, что изменить."
+        # Catch known GIMP 2 APIs locally and route them through the ordinary repair cycle.
+        while error := gimp_script_error(art["script"], app):
+            rnd = int(cp.get("round", 0))
+            if rnd + 1 >= MAX_ROUNDS:
+                raise PermanentError(f"GIMP: не получилось за {MAX_ROUNDS} попытки. Ошибки:\n- {error}")
+            user = (f"Запрос: {task['request']}\n\nОшибки проверки скрипта до запуска:\n- {error}"
+                    + f"\n\nСкрипт:\n{art['script'][:40_000]}")
+            raw = await critic.ask_strong(self.m, task, [{"role": "system", "content": SCRIPT_PROMPTS[app]
+                                                          + "\n\n" + SCRIPT_FIX},
+                                                         {"role": "user", "content": user}],
+                                          competency="coding", sensitive=False, max_tokens=8000, heavy=True)
+            try:
+                art = {**art, "script": parse_script(raw)["script"]}
+            except (ValueError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"исправление не по формату: {e}") from e
+            cp = self.tasks.update_checkpoint(tid, art=art, round=rnd + 1)
         while True:
             rnd = int(cp.get("round", 0))
             job = await self._job(task, app, {"script": art["script"], "timeout": 1800,
