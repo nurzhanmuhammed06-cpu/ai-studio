@@ -277,3 +277,119 @@ async def test_footage_uses_scene_query(make_services, monkeypatch, tmp_path):
                                    tmp_path / "c01.mp4", "Общий заголовок")
     assert clip and clip["query"] == "точный запрос сцены"
     assert asked == ["точный запрос сцены"]
+
+
+async def test_edge_tts_retries_empty_output_and_succeeds(tmp_path, monkeypatch):
+    import sys
+    import types
+    from app import video
+
+    calls, waits = [], []
+
+    class Communicate:
+        def __init__(self, text, voice):
+            pass
+
+        async def save(self, path):
+            calls.append(path)
+            if len(calls) > 1:
+                Path(path).write_bytes(b"valid audio")
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=Communicate))
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    out = tmp_path / "empty-then-audio.mp3"
+    out.write_bytes(b"stale audio from an earlier task")
+    await video.edge_tts("текст", out, tries=3, sleep=sleep)
+    assert len(calls) == 2 and waits == [5.0]
+    assert out.read_bytes() == b"valid audio"
+
+
+async def test_speak_retries_edge_no_audio_then_returns_edge_audio(tmp_path, monkeypatch):
+    import sys
+    import types
+    from app import video
+    calls, waits, google = [], [], []
+
+    class NoAudioReceived(Exception):
+        pass
+
+    class Communicate:
+        def __init__(self, text, voice):
+            pass
+
+        async def save(self, path):
+            calls.append(path)
+            if len(calls) < 3:
+                raise NoAudioReceived("provider returned no audio")
+            Path(path).write_bytes(b"valid audio")
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(
+        Communicate=Communicate, exceptions=types.SimpleNamespace(NoAudioReceived=NoAudioReceived)))
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    async def google_tts(*args, **kwargs):
+        google.append(True)
+
+    monkeypatch.setattr(video, "google_tts", google_tts)
+    out = tmp_path / "retry.mp3"
+    await video.speak("Привет", out, sleep=sleep)
+    assert len(calls) == 3 and waits == [5.0, 10.0]
+    assert out.read_bytes() == b"valid audio" and not google
+
+
+async def test_speak_falls_back_to_google_after_edge_no_audio(tmp_path, monkeypatch):
+    import sys
+    import types
+    from app import video
+    calls, waits, google = [], [], []
+
+    class NoAudioReceived(Exception):
+        pass
+
+    class Communicate:
+        def __init__(self, text, voice):
+            pass
+
+        async def save(self, path):
+            calls.append(path)
+            raise NoAudioReceived("Edge had no audio")
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(
+        Communicate=Communicate, exceptions=types.SimpleNamespace(NoAudioReceived=NoAudioReceived)))
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    async def google_tts(text, out, lang):
+        google.append((text, lang))
+        out.write_bytes(b"Google audio")
+
+    monkeypatch.setattr(video, "google_tts", google_tts)
+    out = tmp_path / "fallback.mp3"
+    await video.speak("Привет", out, sleep=sleep)
+    assert len(calls) == 3 and waits == [5.0, 10.0]
+    assert google == [("Привет", "ru")] and out.read_bytes() == b"Google audio"
+
+
+async def test_speak_reports_sanitized_edge_and_google_errors(tmp_path, monkeypatch):
+    from app import video
+
+    async def edge_failure(*args, **kwargs):
+        raise RuntimeError("NoAudioReceived api_key=EDGE_SECRET")
+
+    async def google_failure(*args, **kwargs):
+        raise ValueError("HTTP 503 token=GOOGLE_SECRET")
+
+    monkeypatch.setattr(video, "edge_tts", edge_failure)
+    monkeypatch.setattr(video, "google_tts", google_failure)
+    with pytest.raises(RuntimeError) as err:
+        await video.speak("Привет", tmp_path / "failed.mp3")
+    message = str(err.value)
+    assert "NoAudioReceived" in message and "HTTP 503" in message
+    assert "[скрыто]" in message
+    assert "EDGE_SECRET" not in message and "GOOGLE_SECRET" not in message

@@ -217,6 +217,16 @@ async def duration_s(path: Path) -> float:
     return float(out.strip() or 0)
 
 
+def _tts_error_reason(error: Exception) -> str:
+    """Keep useful provider diagnostics while removing common credential forms."""
+    reason = str(error).replace("\n", " ").replace("\r", " ")[:240]
+    reason = re.sub(r"(?i)(bearer\s+)[^\s,;]+", r"\1[скрыто]", reason)
+    reason = re.sub(r"(?i)(\b(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;&]+",
+                    r"\1[скрыто]", reason)
+    reason = re.sub(r"([?&][^=&#\s]+=)[^&#\s]+", r"\1[скрыто]", reason)
+    return f"{type(error).__name__}: {reason}" if reason else type(error).__name__
+
+
 async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tries: int = 4,
                    backoff_s: float = 5.0, sleep=None) -> None:
     """Speak `text` with Edge TTS. Microsoft rate-limits bursts and answers NoAudioReceived, so each voice is
@@ -226,16 +236,18 @@ async def edge_tts(text: str, out: Path, voices: tuple[str, ...] = VOICES, *, tr
     except ImportError as e:
         raise PermanentError("Не установлен edge-tts (озвучка). Обновите контейнер.") from e
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
     errors = []
     for voice in voices:
         for n in range(tries):
             try:
+                out.unlink(missing_ok=True)
                 await et.Communicate(text, voice).save(str(out))
                 if out.exists() and out.stat().st_size > 0:
                     return
                 errors.append(f"{voice}: пустой файл")
             except Exception as e:  # noqa: BLE001 — e.g. NoAudioReceived (rate limit): wait and retry
-                errors.append(f"{voice}: {type(e).__name__}")
+                errors.append(f"{voice}: {_tts_error_reason(e)}")
             if n < tries - 1:
                 await (sleep or asyncio.sleep)(backoff_s * (n + 1))
     raise RuntimeError("озвучка не удалась: " + "; ".join(errors))
@@ -296,11 +308,11 @@ async def speak(text: str, out: Path, *, sleep=None) -> None:
     except PermanentError:
         raise
     except Exception as e:  # noqa: BLE001
-        first = str(e)
+        first = _tts_error_reason(e)
     try:
         await google_tts(text, out, "ru" if ru else "en")
     except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"{first}; запасной голос Google: {type(e).__name__}: {str(e)[:120]}") from e
+        raise RuntimeError(f"Edge TTS: {first}; запасной голос Google: {_tts_error_reason(e)}") from e
 
 
 FONT = next((f for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
