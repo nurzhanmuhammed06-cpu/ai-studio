@@ -543,6 +543,11 @@ async def test_desktops_over_the_domain_open_with_a_telegram_code(app, monkeypat
     await page.click("#deskUnlock button.primary")
     await page.wait_for_selector('[data-desk="a1"] [data-desk-open]:not([disabled])')
     assert "12 часов" in await page.inner_text("#deskNote")
+    await page.route("**/desk/**", lambda r: r.fulfill(body="<p>guacamole</p>", content_type="text/html"))
+    await page.click('[data-desk="a1"] [data-desk-open]')
+    await page.wait_for_selector("#deskOverlay:not(.hidden)")
+    assert "/desk/#/?data=" in await page.get_attribute("#deskFrame", "src")
+    assert await page.inner_text("#deskTitle") == "Linux · сервер KARA"
 
 
 async def test_mega_tab_shows_projects_and_starts_one(app):
