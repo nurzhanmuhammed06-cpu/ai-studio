@@ -701,7 +701,7 @@ async def test_invalid_scene_audio_stops_before_final_render(
 
 
 async def test_valid_scene_audio_reaches_final_render(make_services, monkeypatch, tmp_path):
-    from app import video
+    from app import montage, video
 
     s, _ = make_services([spec("p", "p")])
     tid = s.tasks.create("ролик", kind="video")
@@ -741,9 +741,13 @@ async def test_valid_scene_audio_reaches_final_render(make_services, monkeypatch
     async def no_black(_path):
         return []
 
+    async def has_audio(_path):
+        return {"has_audio": True}
+
     monkeypatch.setattr(s.videos, "_thumbnail", thumb)
     monkeypatch.setattr(s.videos, "_part", part)
     monkeypatch.setattr(s.videos, "_final", final)
+    monkeypatch.setattr(montage, "probe", has_audio)
     monkeypatch.setattr(video, "run", probe_or_concat)
     monkeypatch.setattr(video, "duration_s", duration)
     monkeypatch.setattr(video, "black_segments", no_black)

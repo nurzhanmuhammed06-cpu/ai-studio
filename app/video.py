@@ -30,7 +30,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import tts_errors
+from . import montage, tts_errors
 from .executor import PermanentError
 from .screenshot import render_html
 
@@ -51,6 +51,11 @@ VOICE_AF = "highpass=f=80,acompressor=threshold=-20dB:ratio=3:attack=5:release=1
 NO_SUBS_RE = re.compile(r"без субтитр|без титр|no subtitles", re.I)
 TELEGRAM_VIDEO_LIMIT = 49 * 1024 * 1024
 log = logging.getLogger(__name__)
+
+
+class VideoAudioMissingError(Exception):
+    pass
+
 
 FOOTAGE_REVIEW_PROMPT = (
     "Проверь, соответствует ли изображённое в кадре теме конкретной сцены ролика. "
@@ -443,6 +448,10 @@ class VideoBuilder:
     def _tts_error_reason(provider: str, error: Exception) -> str:
         return _provider_tts_error_reason(provider, error)
 
+    async def _has_audio(self, path: str) -> bool:
+        info = await montage.probe(Path(path))
+        return bool(info["has_audio"])
+
     @property
     def handlers(self):
         return {"video": self.handle_video}
@@ -744,6 +753,8 @@ class VideoBuilder:
         final = root / "video.mp4"
         burn = not NO_SUBS_RE.search(task.get("request") or "")
         await self._final(joined, final, srt if burn else None, Path(music["path"]) if music else None, t)
+        if not await self._has_audio(str(final)):
+            raise VideoAudioMissingError(f"Rendered video {final} содержит только видеодорожку")
         length = await duration_s(final)
         black_warning = ""
         try:
